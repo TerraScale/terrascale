@@ -32,6 +32,10 @@ public sealed record QueueStats(
 
     public bool ContentDeduplication { get; init; }
 
+    public bool DropExpired { get; init; }
+
+    public IReadOnlyDictionary<string, long>? DeadReasons { get; init; }
+
     public int? MaxInFlight { get; init; }
 
     public QueueRateLimit? RateLimit { get; init; }
@@ -54,6 +58,8 @@ public sealed record QueueConfiguration(int? MaxAttempts = null, int? Visibility
     public int? DeduplicationSeconds { get; init; }
 
     public bool? ContentDeduplication { get; init; }
+
+    public bool? DropExpired { get; init; }
 
     public int? MaxInFlight { get; init; }
 
@@ -155,7 +161,10 @@ public sealed record QueueMessagesResponse(IReadOnlyList<QueueMessageInfo> Messa
 
 public sealed record QueueReplayResponse(long Replayed, IReadOnlyList<string> NotFound);
 
-public sealed record QueuePurgeResponse(long Purged);
+public sealed record QueuePurgeResponse(long Purged)
+{
+    public bool More { get; init; }
+}
 
 public sealed record QueueDeletedResponse(string Name, bool Deleted, long DeletedMessages);
 
@@ -190,7 +199,7 @@ internal sealed record QueueAckDataWire(string Lease);
 
 internal sealed record QueueReplayWire(string? Id = null, IReadOnlyList<string>? Ids = null, bool? All = null);
 
-internal sealed record QueuePurgeWire(string State);
+internal sealed record QueuePurgeWire(string State, int? OlderThanSeconds = null, int? Limit = null);
 
 internal sealed record ChannelBroadcastWire(string Event, JsonElement Data);
 

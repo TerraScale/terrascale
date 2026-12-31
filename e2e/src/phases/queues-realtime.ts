@@ -7,6 +7,7 @@ import { expectJson, HttpClient } from "../http.ts";
 import type { Step } from "../runner.ts";
 import { PLATFORM_OWNER_EMAIL, reservePorts, resolveDotnetRoot, resolveServerBinary, serverFeatures, serverIdentity, serverLimits, startLimitMs } from "../server.ts";
 import { createKey, createTenant } from "../tenant.ts";
+import { queueCleanupStep } from "./queue-cleanup.ts";
 
 type Delivery = { readonly id: string; readonly lease: string; readonly attempt: number; readonly body: unknown };
 
@@ -207,6 +208,8 @@ export async function queuesRealtimePhase(ctx: Context, step: Step): Promise<voi
     const final = await stats("lease");
     equal([final["ready"], final["inFlight"], final["dead"]], [0, 0, 0], "lease queue empty");
   });
+
+  await queueCleanupStep({ http, step, base, token, post, patch, stats });
 
   await step("queue: bulk replay, purge preserves in-flight, delete and recreate without old messages", async () => {
     expectJson(await patch("/queues/ops", { maxAttempts: 1, visibilitySeconds: 30 }), 200, "PATCH ops");

@@ -62,6 +62,7 @@ pub struct QueueStats {
     pub paused: bool = false
     pub deduplication_seconds: u64 = 86_400
     pub content_deduplication: bool = false
+    pub drop_expired: bool = false
     pub max_in_flight: Option<u64> = .None
     pub rate_limit: Option<QueueRateLimit> = .None
     pub topics: Option<Vec<QueueSubscription>> = .None
@@ -104,6 +105,7 @@ pub struct QueueConfig {
     @std.Json(omit_empty: true) pub paused: Option<bool> = .None
     @std.Json(omit_empty: true) pub deduplication_seconds: Option<u64> = .None
     @std.Json(omit_empty: true) pub content_deduplication: Option<bool> = .None
+    @std.Json(omit_empty: true) pub drop_expired: Option<bool> = .None
     @std.Json(omit_empty: true) pub max_in_flight: Option<u64> = .None
     @std.Json(omit_empty: true) pub rate_limit: Option<QueueRateLimit> = .None
 }
@@ -302,13 +304,23 @@ pub struct QueueReplayResult {
 }
 
 @derive(std.Json)
+@std.Json(rename_all: "camelCase")
 struct QueuePurgeBody {
     priv state: str
+    @std.Json(omit_empty: true) priv older_than_seconds: Option<u64> = .None
+    @std.Json(omit_empty: true) priv limit: Option<u64> = .None
 }
 
 @derive(std.Json, Eq, Show)
 pub struct QueuePurgeResult {
     pub purged: u64 = 0
+    pub more: bool = false
+}
+
+@derive(std.Json, Eq)
+@std.Json(rename_all: "camelCase")
+pub struct QueueDeadReasons {
+    pub dead_reasons: Option<std.json.Value> = .None
 }
 
 @derive(std.Json, Eq, Show)

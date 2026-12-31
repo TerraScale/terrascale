@@ -118,3 +118,29 @@ pub fn Queue.purge<T>(q: Queue<T>, state: QueuePurgeState) -> QueuePurgeResult n
         body: .Some(body)
     })?
 }
+
+pub fn Queue.purge_dead<T>(q: Queue<T>, older_than_seconds: u64, limit: Option<u64> = .None) -> QueuePurgeResult needs { Api } fails { Error } {
+    if older_than_seconds < 1 || older_than_seconds > 31_622_400 {
+        fail invalid("validation_error", "older_than_seconds must be between 1 and 31622400.")
+    }
+    if limit is .Some(most) && (most < 1 || most > 100_000) {
+        fail invalid("validation_error", "limit must be between 1 and 100000.")
+    }
+    let body = std.json.encode(QueuePurgeBody { state: "dead", older_than_seconds: .Some(older_than_seconds), limit })
+    fetch<QueuePurgeResult>(Call {
+        method: .Post
+        path: q.action_path("purge")?
+        scope: q.database.scope()
+        body: .Some(body)
+    })?
+}
+
+pub fn Queue.dead_reasons<T>(q: Queue<T>) -> QueueDeadReasons needs { Api } fails { Error } {
+    fetch<QueueDeadReasons>(Call {
+        method: .Get
+        path: q.base_path()?
+        query: "deadReasons=true"
+        scope: q.database.scope()
+        idempotent: true
+    })?
+}

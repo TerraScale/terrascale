@@ -92,6 +92,8 @@ internal readonly partial struct QueueStore
         var rounds = 0;
         var hitByteCap = false;
         bool? lastHasLanes = null;
+        var dropped = meta.Options is { DropExpired: true } ? new List<PurgeRow>() : null;
+        var dropping = false;
         long totalBytes = 0;
         const long MaxGroupReceiveBytes = 8L * 1024 * 1024;
 
@@ -102,12 +104,18 @@ internal readonly partial struct QueueStore
                 updates.Clear();
                 var fetchLimit = totalLimit - assigned;
                 if (fetchLimit <= 0) { break; }
-                var candidates = ReadReceiveCandidates(queueUtf8, fetchLimit, out var roundHasLanes, rawBodyOnly: rawBodyOnly, prioritized: (meta.Flags & PrioritizedFlag) != 0);
+                var candidates = ReadReceiveCandidates(queueUtf8, dropping ? Math.Max(DropStep, fetchLimit) : fetchLimit, out var roundHasLanes, rawBodyOnly: rawBodyOnly, prioritized: (meta.Flags & PrioritizedFlag) != 0);
                 lastHasLanes = roundHasLanes;
                 long newlyLeased = 0, roundDead = 0;
                 for (var i = 0; i < candidates.Count; i++)
                 {
                     var c = candidates[i];
+                    if (c.Expires <= _now && dropped is not null)
+                    {
+                        dropped.Add(new PurgeRow(c.Seq, c.Id, c.Due, WasDead: false, c.HadLease));
+                        if (c.HadLease) { leasesExpired++; }
+                        continue;
+                    }
                     if (c.Expires <= _now)
                     {
                         updates.Add(new UpdateEntry(c.Seq, c.Id, _now, c.Attempt, null, true, DeadReasonExpired));
@@ -154,7 +162,19 @@ internal readonly partial struct QueueStore
                     assigned++;
                 }
 
-                if (updates.Count == 0) { break; }
+                var roundDropped = dropped?.Count ?? 0;
+                dropping = roundDropped > 0;
+                if (roundDropped > 0)
+                {
+                    DropExpired(queueUtf8, ref meta, dropped!, pending);
+                    mutated = true;
+                }
+                if (updates.Count == 0)
+                {
+                    if (roundDropped == 0) { break; }
+                    if (++rounds >= 32) { break; }
+                    continue;
+                }
                 BumpQueueCountsNoRet(queueUtf8, 0, roundDead, newlyLeased - roundDead);
                 meta = meta with { Version = meta.Version + 1, Dead = Math.Max(0, meta.Dead + roundDead), Leased = Math.Max(0, meta.Leased + newlyLeased - roundDead) };
                 ApplyUpdateBatchBySeq(updates);
@@ -165,7 +185,7 @@ internal readonly partial struct QueueStore
                 {
                     pending.Add(new PendingOp(OpLogKinds.Queue, "ts_queues", null, string.Empty, 0, SerializeUpdateBatchDeltaFast(in meta, queueUtf8, _now, updates)));
                 }
-                if (hitByteCap || rounds >= 32 || roundDead == 0 || assigned >= totalLimit) { break; }
+                if (hitByteCap || rounds >= 32 || (roundDead == 0 && roundDropped == 0) || assigned >= totalLimit) { break; }
             }
 
             CountDelivered(queueUtf8, in meta, in admission, assigned);

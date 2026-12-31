@@ -194,7 +194,9 @@ internal readonly partial struct QueueStore
     private QueueOutcome GetQueue(GetQueueCommand cmd)
     {
         var list = Stats(cmd.Queue);
-        return list.Queues.Count > 0 ? WithOptions(list.Queues[0]) : QueueNotFound(cmd.Queue);
+        if (list.Queues.Count == 0) { return QueueNotFound(cmd.Queue); }
+        var stats = WithOptions(list.Queues[0]);
+        return cmd.DeadReasons ? stats with { DeadReasons = CountDeadReasons(cmd.Queue) } : stats;
     }
 
     private QueueOutcome BrowseMessages(BrowseQueueMessagesCommand cmd)
@@ -547,6 +549,10 @@ internal readonly partial struct QueueStore
         {
             return Invalid("state is required and must be one of ready, delayed or dead.");
         }
+        if (cmd.OlderThanSeconds is < 0 or > PurgeQueueCommand.MaxOlderThanSeconds || (cmd.OlderThanSeconds > 0 && cmd.State != "dead"))
+        {
+            return Invalid($"olderThanSeconds must be between 1 and {PurgeQueueCommand.MaxOlderThanSeconds} and needs the state dead.");
+        }
         var limit = Math.Clamp(cmd.Limit, 1, MaxAdminChunkSize);
         Span<byte> queueBuf = stackalloc byte[96];
         var queueUtf8 = EncodeAscii(cmd.Queue, queueBuf);
@@ -564,7 +570,7 @@ internal readonly partial struct QueueStore
         }
         else if (cmd.State == "dead")
         {
-            var deadRows = SelectDeadMerged(queueUtf8, meta.Attempts, maxSeq, limit);
+            var deadRows = SelectDeadMerged(queueUtf8, meta.Attempts, maxSeq, limit, cmd.OlderThanSeconds > 0 ? _now - cmd.OlderThanSeconds * 1000L : long.MaxValue);
             selected = new List<PurgeRow>(deadRows.Count);
             for (var i = 0; i < deadRows.Count; i++)
             {

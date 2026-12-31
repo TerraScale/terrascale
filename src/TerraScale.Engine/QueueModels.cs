@@ -13,7 +13,7 @@ public static class QueueNames
 }
 
 public sealed record ListQueues(int Limit = 100, string? Cursor = null);
-public sealed record GetQueueCommand(string Queue);
+public sealed record GetQueueCommand(string Queue, bool DeadReasons = false);
 public sealed record ConfigureQueueCommand(string Queue, int? MaxAttempts = null, int? VisibilitySeconds = null, QueueOptionsChange? Options = null);
 public sealed record DeleteQueueCommand(string Queue, bool Force = false, int Limit = 250);
 public sealed record SendQueueCommand(string Queue, IReadOnlyList<QueueSend> Messages)
@@ -38,8 +38,12 @@ public sealed record ReplayQueueCommand(string Queue, string? Id = null, IReadOn
 {
     [System.Text.Json.Serialization.JsonIgnore] public bool DeleteSelected { get; init; }
 }
-public sealed record PurgeQueueCommand(string Queue, string State, int Limit = 250, long? MaxSeq = null)
+public sealed record PurgeQueueCommand(string Queue, string State, int Limit = int.MaxValue, long? MaxSeq = null)
 {
+    public const int MaxMessages = 100_000;
+    public const int MaxOlderThanSeconds = 366 * 86_400;
+
+    public int OlderThanSeconds { get; init; }
     [System.Text.Json.Serialization.JsonIgnore] public string? RemovedTenant { get; init; }
 }
 public readonly union QueueCommand(
@@ -98,6 +102,8 @@ public sealed record QueueStats(
     public bool Paused { get; init; }
     public int DeduplicationSeconds { get; init; } = QueueOptions.DefaultDeduplicationSeconds;
     public bool ContentDeduplication { get; init; }
+    public bool DropExpired { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] public IReadOnlyDictionary<string, long>? DeadReasons { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] public int? MaxInFlight { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] public QueueRateLimit? RateLimit { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] public IReadOnlyList<QueueSubscription>? Topics { get; init; }

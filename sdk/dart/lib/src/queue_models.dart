@@ -75,6 +75,8 @@ final class QueueStats {
     this.paused = false,
     this.deduplicationSeconds = 86400,
     this.contentDeduplication = false,
+    this.dropExpired = false,
+    this.deadReasons,
     this.maxInFlight,
     this.rateLimit,
     this.topics = const <QueueSubscription>[],
@@ -98,6 +100,11 @@ final class QueueStats {
       paused: json['paused'] == true,
       deduplicationSeconds: (json['deduplicationSeconds'] as num?)?.toInt() ?? 86400,
       contentDeduplication: json['contentDeduplication'] == true,
+      dropExpired: json['dropExpired'] == true,
+      deadReasons: json['deadReasons'] is Map
+          ? requireQueueMap(json['deadReasons'], 'QueueStats.deadReasons')
+              .map((reason, count) => MapEntry(reason, (count as num).toInt()))
+          : null,
       maxInFlight: (json['maxInFlight'] as num?)?.toInt(),
       rateLimit: json['rateLimit'] is Map
           ? QueueRateLimit.fromJson(requireQueueMap(json['rateLimit'], 'QueueStats.rateLimit'))
@@ -125,6 +132,8 @@ final class QueueStats {
   final bool paused;
   final int deduplicationSeconds;
   final bool contentDeduplication;
+  final bool dropExpired;
+  final Map<String, int>? deadReasons;
   final int? maxInFlight;
   final QueueRateLimit? rateLimit;
   final List<QueueSubscription> topics;
@@ -202,6 +211,7 @@ final class QueueConfiguration {
     this.paused,
     this.deduplicationSeconds,
     this.contentDeduplication,
+    this.dropExpired,
     this.maxInFlight,
     this.rateLimit,
   });
@@ -211,6 +221,7 @@ final class QueueConfiguration {
   final bool? paused;
   final int? deduplicationSeconds;
   final bool? contentDeduplication;
+  final bool? dropExpired;
   final int? maxInFlight;
   final QueueRateLimit? rateLimit;
 }
@@ -532,13 +543,14 @@ final class QueueReplayResponse {
 }
 
 final class QueuePurgeResponse {
-  const QueuePurgeResponse({required this.purged});
+  const QueuePurgeResponse({required this.purged, this.more = false});
 
   factory QueuePurgeResponse.fromJson(JsonMap json) {
-    return QueuePurgeResponse(purged: requireQueueInt(json, 'purged'));
+    return QueuePurgeResponse(purged: requireQueueInt(json, 'purged'), more: json['more'] == true);
   }
 
   final int purged;
+  final bool more;
 }
 
 TerraScaleError queueParseError(String message, Object? cause) {

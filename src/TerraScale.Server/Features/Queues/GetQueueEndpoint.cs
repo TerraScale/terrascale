@@ -24,7 +24,7 @@ public sealed class GetQueueEndpoint(DatabaseAccess dbAccess, TenantReadView rea
         AuthenticateInHandler();
         Tags(QueueEndpointSupport.Tag);
         Summary("Get queue");
-        Description("Returns counts (including expiredLeases), oldestReadyAt, oldestExpiredLeaseAt, lastReceivedAt on the owning node, delivery settings and lifetime totals for one queue. Returns 404 queue_not_found when the queue does not exist. Requires the read scope for API keys.");
+        Description("Returns counts (including expiredLeases), oldestReadyAt, oldestExpiredLeaseAt, lastReceivedAt on the owning node, delivery settings and lifetime totals for one queue. deadReasons=true adds the number of dead messages per reason (max_attempts, expired, rejected or your own text; the 50 most frequent). Returns 404 queue_not_found when the queue does not exist. Requires the read scope for API keys.");
     }
 
     public override async ValueTask<GetQueueResult> HandleAsync(CancellationToken cancellationToken)
@@ -47,7 +47,7 @@ public sealed class GetQueueEndpoint(DatabaseAccess dbAccess, TenantReadView rea
                 break;
         }
 
-        var outcome = await queues.ExecuteAsync(db.EngineKey, new GetQueueCommand(queue), 0, cancellationToken);
+        var outcome = await queues.ExecuteAsync(db.EngineKey, new GetQueueCommand(queue, string.Equals(HttpContext.Request.Query["deadReasons"], "true", StringComparison.OrdinalIgnoreCase)), 0, cancellationToken);
         return outcome switch
         {
             QueueStats stats => Found(stats),

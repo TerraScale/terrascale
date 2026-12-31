@@ -83,14 +83,18 @@ public sealed partial class NativeQueueClient
 
     private SdkTransport Transport => _database.Transport;
 
-    public Task<GetQueueOutcome> GetAsync(CancellationToken cancellationToken = default)
+    public Task<GetQueueOutcome> GetAsync(CancellationToken cancellationToken = default) => GetAsync(_path, cancellationToken);
+
+    public Task<GetQueueOutcome> GetWithDeadReasonsAsync(CancellationToken cancellationToken = default) => GetAsync($"{_path}?deadReasons=true", cancellationToken);
+
+    private Task<GetQueueOutcome> GetAsync(string path, CancellationToken cancellationToken)
     {
         if (_invalidName is { } invalidName)
         {
             return Task.FromResult<GetQueueOutcome>(invalidName);
         }
         return Transport.GetAsync<QueueStats, GetQueueOutcome>(
-            _path,
+            path,
             SdkWireJsonContext.Default.QueueStats,
             static stats => stats,
             cancellationToken);
@@ -753,13 +757,33 @@ public sealed partial class NativeQueueClient
         {
             return Task.FromResult<PurgeQueueOutcome>(MessagingNames.Invalid("State must be ready, delayed or dead."));
         }
-        return Transport.SendBodyAsync<QueuePurgeWire, QueuePurgeResponse, PurgeQueueOutcome>(
+        return PurgeAsync(new QueuePurgeWire(state), cancellationToken);
+    }
+
+    public Task<PurgeQueueOutcome> PurgeDeadAsync(TimeSpan olderThan, int? limit = null, CancellationToken cancellationToken = default)
+    {
+        if (_invalidName is { } invalidName)
+        {
+            return Task.FromResult<PurgeQueueOutcome>(invalidName);
+        }
+        if (olderThan < TimeSpan.FromSeconds(1) || olderThan > TimeSpan.FromDays(366))
+        {
+            return Task.FromResult<PurgeQueueOutcome>(MessagingNames.Invalid("olderThan must be between 1 second and 366 days."));
+        }
+        if (limit is < 1 or > 100_000)
+        {
+            return Task.FromResult<PurgeQueueOutcome>(MessagingNames.Invalid("limit must be between 1 and 100000."));
+        }
+        return PurgeAsync(new QueuePurgeWire(QueueMessageStates.Dead, (int)Math.Ceiling(olderThan.TotalSeconds), limit), cancellationToken);
+    }
+
+    private Task<PurgeQueueOutcome> PurgeAsync(QueuePurgeWire body, CancellationToken cancellationToken) =>
+        Transport.SendBodyAsync<QueuePurgeWire, QueuePurgeResponse, PurgeQueueOutcome>(
             HttpMethod.Post,
             $"{_path}/purge",
-            new QueuePurgeWire(state),
+            body,
             SdkWireJsonContext.Default.QueuePurgeWire,
             SdkWireJsonContext.Default.QueuePurgeResponse,
             static purged => purged,
             cancellationToken);
-    }
 }

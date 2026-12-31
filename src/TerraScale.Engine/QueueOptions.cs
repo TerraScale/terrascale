@@ -13,7 +13,8 @@ public sealed record QueueOptions(
     bool ContentDeduplication = false,
     int? MaxInFlight = null,
     QueueRateLimit? RateLimit = null,
-    IReadOnlyList<QueueSubscription>? Topics = null)
+    IReadOnlyList<QueueSubscription>? Topics = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool DropExpired = false)
 {
     public const int DefaultDeduplicationSeconds = 86_400;
     public const int MaxDeduplicationSeconds = 604_800;
@@ -55,7 +56,8 @@ public sealed record QueueOptionsChange(
     int? DeduplicationSeconds = null,
     bool? ContentDeduplication = null,
     int? MaxInFlight = null,
-    QueueRateLimit? RateLimit = null)
+    QueueRateLimit? RateLimit = null,
+    bool? DropExpired = null)
 {
     internal string? Problem() => this switch
     {
@@ -73,6 +75,7 @@ public sealed record QueueOptionsChange(
         ContentDeduplication = ContentDeduplication ?? current.ContentDeduplication,
         MaxInFlight = MaxInFlight is null ? current.MaxInFlight : MaxInFlight == 0 ? null : MaxInFlight,
         RateLimit = RateLimit is null ? current.RateLimit : RateLimit.Messages == 0 ? null : RateLimit,
+        DropExpired = DropExpired ?? current.DropExpired,
     };
 }
 

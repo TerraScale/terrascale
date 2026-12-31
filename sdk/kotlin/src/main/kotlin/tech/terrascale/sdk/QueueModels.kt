@@ -53,9 +53,11 @@ data class QueueStats(
     val paused: Boolean = false,
     val deduplicationSeconds: Int = 86_400,
     val contentDeduplication: Boolean = false,
+    val dropExpired: Boolean = false,
     val maxInFlight: Int? = null,
     val rateLimit: QueueRateLimit? = null,
     val topics: List<QueueSubscription>? = null,
+    val deadReasons: Map<String, Long>? = null,
 )
 
 @Serializable
@@ -90,6 +92,7 @@ data class QueueConfiguration(
     val contentDeduplication: Boolean? = null,
     val maxInFlight: Int? = null,
     val rateLimit: QueueRateLimit? = null,
+    val dropExpired: Boolean? = null,
 )
 
 data class QueueSendOptions(
@@ -244,6 +247,7 @@ data class QueueReplayResponse(
 @Serializable
 data class QueuePurgeResponse(
     val purged: Long,
+    val more: Boolean = false,
 )
 
 @Serializable

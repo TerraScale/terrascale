@@ -45,6 +45,7 @@ extension QueueHandle {
         add("paused", configuration.paused)
         add("deduplicationSeconds", configuration.deduplicationSeconds)
         add("contentDeduplication", configuration.contentDeduplication)
+        add("dropExpired", configuration.dropExpired)
         add("maxInFlight", configuration.maxInFlight)
         add("rateLimit", configuration.rateLimit.map { "{\"messages\":\($0.messages),\"seconds\":\($0.seconds)}" })
         return try await transport.sendJSON(

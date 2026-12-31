@@ -178,6 +178,16 @@ final class QueueHandle<T> {
   late final Uri _purgeUri;
   late final Uri _errorsUri;
 
+  Future<QueueStats> getWithDeadReasons({RequestOptions? options}) async {
+    final json = await _transport.requestJsonObject(
+      method: 'GET',
+      path: _basePath,
+      query: const <String, String?>{'deadReasons': 'true'},
+      options: options,
+    );
+    return QueueStats.fromJson(json);
+  }
+
   Future<QueueStats> get({RequestOptions? options}) async {
     final json = await _transport.requestJsonObject(
       method: 'GET',
@@ -501,6 +511,7 @@ final class QueueHandle<T> {
           'deduplicationSeconds': configuration.deduplicationSeconds,
         if (configuration.contentDeduplication != null)
           'contentDeduplication': configuration.contentDeduplication,
+        if (configuration.dropExpired != null) 'dropExpired': configuration.dropExpired,
         if (configuration.maxInFlight != null) 'maxInFlight': configuration.maxInFlight,
         if (configuration.rateLimit != null)
           'rateLimit': <String, Object?>{
@@ -631,6 +642,27 @@ final class QueueHandle<T> {
       path: _purgePath,
       prebuiltUri: _purgeUri,
       encodedJsonBody: '{"state":"${state.wireValue}"}',
+      options: options,
+    );
+    return QueuePurgeResponse.fromJson(json);
+  }
+
+  Future<QueuePurgeResponse> purgeDead({
+    required int olderThanSeconds,
+    int? limit,
+    RequestOptions? options,
+  }) async {
+    requireQueueIntInRange('olderThanSeconds', olderThanSeconds, 1, 366 * 86400);
+    requireQueueIntInRange('limit', limit, 1, 100000);
+    final json = await _transport.requestJsonObject(
+      method: 'POST',
+      path: _purgePath,
+      prebuiltUri: _purgeUri,
+      jsonBody: <String, Object?>{
+        'state': 'dead',
+        'olderThanSeconds': olderThanSeconds,
+        if (limit != null) 'limit': limit,
+      },
       options: options,
     );
     return QueuePurgeResponse.fromJson(json);

@@ -81,7 +81,7 @@ public sealed partial class QueueService : IDisposable
             return await ListQueuesCachedAsync(databaseKey, listCommand, cancellationToken).ConfigureAwait(false);
         }
 
-        if (command is GetQueueCommand getCommand)
+        if (command is GetQueueCommand { DeadReasons: false } getCommand)
         {
             return await GetQueueStatsCachedAsync(databaseKey, getCommand.Queue, cancellationToken).ConfigureAwait(false);
         }
@@ -257,13 +257,15 @@ public sealed partial class QueueService : IDisposable
         }
     }
 
+    private const int PurgeStep = 250;
+
     private async ValueTask<QueueOutcome> PurgeChunkedAsync(string databaseKey, PurgeQueueCommand command, CancellationToken cancellationToken)
     {
         long totalPurged = 0;
         long? maxSeq = command.MaxSeq;
         while (true)
         {
-            var step = command with { MaxSeq = maxSeq };
+            var step = command with { MaxSeq = maxSeq, Limit = (int)Math.Min(PurgeStep, command.Limit - totalPurged) };
             var statsToken = BeginStatsMutation(databaseKey, command.Queue);
             var statsDone = false;
             try
@@ -280,13 +282,13 @@ public sealed partial class QueueService : IDisposable
                     EndStatsMutationInvalidate(statsToken);
                     statsDone = true;
                 }
-                if (purged.Done)
+                if (purged.Done || totalPurged >= command.Limit)
                 {
                     if (totalPurged > 0)
                     {
                         NotifyLocal(databaseKey, command.Queue);
                     }
-                    return new QueuePurged(totalPurged, Done: true, MaxSeq: maxSeq ?? 0);
+                    return new QueuePurged(totalPurged, purged.Done, maxSeq ?? 0);
                 }
             }
             catch

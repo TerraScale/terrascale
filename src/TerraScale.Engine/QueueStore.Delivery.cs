@@ -100,18 +100,26 @@ internal readonly partial struct QueueStore
         var deadLettered = 0;
         var leasesExpired = 0;
         bool? lastHasLanes = null;
+        var dropped = meta.Options is { DropExpired: true } ? new List<PurgeRow>() : null;
+        var dropping = false;
 
         try
         {
             while (true)
             {
                 updates.Clear();
-                var candidates = ReadReceiveCandidates(queueUtf8, admission.Limit, out var roundHasLanes, cmd.Tenant, cmd.RawBodyOnly, (meta.Flags & PrioritizedFlag) != 0);
+                var candidates = ReadReceiveCandidates(queueUtf8, dropping ? Math.Max(DropStep, admission.Limit) : admission.Limit, out var roundHasLanes, cmd.Tenant, cmd.RawBodyOnly, (meta.Flags & PrioritizedFlag) != 0);
                 lastHasLanes = roundHasLanes;
                 long newlyLeased = 0, roundDead = 0;
                 for (var i = 0; i < candidates.Count; i++)
                 {
                     var c = candidates[i];
+                    if (c.Expires <= _now && dropped is not null)
+                    {
+                        dropped.Add(new PurgeRow(c.Seq, c.Id, c.Due, WasDead: false, c.HadLease));
+                        if (c.HadLease) { leasesExpired++; }
+                        continue;
+                    }
                     if (c.Expires <= _now)
                     {
                         updates.Add(new UpdateEntry(c.Seq, c.Id, _now, c.Attempt, null, true, DeadReasonExpired));
@@ -128,6 +136,7 @@ internal readonly partial struct QueueStore
                         leasesExpired++;
                         continue;
                     }
+                    if (messages?.Count >= admission.Limit) { break; }
                     bytes += c.BodyUtf8.Length;
                     if (bytes > 4 * 1024 * 1024 && messages is { Count: > 0 }) { break; }
                     if (c.HadLease) { leasesExpired++; }
@@ -139,7 +148,19 @@ internal readonly partial struct QueueStore
                     (messages ??= new List<QueueDelivery>(cmd.Limit)).Add(new QueueDelivery(c.Id, body, GroupName(c.Tenant, c.Lane), c.Attempt + 1, At(c.Created), leaseToken, expiresAt, rawBody, c.Due) { Tenant = c.Tenant, MaxAttempts = c.AttemptLimit ?? meta.Attempts, Traceparent = c.Traceparent, Key = c.Key, LastError = c.LastError });
                 }
 
-                if (updates.Count == 0) { break; }
+                var roundDropped = dropped?.Count ?? 0;
+                dropping = roundDropped > 0;
+                if (roundDropped > 0)
+                {
+                    DropExpired(queueUtf8, ref meta, dropped!, pending);
+                    mutated = true;
+                }
+                if (updates.Count == 0)
+                {
+                    if (roundDropped == 0) { break; }
+                    if (++rounds >= 32) { return new QueueReceived([], At(_now), deadLettered, leasesExpired, MoreReady: true); }
+                    continue;
+                }
                 BumpQueueCountsNoRet(queueUtf8, 0, roundDead, newlyLeased - roundDead);
                 meta = meta with { Version = meta.Version + 1, Dead = Math.Max(0, meta.Dead + roundDead), Leased = Math.Max(0, meta.Leased + newlyLeased - roundDead) };
                 ApplyUpdateBatchBySeq(updates);

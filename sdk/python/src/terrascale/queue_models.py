@@ -284,6 +284,7 @@ def build_config_payload(
     paused: bool | None = None,
     deduplication_seconds: int | None = None,
     content_deduplication: bool | None = None,
+    drop_expired: bool | None = None,
     max_in_flight: int | None = None,
     rate_limit: QueueRateLimit | None = None,
 ) -> dict[str, Any]:
@@ -300,10 +301,20 @@ def build_config_payload(
         "paused": paused,
         "deduplicationSeconds": deduplication_seconds,
         "contentDeduplication": content_deduplication,
+        "dropExpired": drop_expired,
         "maxInFlight": max_in_flight,
         "rateLimit": None if rate_limit is None else rate_limit.to_dict(),
     }
     return {key: value for key, value in body.items() if value is not None}
+
+
+def build_purge_dead_payload(older_than_seconds: int, limit: int | None) -> dict[str, Any]:
+    check_int_range("older_than_seconds", older_than_seconds, 1, 366 * 86_400)
+    check_int_range("limit", limit, 1, 100_000)
+    body: dict[str, Any] = {"state": "dead", "olderThanSeconds": older_than_seconds}
+    if limit is not None:
+        body["limit"] = limit
+    return body
 
 
 def build_receive_payload(
@@ -448,6 +459,8 @@ class QueueStats:
     max_in_flight: int | None = None
     rate_limit: QueueRateLimit | None = None
     topics: tuple[tuple[str, Any], ...] = ()
+    drop_expired: bool = False
+    dead_reasons: Mapping[str, int] | None = None
 
     @classmethod
     def from_dict(cls, raw: Mapping[str, Any]) -> QueueStats:
@@ -471,6 +484,8 @@ class QueueStats:
             max_in_flight=raw.get("maxInFlight"),
             rate_limit=_rate_limit(raw.get("rateLimit")),
             topics=tuple((str(item["topic"]), item.get("filter")) for item in raw.get("topics") or ()),
+            drop_expired=raw.get("dropExpired") is True,
+            dead_reasons=None if raw.get("deadReasons") is None else {str(key): int(value) for key, value in raw["deadReasons"].items()},
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -495,6 +510,9 @@ class QueueStats:
         out["paused"] = self.paused
         out["deduplicationSeconds"] = self.deduplication_seconds
         out["contentDeduplication"] = self.content_deduplication
+        out["dropExpired"] = self.drop_expired
+        if self.dead_reasons is not None:
+            out["deadReasons"] = dict(self.dead_reasons)
         if self.max_in_flight is not None:
             out["maxInFlight"] = self.max_in_flight
         if self.rate_limit is not None:
@@ -722,13 +740,14 @@ class QueueReplayResult:
 @dataclass(frozen=True, slots=True)
 class QueuePurgeResult:
     purged: int
+    more: bool = False
 
     @classmethod
     def from_dict(cls, raw: Mapping[str, Any]) -> QueuePurgeResult:
-        return cls(purged=int(raw.get("purged", 0)))
+        return cls(purged=int(raw.get("purged", 0)), more=raw.get("more") is True)
 
     def to_dict(self) -> dict[str, Any]:
-        return {"purged": self.purged}
+        return {"purged": self.purged, "more": True} if self.more else {"purged": self.purged}
 
 
 @dataclass(frozen=True, slots=True)

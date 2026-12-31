@@ -35,6 +35,11 @@ else
                                    Label="Ignore messages with the same content"
                                    Description="Uses the message body as the deduplication ID when a message has none."
                                    Checked="@stats.ContentDeduplication" />
+                    <SwitchControl Name="dropExpired"
+                                   Id="queue-settings-expired"
+                                   Label="Delete expired messages"
+                                   Description="Messages that nobody picked up in time are deleted instead of kept in dead letters."
+                                   Checked="@stats.DropExpired" />
                     <FormField Label="Messages in flight at once" For="queue-settings-inflight" Hint="Most messages that consumers may hold together (1 to 100,000). Leave empty for no limit.">
                         <input class="ts-input input tabular-nums" id="queue-settings-inflight" name="maxInFlight" type="number" min="1" max="100000" step="1" value="@stats.MaxInFlight" placeholder="No limit" />
                     </FormField>

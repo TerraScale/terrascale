@@ -24,7 +24,7 @@ public sealed class PurgeQueueEndpoint(DatabaseAccess dbAccess, TenantDatabaseAc
         AuthenticateInHandler();
         Tags(QueueEndpointSupport.Tag);
         Summary("Purge queue messages");
-        Description("Deletes messages in the given state (ready, delayed or dead) in bounded chunks and returns the purged count. In-flight messages are never purged. Requires the admin scope for API keys.");
+        Description("Deletes messages in the given state (ready, delayed or dead) in bounded chunks and returns the purged count. In-flight messages are never purged. For dead messages, olderThanSeconds keeps those that died more recently; the age is checked while deleting. limit (1 to 100000) bounds one call, and more is true when messages may be left. Requires the admin scope for API keys.");
     }
 
     public override async ValueTask<PurgeQueueResult> HandleAsync(QueuePurgeRequest request, CancellationToken cancellationToken)
@@ -40,12 +40,22 @@ public sealed class PurgeQueueEndpoint(DatabaseAccess dbAccess, TenantDatabaseAc
             return QueueEndpointSupport.BadRequest("state is required and must be one of ready, delayed or dead.");
         }
 
+        if (request.OlderThanSeconds is < 1 or > PurgeQueueCommand.MaxOlderThanSeconds || (request.OlderThanSeconds is not null && request.State != "dead"))
+        {
+            return QueueEndpointSupport.BadRequest($"olderThanSeconds must be between 1 and {PurgeQueueCommand.MaxOlderThanSeconds} and needs the state dead.");
+        }
+
+        if (request.Limit is < 1 or > PurgeQueueCommand.MaxMessages)
+        {
+            return QueueEndpointSupport.BadRequest($"limit must be between 1 and {PurgeQueueCommand.MaxMessages}.");
+        }
+
         if (await QueueEndpointSupport.ActivateUnionAsync(activation, HttpContext, db, cancellationToken) is { } blocked)
         {
             return From(blocked);
         }
 
-        var outcome = await queues.ExecuteAsync(db.EngineKey, new PurgeQueueCommand(QueueEndpointSupport.Queue(HttpContext), request.State), 0, cancellationToken);
+        var outcome = await queues.ExecuteAsync(db.EngineKey, new PurgeQueueCommand(QueueEndpointSupport.Queue(HttpContext), request.State, request.Limit ?? int.MaxValue) { OlderThanSeconds = request.OlderThanSeconds ?? 0 }, 0, cancellationToken);
         return outcome switch
         {
             QueuePurged purged => Purged(purged),
@@ -58,7 +68,7 @@ public sealed class PurgeQueueEndpoint(DatabaseAccess dbAccess, TenantDatabaseAc
     private PurgeQueueResult Purged(QueuePurged purged)
     {
         QueueEndpointSupport.Work(HttpContext, written: purged.Purged);
-        return new QueuePurgeResponse(purged.Purged);
+        return new QueuePurgeResponse(purged.Purged, purged.Done ? null : true);
     }
 
     private static PurgeQueueResult From(QueueApiError error) => error switch

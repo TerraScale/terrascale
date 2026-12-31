@@ -48,6 +48,8 @@ public struct QueueStats: Codable, Sendable, Equatable {
     public let paused: Bool
     public let deduplicationSeconds: Int
     public let contentDeduplication: Bool
+    public let dropExpired: Bool
+    public let deadReasons: [String: Int64]?
     public let maxInFlight: Int?
     public let rateLimit: QueueRateLimit?
     public let topics: [QueueSubscription]?
@@ -70,6 +72,8 @@ public struct QueueStats: Codable, Sendable, Equatable {
         paused = try c.decodeIfPresent(Bool.self, forKey: .paused) ?? false
         deduplicationSeconds = try c.decodeIfPresent(Int.self, forKey: .deduplicationSeconds) ?? 86_400
         contentDeduplication = try c.decodeIfPresent(Bool.self, forKey: .contentDeduplication) ?? false
+        dropExpired = try c.decodeIfPresent(Bool.self, forKey: .dropExpired) ?? false
+        deadReasons = try c.decodeIfPresent([String: Int64].self, forKey: .deadReasons)
         maxInFlight = try c.decodeIfPresent(Int.self, forKey: .maxInFlight)
         rateLimit = try c.decodeIfPresent(QueueRateLimit.self, forKey: .rateLimit)
         topics = try c.decodeIfPresent([QueueSubscription].self, forKey: .topics)
@@ -114,6 +118,7 @@ public struct QueueConfiguration: Sendable, Equatable {
     public let paused: Bool?
     public let deduplicationSeconds: Int?
     public let contentDeduplication: Bool?
+    public let dropExpired: Bool?
     public let maxInFlight: Int?
     public let rateLimit: QueueRateLimit?
 
@@ -124,13 +129,15 @@ public struct QueueConfiguration: Sendable, Equatable {
         deduplicationSeconds: Int? = nil,
         contentDeduplication: Bool? = nil,
         maxInFlight: Int? = nil,
-        rateLimit: QueueRateLimit? = nil
+        rateLimit: QueueRateLimit? = nil,
+        dropExpired: Bool? = nil
     ) {
         self.maxAttempts = maxAttempts
         self.visibilitySeconds = visibilitySeconds
         self.paused = paused
         self.deduplicationSeconds = deduplicationSeconds
         self.contentDeduplication = contentDeduplication
+        self.dropExpired = dropExpired
         self.maxInFlight = maxInFlight
         self.rateLimit = rateLimit
     }
@@ -371,6 +378,7 @@ public struct QueueReplayResponse: Codable, Sendable, Equatable {
 
 public struct QueuePurgeResponse: Codable, Sendable, Equatable {
     public let purged: Int64
+    public let more: Bool?
 }
 
 public struct QueueImportResult: Decodable, Sendable, Equatable {

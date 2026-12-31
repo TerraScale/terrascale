@@ -104,6 +104,16 @@ class QueueHandle<T> internal constructor(
         RawQueueMessageInfo.serializer(serializer)
     private val useAutoBatch: Boolean = transport.autoBatch && autoBatch
 
+    suspend fun getWithDeadReasons(options: RequestOptions? = null): QueueStats {
+        return transport.sendJson(
+            method = "GET",
+            path = basePath,
+            query = listOf("deadReasons" to "true"),
+            options = options,
+            deserializer = QueueStats.serializer(),
+        )
+    }
+
     suspend fun get(options: RequestOptions? = null): QueueStats {
         return transport.sendJson(
             method = "GET",
@@ -350,6 +360,7 @@ class QueueHandle<T> internal constructor(
             "paused" to configuration.paused,
             "deduplicationSeconds" to configuration.deduplicationSeconds,
             "contentDeduplication" to configuration.contentDeduplication,
+            "dropExpired" to configuration.dropExpired,
             "maxInFlight" to configuration.maxInFlight,
             "rateLimit" to configuration.rateLimit?.let { "{\"messages\":${it.messages},\"seconds\":${it.seconds}}" },
         )
@@ -498,6 +509,20 @@ class QueueHandle<T> internal constructor(
 
     suspend fun purge(state: QueuePurgeState, options: RequestOptions? = null): QueuePurgeResponse {
         val bodyText = "{\"state\":\"${state.wireValue}\"}"
+        return transport.sendJsonBytes(
+            method = "POST",
+            path = purgePath,
+            bodyBytes = bodyText.toByteArray(StandardCharsets.UTF_8),
+            options = options,
+            deserializer = QueuePurgeResponse.serializer(),
+        )
+    }
+
+    suspend fun purgeDead(olderThanSeconds: Int, limit: Int? = null, options: RequestOptions? = null): QueuePurgeResponse {
+        requireIntInRange("olderThanSeconds", olderThanSeconds, 1, 366 * 86_400)
+        requireIntInRange("limit", limit, 1, 100_000)
+        val bounded = if (limit == null) "" else ",\"limit\":$limit"
+        val bodyText = "{\"state\":\"dead\",\"olderThanSeconds\":$olderThanSeconds$bounded}"
         return transport.sendJsonBytes(
             method = "POST",
             path = purgePath,

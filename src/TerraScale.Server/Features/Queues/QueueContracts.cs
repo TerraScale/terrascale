@@ -4,7 +4,7 @@ using TerraScale.Engine;
 namespace TerraScale.Server.Features.Queues;
 
 public sealed record QueueConfigureRequest(int? MaxAttempts = null, int? VisibilitySeconds = null,
-    bool? Paused = null, int? DeduplicationSeconds = null, bool? ContentDeduplication = null, int? MaxInFlight = null, QueueRateLimit? RateLimit = null);
+    bool? Paused = null, int? DeduplicationSeconds = null, bool? ContentDeduplication = null, int? MaxInFlight = null, QueueRateLimit? RateLimit = null, bool? DropExpired = null);
 
 public sealed record TopicSubscribeRequest(JsonElement? Filter = null);
 
@@ -38,7 +38,7 @@ public sealed record QueueAckBatchRequest(IReadOnlyList<QueueAckBatchItemRequest
 
 public sealed record QueueReplayRequest(string? Id = null, IReadOnlyList<string>? Ids = null, bool? All = null);
 
-public sealed record QueuePurgeRequest(string State);
+public sealed record QueuePurgeRequest(string State, int? OlderThanSeconds = null, int? Limit = null);
 
 public sealed record QueueListResponse(IReadOnlyList<QueueStats> Queues, string? NextCursor = null);
 
@@ -56,7 +56,7 @@ public sealed record QueueAckBatchResponse(int Acknowledged, IReadOnlyList<strin
 
 public sealed record QueueReplayResponse(long Replayed, IReadOnlyList<string> NotFound);
 
-public sealed record QueuePurgeResponse(long Purged);
+public sealed record QueuePurgeResponse(long Purged, bool? More = null);
 
 public sealed record QueueDeletedResponse(string Name, bool Deleted, long DeletedMessages);
 

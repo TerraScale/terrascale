@@ -19,9 +19,11 @@ export interface QueueStats {
   readonly paused?: boolean;
   readonly deduplicationSeconds?: number;
   readonly contentDeduplication?: boolean;
+  readonly dropExpired?: boolean;
   readonly maxInFlight?: number | null;
   readonly rateLimit?: QueueRateLimit | null;
   readonly topics?: readonly QueueSubscription[] | null;
+  readonly deadReasons?: Readonly<Record<string, number>> | null;
 }
 
 export interface QueueRateLimit {
@@ -94,6 +96,7 @@ export interface QueueConfiguration {
   readonly paused?: boolean;
   readonly deduplicationSeconds?: number;
   readonly contentDeduplication?: boolean;
+  readonly dropExpired?: boolean;
   readonly maxInFlight?: number;
   readonly rateLimit?: QueueRateLimit;
 }
@@ -197,8 +200,14 @@ export interface QueueReplayResponse {
   readonly notFound: readonly string[];
 }
 
+export interface QueuePurgeDead {
+  readonly olderThanSeconds: number;
+  readonly limit?: number;
+}
+
 export interface QueuePurgeResponse {
   readonly purged: number;
+  readonly more?: boolean;
 }
 
 export interface QueueDeletedResponse {

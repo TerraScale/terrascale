@@ -46,6 +46,8 @@ type QueueStats struct {
 	Paused               bool                `json:"paused"`
 	DeduplicationSeconds int                 `json:"deduplicationSeconds"`
 	ContentDeduplication bool                `json:"contentDeduplication"`
+	DropExpired          bool                `json:"dropExpired"`
+	DeadReasons          map[string]int64    `json:"deadReasons,omitempty"`
 	MaxInFlight          *int                `json:"maxInFlight,omitempty"`
 	RateLimit            *QueueRateLimit     `json:"rateLimit,omitempty"`
 	Topics               []QueueSubscription `json:"topics,omitempty"`
@@ -77,6 +79,7 @@ type QueueConfig struct {
 	Paused               *bool
 	Deduplication        time.Duration
 	ContentDeduplication *bool
+	DropExpired          *bool
 	MaxInFlight          *int
 	RateLimit            *QueueRateLimit
 }
@@ -190,6 +193,7 @@ type ReplayResult struct {
 
 type PurgeResult struct {
 	Purged int64 `json:"purged"`
+	More   bool  `json:"more,omitempty"`
 }
 
 type DeleteQueueResult struct {
@@ -241,6 +245,7 @@ type queueConfigWire struct {
 	Paused               *bool           `json:"paused,omitempty"`
 	DeduplicationSeconds *int            `json:"deduplicationSeconds,omitempty"`
 	ContentDeduplication *bool           `json:"contentDeduplication,omitempty"`
+	DropExpired          *bool           `json:"dropExpired,omitempty"`
 	MaxInFlight          *int            `json:"maxInFlight,omitempty"`
 	RateLimit            *QueueRateLimit `json:"rateLimit,omitempty"`
 }
@@ -374,12 +379,22 @@ func (q *NativeQueue) Get(ctx context.Context) (*QueueStats, error) {
 	return fetchJSON[QueueStats](ctx, q.db.t, &call{method: http.MethodGet, path: path})
 }
 
+func (q *NativeQueue) GetWithDeadReasons(ctx context.Context) (*QueueStats, error) {
+	path, err := q.basePath()
+	if err != nil {
+		return nil, err
+	}
+	var query queryParams
+	query.add("deadReasons", "true")
+	return fetchJSON[QueueStats](ctx, q.db.t, &call{method: http.MethodGet, path: path, query: &query})
+}
+
 func (q *NativeQueue) Configure(ctx context.Context, cfg QueueConfig) (*QueueStats, error) {
 	path, err := q.basePath()
 	if err != nil {
 		return nil, err
 	}
-	body := queueConfigWire{MaxAttempts: cfg.MaxAttempts, Paused: cfg.Paused, ContentDeduplication: cfg.ContentDeduplication, MaxInFlight: cfg.MaxInFlight, RateLimit: cfg.RateLimit}
+	body := queueConfigWire{MaxAttempts: cfg.MaxAttempts, Paused: cfg.Paused, ContentDeduplication: cfg.ContentDeduplication, DropExpired: cfg.DropExpired, MaxInFlight: cfg.MaxInFlight, RateLimit: cfg.RateLimit}
 	if cfg.Deduplication != 0 {
 		if cfg.Deduplication < time.Second || cfg.Deduplication > MaxQueueDelay {
 			return nil, validationError("deduplication must be between 1s and 7 days.")
@@ -639,6 +654,25 @@ func (q *NativeQueue) Purge(ctx context.Context, state string) (*PurgeResult, er
 	body := struct {
 		State string `json:"state"`
 	}{State: state}
+	return fetchJSON[PurgeResult](ctx, q.db.t, &call{method: http.MethodPost, path: path, json: &body})
+}
+
+func (q *NativeQueue) PurgeDead(ctx context.Context, olderThan time.Duration, limit int) (*PurgeResult, error) {
+	path, err := q.path("purge")
+	if err != nil {
+		return nil, err
+	}
+	if olderThan < time.Second || olderThan > 366*24*time.Hour {
+		return nil, validationError("olderThan must be between 1 second and 366 days.")
+	}
+	if limit < 0 || limit > 100_000 {
+		return nil, validationError("limit must be between 1 and 100000, or 0 for no limit.")
+	}
+	body := struct {
+		State            string `json:"state"`
+		OlderThanSeconds int    `json:"olderThanSeconds"`
+		Limit            int    `json:"limit,omitempty"`
+	}{State: "dead", OlderThanSeconds: int((olderThan + time.Second - 1) / time.Second), Limit: limit}
 	return fetchJSON[PurgeResult](ctx, q.db.t, &call{method: http.MethodPost, path: path, json: &body})
 }
 

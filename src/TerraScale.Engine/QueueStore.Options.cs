@@ -246,6 +246,7 @@ internal readonly partial struct QueueStore
             Paused = options.Paused,
             DeduplicationSeconds = options.DeduplicationSeconds ?? QueueOptions.DefaultDeduplicationSeconds,
             ContentDeduplication = options.ContentDeduplication,
+            DropExpired = options.DropExpired,
             MaxInFlight = options.MaxInFlight,
             RateLimit = options.RateLimit,
             Topics = options.Topics is { Count: > 0 } topics ? topics : null,

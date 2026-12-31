@@ -93,7 +93,7 @@ public sealed class QueueConfigureEndpoint(DashboardTabScopes scopes, QueuesView
     protected override ValueTask<QueueActionOutcome> RunAsync(DashboardTabScope scope, string projectId, DashboardForm form, WorkspaceView view, CancellationToken cancellationToken) =>
         QueuesViewModel.ConfigureAsync(scope.Client, projectId, form["db"], form["queue"], form["maxAttempts"], form["visibilitySeconds"], cancellationToken, resetNewForm: view[QueuesRoutes.TabField] != QueuesRoutes.SettingsTab,
             limits: form["extended"] == "true"
-                ? new QueueLimitFields(form["deduplicationSeconds"], form["contentDeduplication"] == "true", form["maxInFlight"], form["rateMessages"], form["rateSeconds"])
+                ? new QueueLimitFields(form["deduplicationSeconds"], form["contentDeduplication"] == "true", form["dropExpired"] == "true", form["maxInFlight"], form["rateMessages"], form["rateSeconds"])
                 : null);
 }
 

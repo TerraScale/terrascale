@@ -158,6 +158,8 @@
 <CodeSnippet Title="Queue stats response: GET .../queues" Language="JSON" Code="@QueuesSnippets.StatsResponse" Id="queues-code-stats" />
 <CodeSnippet Title="Browse dead letters, replay and purge" Language="Shell" Code="@QueuesSnippets.DeadLetters" Id="queues-code-dead" />
 <p><code>POST .../queues/{queue}/purge</code> removes <code>ready</code>, <code>delayed</code>, or <code>dead</code> messages and never touches messages that are <code>in_flight</code>. <code>DELETE .../queues/{queue}</code> requires <code>force=true</code> when messages remain.</p>
+<p>To clean up failed messages but keep the recent ones, send <code>{ "state": "dead", "olderThanSeconds": 604800 }</code>: it deletes those that died more than 7 days ago. The age is checked while deleting, so you can repeat the call. With <code>limit</code> (1 to 100,000) one call deletes at most that many; repeat it while the answer has <code>"more": true</code>.</p>
+<p>Before you delete, <code>GET .../queues/{queue}?deadReasons=true</code> shows in <code>deadReasons</code> how many messages died for each reason: <code>max_attempts</code>, <code>expired</code>, <code>rejected</code> or the text that your worker gave.</p>
 
 <DocsHeadingAnchor Level="3" Id="queue-settings" Text="Queue settings" />
 <p><code>PATCH .../queues/{queue}</code> creates the queue if absent and changes only the settings you send.</p>
@@ -167,6 +169,7 @@
     <tr><td><code>paused</code></td><td><code>true</code> stores new messages but gives none to workers until you set it to <code>false</code>. Workers can still finish what they hold</td></tr>
     <tr><td><code>deduplicationSeconds</code></td><td>How long a <code>deduplicationId</code> counts: 1 to 604,800 (7 days), default 86,400 (24 hours)</td></tr>
     <tr><td><code>contentDeduplication</code></td><td><code>true</code> compares the message bodies when a message has no <code>deduplicationId</code></td></tr>
+    <tr><td><code>dropExpired</code></td><td><code>true</code> deletes messages whose <code>expiresInMs</code> has passed when workers ask for messages, instead of keeping them as dead letters. They cannot be replayed</td></tr>
     <tr><td><code>maxInFlight</code></td><td>Most messages that workers may hold at once: 1 to 100,000. <code>0</code> removes the limit</td></tr>
     <tr><td><code>rateLimit</code></td><td><code>{ "messages", "seconds" }</code>: up to 1,000,000 messages in 1 to 3,600 seconds. <code>"messages": 0</code> removes the limit. Protects a service that your workers call</td></tr>
 </ApiParameterTable>

@@ -46,6 +46,9 @@ pub struct QueueStats {
     pub paused: bool,
     pub deduplication_seconds: u32,
     pub content_deduplication: bool,
+    pub drop_expired: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dead_reasons: Option<std::collections::BTreeMap<String, u64>>,
     pub max_in_flight: Option<u32>,
     pub rate_limit: Option<QueueRateLimit>,
     pub topics: Option<Vec<QueueSubscription>>,
@@ -94,6 +97,7 @@ pub struct QueueConfig {
     pub paused: Option<bool>,
     pub deduplication: Option<Duration>,
     pub content_deduplication: Option<bool>,
+    pub drop_expired: Option<bool>,
     pub max_in_flight: Option<u32>,
     pub rate_limit: Option<QueueRateLimit>,
 }
@@ -284,6 +288,8 @@ pub struct ReplayResult {
 #[serde(rename_all = "camelCase", default)]
 pub struct PurgeResult {
     pub purged: u64,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub more: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -307,6 +313,8 @@ struct ConfigWire {
     deduplication_seconds: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     content_deduplication: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    drop_expired: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     max_in_flight: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -452,6 +460,12 @@ impl Queue {
         self.database.transport().json(Call::get(self.base_path()?, options)).await
     }
 
+    pub async fn get_with_dead_reasons(&self, options: Option<&RequestOptions>) -> SdkResult<QueueStats> {
+        let mut call = Call::get(self.base_path()?, options);
+        call.query.push(("deadReasons", Some("true".to_owned())));
+        self.database.transport().json(call).await
+    }
+
     pub async fn configure(&self, config: &QueueConfig, options: Option<&RequestOptions>) -> SdkResult<QueueStats> {
         let path = self.base_path()?;
         if let Some(attempts) = config.max_attempts {
@@ -473,6 +487,7 @@ impl Queue {
             paused: config.paused,
             deduplication_seconds,
             content_deduplication: config.content_deduplication,
+            drop_expired: config.drop_expired,
             max_in_flight: config.max_in_flight,
             rate_limit: config.rate_limit,
         };
@@ -715,6 +730,19 @@ impl Queue {
             return Err(SdkError::validation_error("state must be one of ready, delayed or dead."));
         }
         let body = serde_json::json!({ "state": state });
+        self.database.transport().json(Call::post(path, options).json(&body)?).await
+    }
+
+    pub async fn purge_dead(&self, older_than: Duration, limit: Option<u32>, options: Option<&RequestOptions>) -> SdkResult<PurgeResult> {
+        let path = self.path("purge")?;
+        let seconds = ceil_millis(older_than).div_ceil(1_000);
+        if !(1..=366 * 86_400).contains(&seconds) {
+            return Err(SdkError::validation_error("older_than must be between 1 second and 366 days."));
+        }
+        if limit.is_some_and(|limit| !(1..=100_000).contains(&limit)) {
+            return Err(SdkError::validation_error("limit must be between 1 and 100000."));
+        }
+        let body = serde_json::json!({ "state": "dead", "olderThanSeconds": seconds, "limit": limit });
         self.database.transport().json(Call::post(path, options).json(&body)?).await
     }
 

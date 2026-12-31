@@ -37,6 +37,7 @@ import type {
   QueueMetricsRange,
   QueueMetricsResponse,
   QueueMutation,
+  QueuePurgeDead,
   QueuePurgeResponse,
   QueuePurgeState,
   QueueReplayRequest,
@@ -191,6 +192,10 @@ export class NativeQueueHandle<T = unknown> {
 
   get(options?: RequestOptions): Promise<SdkResult<QueueStats>> {
     return this.#transport.json<QueueStats>({ method: 'GET', path: this.#path, options });
+  }
+
+  getWithDeadReasons(options?: RequestOptions): Promise<SdkResult<QueueStats>> {
+    return this.#transport.json<QueueStats>({ method: 'GET', path: this.#path, query: { deadReasons: 'true' }, options });
   }
 
   send(body: T, options?: QueueSendRequestOptions): Promise<SdkResult<QueueSent>> {
@@ -514,6 +519,22 @@ export class NativeQueueHandle<T = unknown> {
       method: 'POST',
       path: withSuffix(this.#path, '/purge'),
       json: { state },
+      options,
+    });
+  }
+
+  purgeDead(request: QueuePurgeDead, options?: RequestOptions): Promise<SdkResult<QueuePurgeResponse>> {
+    const { olderThanSeconds, limit } = request;
+    if (!Number.isInteger(olderThanSeconds) || olderThanSeconds < 1 || olderThanSeconds > 366 * 86_400) {
+      return Promise.resolve(fail(invalid('olderThanSeconds must be between 1 and 31622400.')));
+    }
+    if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 100_000)) {
+      return Promise.resolve(fail(invalid('limit must be between 1 and 100000.')));
+    }
+    return this.#transport.json<QueuePurgeResponse>({
+      method: 'POST',
+      path: withSuffix(this.#path, '/purge'),
+      json: { state: 'dead', olderThanSeconds, limit },
       options,
     });
   }

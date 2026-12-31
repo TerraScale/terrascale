@@ -9,6 +9,7 @@ namespace TerraScale.Dashboard.Pages.Queues.ViewModels;
 public sealed record QueueLimitFields(
     string DeduplicationSeconds,
     bool ContentDeduplication,
+    bool DropExpired,
     string MaxInFlight,
     string RateMessages,
     string RateSeconds);
@@ -208,6 +209,7 @@ public sealed partial class QueuesViewModel
         {
             DeduplicationSeconds = deduplication,
             ContentDeduplication = limits.ContentDeduplication,
+            DropExpired = limits.DropExpired,
             MaxInFlight = inFlight ?? 0,
             RateLimit = new QueueRateLimit(messages ?? 0, seconds ?? 1),
         };

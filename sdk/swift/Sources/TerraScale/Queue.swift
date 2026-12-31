@@ -72,6 +72,8 @@ private struct QueueReplayAllPayload: Encodable {
 
 private struct QueuePurgePayload: Encodable {
     let state: String
+    var olderThanSeconds: Int?
+    var limit: Int?
 }
 
 final class PrebuiltQueuePaths: Sendable {
@@ -146,6 +148,16 @@ public struct QueueHandle<T: Codable & Sendable>: Sendable {
         case let .failure(error):
             throw error
         }
+    }
+
+    public func getWithDeadReasons(options: RequestOptions? = nil) async throws -> QueueStats {
+        try await transport.sendJSON(
+            method: "GET",
+            path: try paths().base,
+            query: [("deadReasons", "true")],
+            options: options,
+            as: QueueStats.self
+        )
     }
 
     public func get(options: RequestOptions? = nil) async throws -> QueueStats {
@@ -438,6 +450,19 @@ public struct QueueHandle<T: Codable & Sendable>: Sendable {
 
     public func purge(_ state: QueuePurgeState, options: RequestOptions? = nil) async throws -> QueuePurgeResponse {
         let data = try sharedJSONCodec.encode(QueuePurgePayload(state: state.rawValue))
+        return try await transport.sendJSON(
+            method: "POST",
+            path: try paths().purge,
+            bodyData: data,
+            options: options,
+            as: QueuePurgeResponse.self
+        )
+    }
+
+    public func purgeDead(olderThanSeconds: Int, limit: Int? = nil, options: RequestOptions? = nil) async throws -> QueuePurgeResponse {
+        try requireQueueIntInRange("olderThanSeconds", olderThanSeconds, min: 1, max: 366 * 86_400)
+        try requireQueueIntInRange("limit", limit, min: 1, max: 100_000)
+        let data = try sharedJSONCodec.encode(QueuePurgePayload(state: "dead", olderThanSeconds: olderThanSeconds, limit: limit))
         return try await transport.sendJSON(
             method: "POST",
             path: try paths().purge,

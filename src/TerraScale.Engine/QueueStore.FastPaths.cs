@@ -51,8 +51,8 @@ internal readonly partial struct QueueStore
         ORDER BY j.due ASC LIMIT 1
         """;
     private const string LeasedSummarySql = "SELECT due,attempt,attempt_limit FROM _ts_jobs WHERE queue=?1 AND dead=0 AND lease IS NOT NULL";
-    private const string DeadChunkExplicitSql = "SELECT seq,id,due FROM _ts_jobs WHERE queue=?1 AND dead=1 AND seq<=?2 ORDER BY due,seq LIMIT ?3";
-    private const string DeadChunkImplicitSql = "SELECT seq,id,due FROM _ts_jobs WHERE queue=?1 AND dead=0 AND lease IS NOT NULL AND due<=?2 AND attempt>=COALESCE(attempt_limit,?3) AND seq<=?4 ORDER BY due,seq LIMIT ?5";
+    private const string DeadChunkExplicitSql = "SELECT seq,id,due FROM _ts_jobs WHERE queue=?1 AND dead=1 AND seq<=?2 AND due<=?4 ORDER BY due,seq LIMIT ?3";
+    private const string DeadChunkImplicitSql = "SELECT seq,id,due FROM _ts_jobs WHERE queue=?1 AND dead=0 AND lease IS NOT NULL AND due<=?2 AND attempt>=COALESCE(attempt_limit,?3) AND seq<=?4 AND due<=?6 ORDER BY due,seq LIMIT ?5";
     private const string PurgeReadyUngroupedSql = "SELECT seq,id,due,0,lease IS NOT NULL FROM _ts_jobs WHERE queue=?1 AND dead=0 AND lane IS NULL AND due<=?2 AND seq<=?4 AND (lease IS NULL OR attempt<COALESCE(attempt_limit,?3)) ORDER BY due,seq LIMIT ?5";
     private const string PurgeReadyGroupedSql = "SELECT seq,id,due,0,lease IS NOT NULL FROM _ts_jobs WHERE queue=?1 AND dead=0 AND lane IS NOT NULL AND due<=?2 AND seq<=?4 AND (lease IS NULL OR attempt<COALESCE(attempt_limit,?3)) ORDER BY due,seq LIMIT ?5";
     private const string PurgeDelayedUngroupedSql = "SELECT seq,id,due,0,0 FROM _ts_jobs WHERE queue=?1 AND dead=0 AND lane IS NULL AND due>?2 AND seq<=?4 AND lease IS NULL ORDER BY due,seq LIMIT ?5";
@@ -242,7 +242,7 @@ internal readonly partial struct QueueStore
         return cmp != 0 ? cmp : aSeq.CompareTo(bSeq);
     }
 
-    private List<DeadRow> SelectDeadMerged(ReadOnlySpan<byte> queueUtf8, int maxAttempts, long maxSeq, int limit)
+    private List<DeadRow> SelectDeadMerged(ReadOnlySpan<byte> queueUtf8, int maxAttempts, long maxSeq, int limit, long diedBefore = long.MaxValue)
     {
         List<DeadRow> explicitRows = [];
         Borrow(DeadChunkExplicitSql, out var expLease);
@@ -255,6 +255,7 @@ internal readonly partial struct QueueStore
             BindUtf8Static(stmt, pStmt, 1, queueUtf8);
             BindInt64(stmt, pStmt, 2, maxSeq);
             BindInt64(stmt, pStmt, 3, limit);
+            BindInt64(stmt, pStmt, 4, diedBefore);
             while (true)
             {
                 var rc = StepStmt(stmt, pStmt);
@@ -281,6 +282,7 @@ internal readonly partial struct QueueStore
             BindInt64(stmt, pStmt, 3, maxAttempts);
             BindInt64(stmt, pStmt, 4, maxSeq);
             BindInt64(stmt, pStmt, 5, limit);
+            BindInt64(stmt, pStmt, 6, diedBefore);
             while (true)
             {
                 var rc = StepStmt(stmt, pStmt);

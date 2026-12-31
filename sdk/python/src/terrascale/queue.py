@@ -50,6 +50,7 @@ from .queue_models import (
     QueueSent,
     QueueStats,
     build_config_payload,
+    build_purge_dead_payload,
     build_receive_payload,
     build_replay_payload,
     check_int_range,
@@ -126,6 +127,9 @@ class QueueHandle:
     def get(self, *, options: RequestOptions | None = None) -> QueueStats:
         return QueueStats.from_dict(self._transport.json("GET", self._base_path, options=options))
 
+    def get_with_dead_reasons(self, *, options: RequestOptions | None = None) -> QueueStats:
+        return QueueStats.from_dict(self._transport.json("GET", self._base_path, query={"deadReasons": "true"}, options=options))
+
     def configure(
         self,
         *,
@@ -134,6 +138,7 @@ class QueueHandle:
         paused: bool | None = None,
         deduplication_seconds: int | None = None,
         content_deduplication: bool | None = None,
+        drop_expired: bool | None = None,
         max_in_flight: int | None = None,
         rate_limit: QueueRateLimit | None = None,
         options: RequestOptions | None = None,
@@ -144,6 +149,7 @@ class QueueHandle:
             paused=paused,
             deduplication_seconds=deduplication_seconds,
             content_deduplication=content_deduplication,
+            drop_expired=drop_expired,
             max_in_flight=max_in_flight,
             rate_limit=rate_limit,
         )
@@ -365,6 +371,10 @@ class QueueHandle:
             raise TerraScaleError("invalid", "validation_error", "state must be one of ready, delayed or dead.")
         return QueuePurgeResult.from_dict(self._transport.json("POST", self._purge_path, json_body={"state": state}, idempotent=False, options=options))
 
+    def purge_dead(self, older_than_seconds: int, *, limit: int | None = None, options: RequestOptions | None = None) -> QueuePurgeResult:
+        body = build_purge_dead_payload(older_than_seconds, limit)
+        return QueuePurgeResult.from_dict(self._transport.json("POST", self._purge_path, json_body=body, idempotent=False, options=options))
+
     def metrics(self, *, range: str | None = None, options: RequestOptions | None = None) -> QueueMetrics:
         if range is not None and range not in QUEUE_METRICS_RANGES:
             raise TerraScaleError("invalid", "validation_error", "range must be one of 1h, 24h, 7d or 30d.")
@@ -450,6 +460,9 @@ class AsyncQueueHandle:
     async def get(self, *, options: RequestOptions | None = None) -> QueueStats:
         return QueueStats.from_dict(await self._transport.json("GET", self._base_path, options=options))
 
+    async def get_with_dead_reasons(self, *, options: RequestOptions | None = None) -> QueueStats:
+        return QueueStats.from_dict(await self._transport.json("GET", self._base_path, query={"deadReasons": "true"}, options=options))
+
     async def configure(
         self,
         *,
@@ -458,6 +471,7 @@ class AsyncQueueHandle:
         paused: bool | None = None,
         deduplication_seconds: int | None = None,
         content_deduplication: bool | None = None,
+        drop_expired: bool | None = None,
         max_in_flight: int | None = None,
         rate_limit: QueueRateLimit | None = None,
         options: RequestOptions | None = None,
@@ -468,6 +482,7 @@ class AsyncQueueHandle:
             paused=paused,
             deduplication_seconds=deduplication_seconds,
             content_deduplication=content_deduplication,
+            drop_expired=drop_expired,
             max_in_flight=max_in_flight,
             rate_limit=rate_limit,
         )
@@ -688,6 +703,10 @@ class AsyncQueueHandle:
         if state not in QUEUE_PURGE_STATES:
             raise TerraScaleError("invalid", "validation_error", "state must be one of ready, delayed or dead.")
         return QueuePurgeResult.from_dict(await self._transport.json("POST", self._purge_path, json_body={"state": state}, idempotent=False, options=options))
+
+    async def purge_dead(self, older_than_seconds: int, *, limit: int | None = None, options: RequestOptions | None = None) -> QueuePurgeResult:
+        body = build_purge_dead_payload(older_than_seconds, limit)
+        return QueuePurgeResult.from_dict(await self._transport.json("POST", self._purge_path, json_body=body, idempotent=False, options=options))
 
     async def metrics(self, *, range: str | None = None, options: RequestOptions | None = None) -> QueueMetrics:
         if range is not None and range not in QUEUE_METRICS_RANGES:

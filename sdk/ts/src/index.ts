@@ -415,6 +415,7 @@ export type {
   QueueMetricTotals,
   QueueMutation,
   QueuePercentiles,
+  QueuePurgeDead,
   QueuePurgeResponse,
   QueuePurgeState,
   QueueRankingItem,
