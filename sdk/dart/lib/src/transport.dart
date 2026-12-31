@@ -209,7 +209,12 @@ final class TerraScaleTransport {
     required String path,
     required Object jsonBody,
     RequestOptions? options,
-  }) async {
+  }) => _openStream(path, jsonBody, options);
+
+  Future<http.StreamedResponse> openExportStream({required String path, RequestOptions? options}) =>
+      _openStream(path, null, options);
+
+  Future<http.StreamedResponse> _openStream(String path, Object? jsonBody, RequestOptions? options) async {
     final extraHeaders = options?.headers;
     final hasExtra = extraHeaders != null && extraHeaders.isNotEmpty;
     final requestHeaders = hasExtra ? mergeHttpHeaders(_defaultHeaders, extraHeaders) : _defaultHeaders;
@@ -217,7 +222,7 @@ final class TerraScaleTransport {
     final hasAccept = hasExtra ? hasHttpHeader(requestHeaders, 'accept') : _defaultHasAccept;
     final hasBookmarkHeader = hasExtra ? hasHttpHeader(requestHeaders, bookmarkHeader) : _defaultHasBookmark;
     final hasContentType = hasExtra ? hasHttpHeader(requestHeaders, 'content-type') : _defaultHasContentType;
-    final bodyBytes = _encodeJsonBodyBytes(jsonBody);
+    final bodyBytes = jsonBody == null ? null : _encodeJsonBodyBytes(jsonBody);
     final scope = bookmarkScope(path);
     final uri = Uri.parse(buildRequestUrl(baseUrl, path, null));
     final timeout = options?.timeout ?? _timeout;
@@ -243,7 +248,7 @@ final class TerraScaleTransport {
               : 'The supplied token is not a valid HTTP header value; the request was not sent.',
         );
       }
-      final request = http.Request('POST', uri);
+      final request = http.Request(bodyBytes == null ? 'GET' : 'POST', uri);
       final reqHeaders = request.headers;
       if (requestHeaders.isNotEmpty) {
         reqHeaders.addAll(requestHeaders);
@@ -251,8 +256,8 @@ final class TerraScaleTransport {
       if (hasAccept) {
         reqHeaders.removeWhere((key, _) => key.toLowerCase() == 'accept');
       }
-      reqHeaders['accept'] = 'text/event-stream';
-      if (!hasContentType) {
+      reqHeaders['accept'] = bodyBytes == null ? 'application/x-ndjson' : 'text/event-stream';
+      if (bodyBytes != null && !hasContentType) {
         reqHeaders['content-type'] = 'application/json';
       }
       if (!hasAuthOverride && resolvedAuth.token != null) {
@@ -262,7 +267,7 @@ final class TerraScaleTransport {
       if (_forwardBookmarks && !hasBookmarkHeader && currentBookmark != null) {
         reqHeaders[bookmarkHeader] = currentBookmark;
       }
-      request.bodyBytes = bodyBytes;
+      if (bodyBytes != null) request.bodyBytes = bodyBytes;
 
       final http.StreamedResponse response;
       try {

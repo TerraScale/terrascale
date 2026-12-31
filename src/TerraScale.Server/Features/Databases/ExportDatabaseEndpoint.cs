@@ -65,8 +65,23 @@ public sealed class ExportDatabaseEndpoint(DatabaseAccess dbAccess, DocumentEngi
         }
 
         var includeQueues = request.IncludeQueues == true;
+        return await OpenExportAsync(HttpContext, db, engine, reads, authority, after, limit, includeQueues, false, cancellationToken);
+    }
+
+    internal static async ValueTask<IResult> OpenExportAsync(
+        HttpContext context,
+        AuthorizedDatabase db,
+        DocumentEngine engine,
+        TenantReadView reads,
+        QueueAuthority authority,
+        DatabaseExportPosition? after,
+        int limit,
+        bool includeQueues,
+        bool queuesOnly,
+        CancellationToken cancellationToken)
+    {
         if (includeQueues && !db.Database.IsPlatform && !PlatformIdentity.IsProtectedDatabase(db.Project.Id, db.Database.Name)
-            && await authority.ForwardAsync(HttpContext, db.Database, null, cancellationToken) is { } forwarded)
+            && await authority.ForwardAsync(context, db.Database, null, cancellationToken) is { } forwarded)
         {
             return forwarded;
         }
@@ -74,8 +89,8 @@ public sealed class ExportDatabaseEndpoint(DatabaseAccess dbAccess, DocumentEngi
         return await reads.ResolveAsync(db.Database, db.EngineKey, cancellationToken) switch
         {
             ApiServiceUnavailable unavailable => unavailable,
-            LiveDatabaseRead => new DatabaseExportResult(engine, db.EngineKey, db.Database.Name, after, limit, includeQueues, includeQueues ? authority : null, db.Project.Id, db.Database.Id),
-            TemplateDatabaseRead => new DatabaseExportResult(null, db.EngineKey, db.Database.Name, after, limit, includeQueues),
+            LiveDatabaseRead => new DatabaseExportResult(engine, db.EngineKey, db.Database.Name, after, limit, includeQueues, includeQueues ? authority : null, db.Project.Id, db.Database.Id, queuesOnly),
+            TemplateDatabaseRead => new DatabaseExportResult(null, db.EngineKey, db.Database.Name, after, limit, includeQueues, queuesOnly: queuesOnly),
         };
     }
 
@@ -99,6 +114,29 @@ public sealed class ExportDatabaseEndpoint(DatabaseAccess dbAccess, DocumentEngi
         Base64Url.EncodeToString(Encoding.UTF8.GetBytes($"{position.Collection}/{position.Id}"));
 }
 
+public sealed class ExportQueuesEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, TenantReadView reads, QueueAuthority authority) : EndpointWithoutRequest<IResult>
+{
+    public override void Configure()
+    {
+        Get("/projects/{projectId}/databases/{database}/export/queues");
+        Alias("/databases/{database}/export/queues");
+        AuthenticateInHandler();
+        Tags(QueueEndpointSupport.Tag);
+        Summary("Export queues");
+        Description("Streams queue settings, messages and valid deduplication keys as NDJSON without collection documents. In-flight messages become waiting messages without leases. Check for the final end record before importing. Requires the read scope or viewer role.");
+        Produces<string>(StatusCodes.Status200OK, CollectionExportFormat.NdjsonContentType);
+        Produces<ApiError>(StatusCodes.Status404NotFound);
+        Produces<ApiError>(StatusCodes.Status503ServiceUnavailable);
+    }
+
+    public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken) =>
+        await dbAccess.AuthorizeAsync(HttpContext, cancellationToken) switch
+        {
+            AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
+            AuthorizedDatabase db => await ExportDatabaseEndpoint.OpenExportAsync(HttpContext, db, engine, reads, authority, null, DocumentEngine.MaxExportLimit, true, true, cancellationToken),
+        };
+}
+
 public sealed partial class DatabaseExportResult(
     DocumentEngine? engine,
     string databaseKey,
@@ -108,7 +146,8 @@ public sealed partial class DatabaseExportResult(
     bool includeQueues = false,
     QueueAuthority? authority = null,
     string projectId = "",
-    string databaseId = "") : IResult
+    string databaseId = "",
+    bool queuesOnly = false) : IResult
 {
     public async Task ExecuteAsync(HttpContext httpContext)
     {
@@ -127,12 +166,14 @@ public sealed partial class DatabaseExportResult(
         response.Headers.CacheControl = "no-store";
         response.Headers[HeaderNames.XContentTypeOptions] = "nosniff";
         var disposition = new ContentDispositionHeaderValue("attachment");
-        disposition.SetHttpFileName($"{database}.ndjson");
+        disposition.SetHttpFileName(queuesOnly ? $"{database}.queues.ndjson" : $"{database}.ndjson");
         response.Headers.ContentDisposition = disposition.ToString();
 
-        var outcome = engine is null
+        DatabaseExportOutcome outcome = engine is null
             ? new DatabaseExported(0, null)
-            : await engine.ExportDatabaseAsync(databaseKey, after, limit, response.BodyWriter, includeQueues, httpContext.RequestAborted);
+            : queuesOnly
+                ? await engine.ExportQueuesAsync(databaseKey, response.BodyWriter, httpContext.RequestAborted)
+                : await engine.ExportDatabaseAsync(databaseKey, after, limit, response.BodyWriter, includeQueues, httpContext.RequestAborted);
         switch (outcome)
         {
             case DatabaseExported done:

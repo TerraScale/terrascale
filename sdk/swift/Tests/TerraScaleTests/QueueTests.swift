@@ -160,6 +160,9 @@ final class QueueTests: SDKTestCase {
         let client = try TerraScaleClient(url: server.url, token: "t")
         let q = client.db("main").queue("jobs")
         struct Boom: Error, CustomStringConvertible { var description: String { "swift boom" } }
+        let started = expectation(description: "both handlers started")
+        started.expectedFulfillmentCount = 2
+        let (finish, gate) = AsyncStream<Void>.makeStream()
         let task = Task<QueueConsumeSummary, Error> {
             try await q.consume(
                 options: QueueConsumeOptions(
@@ -169,15 +172,17 @@ final class QueueTests: SDKTestCase {
                     fixedRetryDelayMs: 10
                 )
             ) { msg in
+                started.fulfill()
                 if msg.id == "bad1" {
                     throw Boom()
                 }
-                try await Task.sleep(nanoseconds: 20_000_000)
+                for await _ in finish {}
                 return QueueDecision.ack
             }
         }
-        try await Task.sleep(nanoseconds: 10_000_000)
+        await fulfillment(of: [started], timeout: 5)
         task.cancel()
+        gate.finish()
         let summary = try await task.value
         XCTAssertEqual(summary.received, 2)
         XCTAssertEqual(summary.acknowledged, 1)
@@ -185,7 +190,7 @@ final class QueueTests: SDKTestCase {
         XCTAssertEqual(summary.failed, 1)
         XCTAssertEqual(ackedIds.all, ["ok1"])
         XCTAssertEqual(retried.all.count, 1)
-        XCTAssertEqual(retried.all[0]["id"] as? String, "bad1")
-        XCTAssertEqual(retried.all[0]["error"] as? String, "swift boom")
+        XCTAssertEqual(retried.all.first?["id"] as? String, "bad1")
+        XCTAssertEqual(retried.all.first?["error"] as? String, "swift boom")
     }
 }

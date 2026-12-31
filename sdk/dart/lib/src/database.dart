@@ -84,6 +84,14 @@ final class DatabaseClient {
     );
   }
 
+  Stream<List<int>> exportQueues({RequestOptions? options}) async* {
+    final response = await _transport.openExportStream(
+      path: buildScopedPath(projectId, <String>['databases', name, 'export', 'queues']),
+      options: options,
+    );
+    yield* response.stream;
+  }
+
   Future<QueueImportResult> importQueues(List<int> ndjson, {RequestOptions? options}) async {
     final result = await _transport.requestJsonObjectBytes(
       method: 'POST',

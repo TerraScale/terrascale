@@ -234,12 +234,20 @@ async function exportAndImport(cluster: Cluster, call: Call, copy: Call): Promis
   const { http } = cluster.gru1;
   const exported = await http.get(`${cluster.databases}/work/export?includeQueues=true`, { token: cluster.token });
   equal(exported.status, 200, "export");
-  const lines = exported.text.split("\n").filter((line) => /"type":"queue(Message|Dedup)?"/.test(line));
+  const only = await http.get(`${cluster.databases}/work/export/queues`, { token: cluster.token });
+  equal(only.status, 200, "queue export");
+  const records = (text: string) => text.trimEnd().split("\n").map((line) => obj(JSON.parse(line), "export record"));
+  const full = records(exported.text);
+  const queues = records(only.text);
+  ok(full.some((line) => line["collection"] === "notes"), "the full export has the document");
+  const end = queues.pop();
+  equal(end, { ...full.at(-1), documents: 0 }, "the queue export has a complete end record");
+  ok(queues.every((line) => ["queue", "queueMessage", "queueDedup"].includes(str(line["type"], "queue record"))), "only queue records");
   await done(http.post(cluster.databases, { name: "copy" }, { token: cluster.token }), "another database", 201);
   const answer = await fetch(`${http.baseUrl}${cluster.databases}/copy/queues/import`, {
     method: "POST",
     headers: { authorization: `Bearer ${cluster.token}`, "content-type": "application/x-ndjson" },
-    body: lines.join("\n"),
+    body: only.text,
   });
   ok(answer.status === 200, `import: ${answer.status} ${await answer.text()}`);
   const [before, after] = await Promise.all([call, copy].map((from) => done(from("GET", "queues/large"), "settings")));

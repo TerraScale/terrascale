@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
 from typing import Any
 
 from .channels import ChannelSocket, ChannelSocketOptions
@@ -95,6 +95,11 @@ class DatabaseClient:
 
     def connect_channels(self, options: ChannelSocketOptions | None = None) -> ChannelSocket:
         return ChannelSocket(self._transport, append_static(self._base_path, "/channels/socket"), options)
+
+    def export_queues(self, *, options: RequestOptions | None = None) -> Iterator[bytes]:
+        path = append_static(self._base_path, "/export/queues")
+        with self._transport.stream(path, json_body=None, options=options, export=True) as response:
+            yield from response.iter_bytes()
 
     def import_queues(self, ndjson: bytes, *, options: RequestOptions | None = None) -> QueueImportResult:
         path = append_static(self._queues_path, "/import")
@@ -196,6 +201,12 @@ class AsyncDatabaseClient:
 
     async def connect_channels(self, options: ChannelSocketOptions | None = None) -> AsyncChannelSocket:
         return await AsyncChannelSocket.connect(self._transport, append_static(self._base_path, "/channels/socket"), options)
+
+    async def export_queues(self, *, options: RequestOptions | None = None) -> AsyncIterator[bytes]:
+        path = append_static(self._base_path, "/export/queues")
+        async with self._transport.stream(path, json_body=None, options=options, export=True) as response:
+            async for chunk in response.aiter_bytes():
+                yield chunk
 
     async def import_queues(self, ndjson: bytes, *, options: RequestOptions | None = None) -> QueueImportResult:
         path = append_static(self._queues_path, "/import")

@@ -82,6 +82,16 @@ class DatabaseClient internal constructor(
         return listTopicsRequest(transport, projectId, name, options)
     }
 
+    suspend fun exportQueues(options: RequestOptions? = null): StreamingHttpResponse =
+        transport.openStream(
+            method = "GET",
+            path = buildScopedPath(projectId, "databases", name, "export", "queues"),
+            bodyText = null,
+            options = options,
+            idleTimeoutMs = options?.timeoutMs,
+            accept = "application/x-ndjson",
+        )
+
     suspend fun importQueues(ndjson: ByteArray, options: RequestOptions? = null): QueueImportResult =
         transport.sendJsonBytes(
             method = "POST",

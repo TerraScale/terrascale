@@ -117,6 +117,16 @@ pub fn Database.queue<T>(d: Database, name: str) -> Queue<T> {
     Queue { database: d.clone(), name: name.clone() }
 }
 
+pub fn Database.export_queues(d: Database) -> str needs { Api } fails { Error } {
+    let reply = Api.send(Call {
+        method: .Get
+        path: "${d.path()?}/export/queues"
+        scope: d.scope()
+        idempotent: true
+    })?
+    move reply.body
+}
+
 pub fn Database.import_queues(d: Database, move ndjson: str) -> QueueImportResult needs { Api } fails { Error } {
     fetch<QueueImportResult>(Call {
         method: .Post

@@ -406,6 +406,17 @@ export class DatabaseClient {
     return new NativeQueueHandle<T>(this.#transport, this.#queuesPath, name, options);
   }
 
+  async exportQueues(options?: RequestOptions): Promise<SdkResult<DownloadedObject>> {
+    const opened = await this.#transport.stream({
+      method: 'GET',
+      path: appendStatic(this.#basePath, '/export/queues'),
+      accept: 'application/x-ndjson',
+      transfer: true,
+      options,
+    });
+    return opened.ok ? ok(toDownloadedObject('queues.ndjson', opened.data)) : opened;
+  }
+
   importQueues(ndjson: string, options?: RequestOptions): Promise<SdkResult<QueueImportResult>> {
     return this.#transport.fastPostJson<QueueImportResult>(appendStatic(this.#queuesPath, '/import'), ndjson, false, options);
   }

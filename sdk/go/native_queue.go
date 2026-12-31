@@ -299,6 +299,18 @@ type QueueImportResult struct {
 	DedupKeysSkipped  int64 `json:"dedupKeysSkipped"`
 }
 
+func (db *Database) ExportQueues(ctx context.Context) (io.ReadCloser, error) {
+	path, err := db.path("export", "queues")
+	if err != nil {
+		return nil, err
+	}
+	resp, err := db.t.stream(ctx, &call{method: http.MethodGet, path: path, long: true, accept: "application/x-ndjson"})
+	if err != nil {
+		return nil, err
+	}
+	return resp.Body, nil
+}
+
 func (db *Database) ImportQueues(ctx context.Context, ndjson io.Reader) (*QueueImportResult, error) {
 	path, err := db.path("queues", "import")
 	if err != nil {

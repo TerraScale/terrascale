@@ -65,7 +65,20 @@ public sealed partial class DocumentEngine
         int limit,
         PipeWriter destination,
         bool includeQueues,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        await ExportDatabaseCoreAsync(databaseKey, after, limit, destination, includeQueues, false, cancellationToken).ConfigureAwait(false);
+
+    public ValueTask<DatabaseExportOutcome> ExportQueuesAsync(string databaseKey, PipeWriter destination, CancellationToken cancellationToken = default) =>
+        ExportDatabaseCoreAsync(databaseKey, null, MaxExportLimit, destination, true, true, cancellationToken);
+
+    private async ValueTask<DatabaseExportOutcome> ExportDatabaseCoreAsync(
+        string databaseKey,
+        DatabaseExportPosition? after,
+        int limit,
+        PipeWriter destination,
+        bool includeQueues,
+        bool queuesOnly,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(destination);
         ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
@@ -73,7 +86,7 @@ public sealed partial class DocumentEngine
         var opened = await OpenExistingAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return opened switch
         {
-            SqliteConnection conn => await ExportSnapshotAsync(conn, databaseKey, after, limit, destination, includeQueues, cancellationToken).ConfigureAwait(false),
+            SqliteConnection conn => await ExportSnapshotAsync(conn, databaseKey, after, limit, destination, includeQueues, queuesOnly, cancellationToken).ConfigureAwait(false),
             DatabaseAbsent => new DatabaseExported(0, null),
             SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
@@ -87,6 +100,7 @@ public sealed partial class DocumentEngine
         int limit,
         PipeWriter destination,
         bool includeQueues,
+        bool queuesOnly,
         CancellationToken cancellationToken)
     {
         await using (conn)
@@ -100,7 +114,7 @@ public sealed partial class DocumentEngine
 
             try
             {
-                var outcome = await LoadCatalogAsync(databaseKey, conn, transaction: null, cancellationToken).ConfigureAwait(false) switch
+                DatabaseExportOutcome outcome = queuesOnly ? new DatabaseExported(0, null) : await LoadCatalogAsync(databaseKey, conn, transaction: null, cancellationToken).ConfigureAwait(false) switch
                 {
                     StorageFailure f => f,
                     CompiledSchemaCatalog catalog => await ExportCollectionsAsync(conn, catalog, after, limit, destination, cancellationToken).ConfigureAwait(false),

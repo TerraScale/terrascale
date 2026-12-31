@@ -422,6 +422,7 @@ internal class TerraScaleTransport private constructor(
         options: RequestOptions?,
         idleTimeoutMs: Long?,
         expectedRevision: Long? = null,
+        accept: String = "text/event-stream",
     ): StreamingHttpResponse {
         val streamingClient = httpClient as? TerraScaleStreamingHttpClient
             ?: throw TerraScaleError(
@@ -471,7 +472,7 @@ internal class TerraScaleTransport private constructor(
                     }
                 }
             }
-            outgoingHeaders["Accept"] = "text/event-stream"
+            outgoingHeaders["Accept"] = accept
             if (bodyBytes != null && !hasContentType) {
                 outgoingHeaders["Content-Type"] = "application/json"
             }

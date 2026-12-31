@@ -343,6 +343,7 @@ public static class ProjectAccessPolicy
         new(Get, Database + "/events", Viewer, ApiKeyScopes.LiveRead),
         new(Get, Database + "/storage", Viewer, ApiKeyScopes.DbRead),
         new(Get, Database + "/export", Viewer, ApiKeyScopes.DbRead),
+        new(Get, Database + "/export/queues", Viewer, ApiKeyScopes.DbRead),
         new(Post, Database + "/evict", Member, ApiKeyScopes.DbAdmin),
         new(Post, Database + "/hydrate", Member, ApiKeyScopes.DbAdmin),
         new(Get, Backups, Admin, ApiKeyScopes.Backups),

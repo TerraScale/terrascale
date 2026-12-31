@@ -122,6 +122,11 @@ impl Database {
         self.transport.json(Call::get(self.path(&["backups"])?, options)).await
     }
 
+    pub async fn export_queues(&self, options: Option<&RequestOptions>) -> SdkResult<DownloadedObject> {
+        let response = self.transport.stream(Call::get(self.path(&["export", "queues"])?, options).long_running()).await?;
+        Ok(DownloadedObject::from_response("queues.ndjson".to_owned(), response))
+    }
+
     pub async fn download_backup(&self, backup_id: &str, options: Option<&RequestOptions>) -> SdkResult<DownloadedBackup> {
         let response = self.transport.stream(Call::get(self.path(&["backups", backup_id, "download"])?, options).long_running()).await?;
         let object = DownloadedObject::from_response(backup_id.to_owned(), response);

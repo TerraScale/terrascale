@@ -401,12 +401,12 @@ class TransportState:
             self.last_read_cache_info = info
         return parsed, info
 
-    def prepare_stream(self, path: str, json_body: Any, options: RequestOptions | None) -> PreparedCall:
+    def prepare_stream(self, path: str, json_body: Any, options: RequestOptions | None, *, export: bool = False) -> PreparedCall:
         stream_options = replace(options or RequestOptions(), bypass_cache=True)
-        call = self.prepare("POST", path, json_body=json_body, idempotent=True, options=stream_options)
+        call = self.prepare("GET" if export else "POST", path, json_body=json_body, idempotent=True, options=stream_options)
         if call.headers is self._base_headers:
             call.headers = dict(self._base_headers)
-        call.headers["accept"] = "text/event-stream"
+        call.headers["accept"] = "application/x-ndjson" if export else "text/event-stream"
         call.headers["cache-control"] = "no-cache"
         return call
 
@@ -444,8 +444,8 @@ class SyncTransport:
             self._client.close()
 
     @contextmanager
-    def stream(self, path: str, *, json_body: Any, options: RequestOptions | None = None) -> Iterator[httpx.Response]:
-        call = self.state.prepare_stream(path, json_body, options)
+    def stream(self, path: str, *, json_body: Any, options: RequestOptions | None = None, export: bool = False) -> Iterator[httpx.Response]:
+        call = self.state.prepare_stream(path, json_body, options, export=export)
         url, headers, pinned, timeout = self.state.stream_target(call)
         request = self._client.build_request(call.method, url, headers=headers, content=call.body_bytes, timeout=timeout)
         try:
@@ -619,8 +619,8 @@ class AsyncTransport:
             await self._client.aclose()
 
     @asynccontextmanager
-    async def stream(self, path: str, *, json_body: Any, options: RequestOptions | None = None) -> AsyncIterator[httpx.Response]:
-        call = self.state.prepare_stream(path, json_body, options)
+    async def stream(self, path: str, *, json_body: Any, options: RequestOptions | None = None, export: bool = False) -> AsyncIterator[httpx.Response]:
+        call = self.state.prepare_stream(path, json_body, options, export=export)
         url, headers, pinned, timeout = self.state.stream_target(call)
         request = self._client.build_request(call.method, url, headers=headers, content=call.body_bytes, timeout=timeout)
         try:

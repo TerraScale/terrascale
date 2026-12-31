@@ -164,6 +164,7 @@ final class TerraScaleTransport: Sendable {
         idempotent: Bool? = nil,
         options: RequestOptions? = nil,
         expectedRevision: UInt64? = nil,
+        rawResponse: (@Sendable (Data) -> R)? = nil,
         as responseType: R.Type = R.self
     ) async throws -> R {
         let extraHeaders = options?.headers
@@ -249,7 +250,7 @@ final class TerraScaleTransport: Sendable {
                 }
             }
             if !hasAccept {
-                urlRequest.setValue("application/json", forHTTPHeaderField: "Accept")
+                urlRequest.setValue(rawResponse == nil ? "application/json" : "application/x-ndjson", forHTTPHeaderField: "Accept")
             }
             if let bodyData {
                 urlRequest.httpBody = bodyData
@@ -303,6 +304,7 @@ final class TerraScaleTransport: Sendable {
                     }
                 }
                 if (200..<300).contains(httpResponse.statusCode) {
+                    if let rawResponse { return rawResponse(data) }
                     return try decodeResponseJSON(data, status: httpResponse.statusCode, as: responseType)
                 }
                 throw parseHTTPError(status: httpResponse.statusCode, headers: responseHeaders, bodyData: data)

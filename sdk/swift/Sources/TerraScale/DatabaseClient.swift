@@ -53,6 +53,11 @@ public struct DatabaseClient: Sendable {
         )
     }
 
+    public func exportQueues(options: RequestOptions? = nil) async throws -> Data {
+        let path = try buildScopedPath(projectId: projectId, segments: ["databases", name, "export", "queues"])
+        return try await transport.sendJSON(method: "GET", path: path, options: options, rawResponse: { $0 })
+    }
+
     public func importQueues(_ ndjson: Data, options: RequestOptions? = nil) async throws -> QueueImportResult {
         let path = try buildScopedPath(projectId: projectId, segments: ["databases", name, "queues", "import"])
         return try await transport.sendJSON(method: "POST", path: path, bodyData: ndjson, options: options)
