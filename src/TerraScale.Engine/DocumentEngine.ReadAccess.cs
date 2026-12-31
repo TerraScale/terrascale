@@ -214,7 +214,7 @@ public sealed partial class DocumentEngine
     {
         if (_hot.TryEnterReader(databaseKey) is { } slot)
         {
-            if (slot.Catalog is not null && slot.TryAcquireRawSlot())
+            if (slot.Catalog is not null && !slot.IsSettling && slot.TryAcquireRawSlot())
             {
                 if (slot.TryPopRawLive(out var entry))
                 {
@@ -240,6 +240,12 @@ public sealed partial class DocumentEngine
 
     internal static bool TryRentDedicatedRawWriter(DbLeaseSlot slot, out DedicatedRawWriterLease lease)
     {
+        if (slot.IsSettling)
+        {
+            lease = default;
+            return false;
+        }
+
         if (slot.TakeDedicatedWriter() is { } entry)
         {
             lease = new DedicatedRawWriterLease(slot, entry);

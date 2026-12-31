@@ -169,28 +169,6 @@ public sealed partial class DbLeaseSlot
         return Interlocked.CompareExchange(ref _collectionHistories, created, null) ?? created;
     }
 
-    internal void TryInstallCatalog(int expectedVersion, CompiledSchemaCatalog catalog)
-    {
-        lock (_catalogLock)
-        {
-            if (_schemaVersion == expectedVersion)
-            {
-                Volatile.Write(ref _catalog, catalog);
-            }
-        }
-    }
-
-    internal void InvalidateCatalog()
-    {
-        lock (_catalogLock)
-        {
-            Volatile.Write(ref _catalog, null);
-            Volatile.Write(ref _schemaVersion, _schemaVersion + 1);
-        }
-
-        CancelPendingGroupWrites();
-    }
-
     internal bool IsGroupLeaderActive => Volatile.Read(ref _counters.GroupLeaderActive) != 0;
 
     internal long LastWriteTick => Volatile.Read(ref _counters.LastWriteTick);

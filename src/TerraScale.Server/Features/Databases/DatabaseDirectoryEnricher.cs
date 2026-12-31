@@ -131,10 +131,20 @@ internal static class DatabaseDirectoryEnricher
                 tenantDisplayName,
                 tenantType,
                 storageState,
-                serverErrors);
+                serverErrors,
+                replication?.RevisionOf(db));
         }
 
         return Results.Json(new DatabaseDirectoryPage(entries, slice.NextCursor, slice.Total), ServerJson.Options);
+    }
+
+    internal static IResult RespondWithRevisions(ServerConfig config, PeerDiscovery discovery, ReplicationCoordinator? replication, DatabaseDirectorySlice slice)
+    {
+        var knownRegions = DatabaseRegions.KnownRegions(config, discovery);
+        var entries = slice.Items.Select(db => new DatabaseDirectoryEntry(
+            db.Regions.Count > 0 ? db : db with { Regions = knownRegions },
+            Revision: replication?.RevisionOf(db)));
+        return Results.Json(new DatabaseDirectoryPage([.. entries], slice.NextCursor, slice.Total), ServerJson.Options);
     }
 
     private static bool HasTenantDatabases(IReadOnlyList<DatabaseInfo> items)

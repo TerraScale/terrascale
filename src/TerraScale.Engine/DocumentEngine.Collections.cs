@@ -44,7 +44,7 @@ public sealed partial class DocumentEngine
         CancellationToken cancellationToken = default)
     {
         await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-        var openOutcome = await OpenExistingLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var openOutcome = await OpenForSchemaChangeAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
             DatabaseAbsent => new CollectionNotFound(collectionName),
@@ -61,7 +61,7 @@ public sealed partial class DocumentEngine
         CancellationToken cancellationToken = default)
     {
         await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-        var openOutcome = await OpenExistingLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var openOutcome = await OpenForSchemaChangeAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
             DatabaseAbsent => new CollectionNotFound(collectionName),
@@ -78,7 +78,7 @@ public sealed partial class DocumentEngine
         CancellationToken cancellationToken = default)
     {
         await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-        var openOutcome = await OpenExistingLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var openOutcome = await OpenForSchemaChangeAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
             DatabaseAbsent => new CollectionNotFound(collectionName),
@@ -100,7 +100,7 @@ public sealed partial class DocumentEngine
         }
 
         await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-        var openOutcome = await OpenExistingLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var openOutcome = await OpenForSchemaChangeAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
             DatabaseAbsent => new CollectionNotFound(collectionName),
@@ -116,7 +116,7 @@ public sealed partial class DocumentEngine
         CancellationToken cancellationToken = default)
     {
         await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-        var openOutcome = await OpenExistingLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var openOutcome = await OpenForSchemaChangeAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
             DatabaseAbsent => new CollectionNotFound(collectionName),
@@ -160,9 +160,9 @@ public sealed partial class DocumentEngine
         }
     }
 
-    private CollectionDefinition OnCollectionCreated(string databaseKey, CollectionDefinition schema)
+    private CollectionDefinition OnCollectionChanged(string databaseKey, CollectionDefinition schema)
     {
-        InvalidateCatalog(databaseKey);
+        InvalidateCatalog(databaseKey, schema);
         return schema;
     }
 
@@ -271,7 +271,7 @@ public sealed partial class DocumentEngine
         var commit = await CommitWithOpLogAsync(conn, tx, databaseKey, [op], cancellationToken).ConfigureAwait(false);
         return commit switch
         {
-            int => OnCollectionCreated(databaseKey, updated),
+            int => OnCollectionChanged(databaseKey, updated),
             SqliteUniqueViolation u => new UniqueConstraintFailure(u.Detail),
             SqliteForeignKeyViolation fk => new ForeignKeyFailure(fk.Detail),
             SqliteConstraintViolation c => new EngineValidationFailure(c.Detail),
@@ -503,7 +503,7 @@ public sealed partial class DocumentEngine
             cancellationToken).ConfigureAwait(false);
         return commit switch
         {
-            int => OnIndexDropped(databaseKey, collectionName, indexName),
+            int => OnIndexDropped(databaseKey, updated, indexName),
             SqliteUniqueViolation u => new StorageFailure(u.Detail),
             SqliteForeignKeyViolation fk => new StorageFailure(fk.Detail),
             SqliteConstraintViolation c => new StorageFailure(c.Detail),
@@ -512,10 +512,10 @@ public sealed partial class DocumentEngine
         };
     }
 
-    private IndexDeleted OnIndexDropped(string databaseKey, string collectionName, string indexName)
+    private IndexDeleted OnIndexDropped(string databaseKey, CollectionDefinition updated, string indexName)
     {
-        InvalidateCatalog(databaseKey);
-        return new IndexDeleted(collectionName, indexName);
+        InvalidateCatalog(databaseKey, updated);
+        return new IndexDeleted(updated.Name, indexName);
     }
 
     private async ValueTask<DropCollectionOutcome> RunDropCollectionAsync(

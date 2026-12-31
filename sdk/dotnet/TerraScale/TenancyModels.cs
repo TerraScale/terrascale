@@ -58,7 +58,10 @@ public sealed record DatabaseDirectoryQuery(
     bool AcrossTenants = false,
     string? Template = null,
     int? Version = null,
-    string? State = null);
+    string? State = null)
+{
+    public bool OnlyRevisions { get; init; }
+}
 
 public sealed record DatabaseDirectoryEntry(
     DatabaseInfo Database,
@@ -71,6 +74,8 @@ public sealed record DatabaseDirectoryEntry(
     string? StorageState = null)
 {
     public long? ServerErrors { get; init; }
+
+    public string? Revision { get; init; }
 }
 
 public sealed record DatabaseDirectoryPage(

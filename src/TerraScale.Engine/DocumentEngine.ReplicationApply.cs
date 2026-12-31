@@ -703,7 +703,7 @@ public sealed partial class DocumentEngine
 
         if (IsSchemaOpKind(entry.Kind))
         {
-            slot.InvalidateCatalog();
+            slot.ChangeCatalog();
         }
         else if (entry.Kind is OpLogKinds.DocumentInsert or OpLogKinds.DocumentUpdate or OpLogKinds.DocumentUpsert)
         {

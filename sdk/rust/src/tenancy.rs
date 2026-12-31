@@ -228,6 +228,12 @@ impl Tenancy {
             ("template", non_empty(query.and_then(|q| q.template.as_ref()))),
             ("version", query.and_then(|q| q.version).map(|v| v.to_string())),
             ("state", non_empty(query.and_then(|q| q.state.as_ref()))),
+            (
+                "onlyRevisions",
+                query
+                    .is_some_and(|q| q.only_revisions)
+                    .then(|| "true".to_owned()),
+            ),
         ]);
         self.transport.json(call).await
     }

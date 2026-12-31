@@ -91,6 +91,7 @@ public sealed partial class DocumentEngine
         CancellationToken cancellationToken)
     {
         await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        _hot.Peek(databaseKey)?.ReleaseLive();
         var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {

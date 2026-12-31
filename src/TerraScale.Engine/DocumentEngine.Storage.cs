@@ -453,13 +453,19 @@ public sealed partial class DocumentEngine
 
     internal readonly union LoadCatalogOutcome(CompiledSchemaCatalog, StorageFailure);
 
-    internal void InvalidateCatalog(string databaseKey)
+    internal void InvalidateCatalog(string databaseKey, CollectionDefinition? changed = null)
     {
         if (_hot.Peek(databaseKey) is { } slot)
         {
-            slot.InvalidateCatalog();
+            slot.ChangeCatalog(changed);
             SqliteAdapter.ClearCollectionStatements(slot.Path);
         }
+    }
+
+    private ValueTask<OpenExistingOutcome> OpenForSchemaChangeAsync(string databaseKey, CancellationToken cancellationToken)
+    {
+        _hot.Peek(databaseKey)?.ReleaseLive();
+        return OpenExistingLockedAsync(databaseKey, cancellationToken);
     }
 
     private void InvalidateChangedCatalog(string databaseKey, List<PendingOp> ops)

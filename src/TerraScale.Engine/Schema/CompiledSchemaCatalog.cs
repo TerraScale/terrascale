@@ -774,6 +774,9 @@ internal sealed class CompiledSchemaCatalog(
         return null;
     }
 
+    public CompiledSchemaCatalog With(CollectionDefinition changed) =>
+        Build(new Dictionary<string, CollectionDefinition>(Schemas, StringComparer.Ordinal) { [changed.Name] = changed });
+
     public static CompiledSchemaCatalog Build(Dictionary<string, CollectionDefinition> schemas)
     {
         var children = DeleteChildEdge.Build(schemas);

@@ -107,6 +107,17 @@ export async function tenantKeys(ctx: Context): Promise<void> {
   equal(code(await directory(`?search=${beta.name}`, provisionerSecret), 200, "provisioner handle search"), "", "an exact handle search runs as an ordinary search");
   ok(!(await directory(`?search=${beta.name}`, provisionerSecret)).text.includes(beta.name), "an exact handle search does not reveal beta");
   ok(arr(expectJson(await directory(`?tenantId=${acme1.tenantId}`, provisionerSecret), 200, "provisioner directory acme")["items"], "items").length > 0, "the directory lists a tenant inside the group");
+  const revisionOf = async (): Promise<unknown> => {
+    const items = arr(expectJson(await directory(`?tenantId=${acme1.tenantId}&onlyRevisions=true&limit=200`, provisionerSecret), 200, "revisions")["items"], "items").map((item, i) => obj(item, `r${i}`));
+    ok(items.every((item) => item["storageState"] === undefined && item["requests"] === undefined), "only revisions leaves the statistics out");
+    return items.find((item) => obj(item["database"], "database")["name"] === acme1.name)?.["revision"];
+  };
+  const revision = str(await revisionOf(), "revision");
+  expectJson(await read(acme1, runtime.secret), 200, "read acme-1");
+  equal(await revisionOf(), revision, "reading keeps the revision");
+  expectJson(await http.post(`${docs(acme1)}/documents`, { id: "revised" }, { token: runtime.secret }), 201, "write acme-1");
+  ok(await revisionOf() !== revision, "a write changes the revision");
+  equal(code(await directory("?acrossTenants=true&onlyRevisions=true", provisionerSecret), 403, "revisions across tenants"), "tenant_access_limited", "revisions follow the same access rules");
   equal(code(await directory("", runtime.secret), 403, "runtime directory"), "project_databases_denied", "a key without project databases cannot list them in the directory");
   equal(code(await http.get(`${base}/tenancy`, { token: dataOnly.secret }), 403, "legacy key tenancy"), "insufficient_scope", "an old data key still gets insufficient_scope on tenancy routes");
 

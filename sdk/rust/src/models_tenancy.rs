@@ -189,6 +189,7 @@ pub struct DatabaseDirectoryOptions {
     pub template: Option<String>,
     pub version: Option<i32>,
     pub state: Option<String>,
+    pub only_revisions: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -211,6 +212,8 @@ pub struct DatabaseDirectoryEntry {
     pub storage_state: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_errors: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

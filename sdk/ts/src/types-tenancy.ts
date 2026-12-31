@@ -73,6 +73,7 @@ export interface DatabaseDirectoryEntry {
   readonly tenantType?: string | null;
   readonly storageState?: DatabaseStorageState | null;
   readonly serverErrors?: number | null;
+  readonly revision?: string | null;
 }
 
 export interface DatabaseDirectoryPage {

@@ -142,7 +142,8 @@ public sealed partial class TenancyClient
                 ("acrossTenants", query is { AcrossTenants: true } ? "true" : null),
                 ("template", query?.Template),
                 ("version", Number(query?.Version)),
-                ("state", query?.State)),
+                ("state", query?.State),
+                ("onlyRevisions", query is { OnlyRevisions: true } ? "true" : null)),
             SdkWireJsonContext.Default.DatabaseDirectoryPage,
             static body => body,
             cancellationToken);

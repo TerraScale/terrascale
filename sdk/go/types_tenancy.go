@@ -93,6 +93,7 @@ type DatabaseDirectoryOptions struct {
 	Template      string
 	Version       *int
 	State         string
+	OnlyRevisions bool
 }
 
 func (o *DatabaseDirectoryOptions) apply(q *queryParams) {
@@ -111,6 +112,9 @@ func (o *DatabaseDirectoryOptions) apply(q *queryParams) {
 	q.add("template", o.Template)
 	q.addInt("version", o.Version)
 	q.add("state", o.State)
+	if o.OnlyRevisions {
+		q.add("onlyRevisions", "true")
+	}
 }
 
 const (
@@ -130,6 +134,7 @@ type DatabaseDirectoryEntry struct {
 	TenantType        string       `json:"tenantType,omitempty"`
 	StorageState      string       `json:"storageState,omitempty"`
 	ServerErrors      *int64       `json:"serverErrors,omitempty"`
+	Revision          string       `json:"revision,omitempty"`
 }
 
 type DatabaseDirectoryPage struct {

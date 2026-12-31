@@ -36,6 +36,14 @@
 <p>Retrying with the same project, type and external ID returns the same tenant. A different <code>displayName</code> renames it, and leaving <code>displayName</code> out keeps the name. Each reserved database counts once toward the project limit, including one waiting for its first write.</p>
 <p>Use the returned tenant ID in <code>GET /projects/{projectId}/database-directory?tenantId={tenantId}</code>. Filter by <code>environment</code> and <code>service</code>, then use the returned <code>database.name</code> as the database handle.</p>
 <p>The directory lists shared databases by default. Tenant filters require a project admin session or an API key with both <code>read</code> and <code>admin</code> scopes. Use <code>acrossTenants=true</code> instead of <code>tenantId</code> to browse tenant databases across the project. You can narrow results by logical name prefix, environment, service, template, version or setup state. Pass <code>nextCursor</code> as <code>cursor</code> with the same filters to continue.</p>
+<DocsHeadingAnchor Level="3" Id="find-changed-databases" Text="Find out which databases changed" />
+<p>Every entry of the directory has a <code>revision</code>. Keep it and compare it with the next answer instead of asking each database. Send <code>onlyRevisions=true</code> with <code>limit=200</code> to leave out the traffic, storage and tenant details, and add <code>acrossTenants=true</code> for the tenant databases.</p>
+<ul>
+    <li><strong>The same revision</strong> means that nothing changed: no document, collection or queue message.</li>
+    <li><strong>A different revision</strong> means that something may have changed. For databases with <code>eventual</code> consistency, and for <code>regional</code> databases in several regions, each server counts for itself, so an answer from another server differs as well.</li>
+    <li><strong>No revision</strong> means that the region that answers holds no copy of the database.</li>
+</ul>
+<p>Treat the value as opaque text. A change made through another server can take a moment to show up, so keep polling.</p>
 <DocsHeadingAnchor Level="3" Id="delete-a-tenant" Text="Delete a tenant" />
 <div class="ts-callout ts-callout-danger">
     <div class="ts-stack-xs">

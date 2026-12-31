@@ -19,6 +19,7 @@ const (
 	consumeAckBatch         = 100
 	maxConsumeRenewInFlight = 8
 	minConsumeRenewInterval = 500 * time.Millisecond
+	minConsumeRenewTimeout  = 2 * time.Second
 )
 
 const consumeStopGrace = 2 * time.Second
@@ -216,8 +217,12 @@ func (lt *leaseTracker) untrack(e *trackedLease) bool {
 	return lost
 }
 
+func (lt *leaseTracker) renewTimeout() time.Duration {
+	return min(DefaultTimeout, max(lt.interval/3, minConsumeRenewTimeout))
+}
+
 func (lt *leaseTracker) extendOne(baseCtx context.Context, e *trackedLease) {
-	extCtx, done := context.WithTimeout(baseCtx, DefaultTimeout)
+	extCtx, done := context.WithTimeout(baseCtx, lt.renewTimeout())
 	var vis time.Duration
 	if lt.hasVis {
 		vis = lt.vis

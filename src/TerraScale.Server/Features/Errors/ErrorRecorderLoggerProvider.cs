@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Logging;
+using TerraScale.Server.Features.Consistency;
 
 namespace TerraScale.Server.Features.Errors;
 
@@ -19,11 +20,13 @@ public sealed class ErrorRecorderLoggerProvider(ErrorRecorder recorder) : ILogge
 
     private sealed class RecorderLogger(ErrorRecorder recorder, string category) : ILogger
     {
+        private readonly bool _watchesCopies = category == typeof(StrongAuthority).FullName;
+
         public IDisposable? BeginScope<TState>(TState state)
             where TState : notnull => null;
 
         public bool IsEnabled(LogLevel logLevel) =>
-            logLevel is LogLevel.Warning or LogLevel.Error or LogLevel.Critical;
+            logLevel is LogLevel.Warning or LogLevel.Error or LogLevel.Critical || (logLevel is LogLevel.Information && _watchesCopies);
 
         public void Log<TState>(
             LogLevel logLevel,
@@ -32,7 +35,8 @@ public sealed class ErrorRecorderLoggerProvider(ErrorRecorder recorder) : ILogge
             Exception? exception,
             Func<TState, Exception?, string> formatter)
         {
-            if (!IsEnabled(logLevel) || _recording)
+            var watched = _watchesCopies && eventId.Id is (7606 or 7610);
+            if (!IsEnabled(logLevel) || _recording || (logLevel is LogLevel.Information && !watched))
             {
                 return;
             }
@@ -42,6 +46,7 @@ public sealed class ErrorRecorderLoggerProvider(ErrorRecorder recorder) : ILogge
             {
                 var level = logLevel switch
                 {
+                    LogLevel.Information => ErrorLevel.Info,
                     LogLevel.Warning => ErrorLevel.Warning,
                     LogLevel.Error => ErrorLevel.Error,
                     LogLevel.Critical => ErrorLevel.Critical,
@@ -55,7 +60,7 @@ public sealed class ErrorRecorderLoggerProvider(ErrorRecorder recorder) : ILogge
                 var template = ExtractTemplate(state) ?? "unknown";
                 var exceptionType = exception is null ? null : exception.GetType().FullName ?? exception.GetType().Name;
                 var culprit = FindCulprit(exception);
-                recorder.RecordLog(mapped, category, eventId.Id, template, exceptionType, culprit);
+                recorder.RecordLog(mapped, category, eventId.Id, template, exceptionType, culprit, watched ? Value(state, "DatabaseKey") : null);
             }
             catch
             {
@@ -67,7 +72,9 @@ public sealed class ErrorRecorderLoggerProvider(ErrorRecorder recorder) : ILogge
         }
     }
 
-    private static string? ExtractTemplate<TState>(TState state)
+    private static string? ExtractTemplate<TState>(TState state) => Value(state, "{OriginalFormat}");
+
+    private static string? Value<TState>(TState state, string name)
     {
         if (state is not IReadOnlyList<KeyValuePair<string, object?>> values)
         {
@@ -77,7 +84,7 @@ public sealed class ErrorRecorderLoggerProvider(ErrorRecorder recorder) : ILogge
         for (var i = 0; i < values.Count; i++)
         {
             var pair = values[i];
-            if (string.Equals(pair.Key, "{OriginalFormat}", StringComparison.Ordinal))
+            if (string.Equals(pair.Key, name, StringComparison.Ordinal))
             {
                 return pair.Value as string;
             }

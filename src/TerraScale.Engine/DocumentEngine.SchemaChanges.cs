@@ -26,7 +26,7 @@ public sealed partial class DocumentEngine
         }
 
         await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-        var openOutcome = await OpenExistingLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var openOutcome = await OpenForSchemaChangeAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
             DatabaseAbsent => new CollectionNotFound(collectionName),
@@ -68,7 +68,7 @@ public sealed partial class DocumentEngine
         }
 
         await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-        var openOutcome = await OpenExistingLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var openOutcome = await OpenForSchemaChangeAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
             DatabaseAbsent => new CollectionNotFound(collectionName),
@@ -90,7 +90,7 @@ public sealed partial class DocumentEngine
         }
 
         await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-        var openOutcome = await OpenExistingLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var openOutcome = await OpenForSchemaChangeAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
             DatabaseAbsent => new CollectionNotFound(collectionName),

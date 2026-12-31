@@ -23,7 +23,9 @@ public sealed class DatabaseDirectoryEndpoint(
         Summary("List project database directory");
         Description(
             "Lists project databases with bounded indexed keyset pagination, name and exact canonical handle search, "
-            + "optional single-tenant or explicit cross-tenant scoping for admins, and batched tenant metadata, 24h traffic and storage state.");
+            + "optional single-tenant or explicit cross-tenant scoping for admins, and batched tenant metadata, 24h traffic and storage state. "
+            + "revision changes with every change of a database: an equal revision means that nothing changed, a different one that something may have changed, "
+            + "and none that the answering region holds no copy. onlyRevisions=true leaves out the traffic, storage and tenant details and answers faster.");
         Produces<DatabaseDirectoryPage>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
@@ -88,7 +90,7 @@ public sealed class DatabaseDirectoryEndpoint(
         return parsed switch
         {
             SystemValidation invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", invalid.Message),
-            ParsedDatabaseDirectoryQuery valid => await ReadDirectoryPageAsync(project, valid, includeSystem, cancellationToken),
+            ParsedDatabaseDirectoryQuery valid => await ReadDirectoryPageAsync(project, valid, includeSystem, request.OnlyRevisions, cancellationToken),
         };
     }
 
@@ -96,6 +98,7 @@ public sealed class DatabaseDirectoryEndpoint(
         ProjectInfo project,
         ParsedDatabaseDirectoryQuery query,
         bool includeSystem,
+        bool onlyRevisions,
         CancellationToken cancellationToken)
     {
         var spec = new DatabaseDirectorySpec(query.Mode, query.Search, query.Limit, query.Cursor, includeSystem);
@@ -104,6 +107,7 @@ public sealed class DatabaseDirectoryEndpoint(
         {
             SystemValidation invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", invalid.Message),
             SystemStorageError error => RequestAuth.StorageErrorResult(error.Message),
+            DatabaseDirectorySlice slice when onlyRevisions => DatabaseDirectoryEnricher.RespondWithRevisions(config, discovery, replication, slice),
             DatabaseDirectorySlice slice => await DatabaseDirectoryEnricher.EnrichAndRespondAsync(
                 systemStore,
                 config,

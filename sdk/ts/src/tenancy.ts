@@ -42,6 +42,7 @@ export interface DatabaseDirectoryOptions extends RequestOptions {
   readonly template?: string | null;
   readonly version?: number | null;
   readonly state?: string | null;
+  readonly onlyRevisions?: boolean;
 }
 
 export interface PersonalDatabaseOptions extends RequestOptions {
@@ -208,6 +209,7 @@ export class TenancyClient {
         template: text(options?.template),
         version: options?.version === undefined || options.version === null ? undefined : String(options.version),
         state: text(options?.state),
+        onlyRevisions: options?.onlyRevisions === true ? 'true' : undefined,
       },
       options,
     });

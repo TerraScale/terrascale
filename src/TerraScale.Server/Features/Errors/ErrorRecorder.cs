@@ -47,16 +47,16 @@ public sealed class ErrorRecorder
         Insert(key, RequestLevel(method, statusCode), RequestTitle(method, route, statusCode, code));
     }
 
-    public void RecordLog(ErrorLevel level, string category, int eventId, string title, string? exceptionType, string? culprit)
+    public void RecordLog(ErrorLevel level, string category, int eventId, string title, string? exceptionType, string? culprit, string? subject = null)
     {
         ArgumentNullException.ThrowIfNull(category);
         ArgumentNullException.ThrowIfNull(title);
-        if (level is not (ErrorLevel.Warning or ErrorLevel.Error or ErrorLevel.Critical))
+        if (subject is null && level is not (ErrorLevel.Warning or ErrorLevel.Error or ErrorLevel.Critical))
         {
             return;
         }
 
-        var key = GroupKey.ForLog(category, eventId, eventId == 0 ? title : null, exceptionType, culprit);
+        var key = GroupKey.ForLog(category, eventId, eventId == 0 ? title : null, exceptionType, culprit, subject);
         if (_groups.TryGetValue(key, out var existing))
         {
             existing.Touch(Now(), level);
@@ -133,7 +133,7 @@ public sealed class ErrorRecorder
 
     private bool MakeRoom(in GroupKey key, ErrorLevel level)
     {
-        if (level == ErrorLevel.Info && _infoClosed)
+        if (level == ErrorLevel.Info && _infoClosed && key.ProjectId is not null)
         {
             return false;
         }
@@ -176,7 +176,7 @@ public sealed class ErrorRecorder
     private static string Fingerprint(in GroupKey key)
     {
         var material = key.Kind == ErrorGroupKind.Log
-            ? string.Create(CultureInfo.InvariantCulture, $"log|{ServiceName}|{key.Category}|{key.EventId}|{key.Template ?? string.Empty}|{key.ExceptionType ?? string.Empty}|{key.Culprit ?? string.Empty}")
+            ? string.Create(CultureInfo.InvariantCulture, $"log|{ServiceName}|{key.Category}|{key.EventId}|{key.Template ?? string.Empty}|{key.ExceptionType ?? string.Empty}|{key.Culprit ?? string.Empty}{(key.Subject is { } subject ? "|" + subject : string.Empty)}")
             : string.Create(CultureInfo.InvariantCulture, $"request|{ServiceName}|{key.ProjectId}|{key.Method}|{key.Route}|{key.StatusCode}|{key.Code}");
         var hash = SHA256.HashData(Encoding.UTF8.GetBytes(material));
         return Convert.ToHexStringLower(hash)[..16];
@@ -195,7 +195,8 @@ public sealed class ErrorRecorder
             string? method,
             string? route,
             int statusCode,
-            string? code)
+            string? code,
+            string? subject)
         {
             Kind = kind;
             Category = category;
@@ -208,6 +209,7 @@ public sealed class ErrorRecorder
             Route = route;
             StatusCode = statusCode;
             Code = code;
+            Subject = subject;
         }
 
         public ErrorGroupKind Kind { get; }
@@ -232,11 +234,13 @@ public sealed class ErrorRecorder
 
         public string? Code { get; }
 
-        public static GroupKey ForLog(string category, int eventId, string? template, string? exceptionType, string? culprit) =>
-            new(ErrorGroupKind.Log, category, eventId, template, exceptionType, culprit, null, null, null, 0, null);
+        public string? Subject { get; }
+
+        public static GroupKey ForLog(string category, int eventId, string? template, string? exceptionType, string? culprit, string? subject) =>
+            new(ErrorGroupKind.Log, category, eventId, template, exceptionType, culprit, null, null, null, 0, null, subject);
 
         public static GroupKey ForRequest(string projectId, string method, string route, int statusCode, string code) =>
-            new(ErrorGroupKind.Request, null, 0, null, null, null, projectId, method, route, statusCode, code);
+            new(ErrorGroupKind.Request, null, 0, null, null, null, projectId, method, route, statusCode, code, null);
 
         public bool Equals(GroupKey other) =>
             Kind == other.Kind
@@ -249,7 +253,8 @@ public sealed class ErrorRecorder
             && string.Equals(ProjectId, other.ProjectId, StringComparison.Ordinal)
             && string.Equals(Method, other.Method, StringComparison.Ordinal)
             && string.Equals(Route, other.Route, StringComparison.Ordinal)
-            && string.Equals(Code, other.Code, StringComparison.Ordinal);
+            && string.Equals(Code, other.Code, StringComparison.Ordinal)
+            && string.Equals(Subject, other.Subject, StringComparison.Ordinal);
 
         public override bool Equals(object? obj) => obj is GroupKey other && Equals(other);
 
@@ -267,6 +272,7 @@ public sealed class ErrorRecorder
             hash.Add(Method is null ? 0 : StringComparer.Ordinal.GetHashCode(Method));
             hash.Add(Route is null ? 0 : StringComparer.Ordinal.GetHashCode(Route));
             hash.Add(Code is null ? 0 : StringComparer.Ordinal.GetHashCode(Code));
+            hash.Add(Subject is null ? 0 : StringComparer.Ordinal.GetHashCode(Subject));
             return hash.ToHashCode();
         }
     }
@@ -302,6 +308,7 @@ public sealed class ErrorRecorder
             Route = key.Route;
             StatusCode = key.Kind == ErrorGroupKind.Request ? key.StatusCode : null;
             Code = key.Code;
+            Subject = key.Subject;
             _count = 1;
             _firstAt = now;
             _lastAt = now;
@@ -332,6 +339,8 @@ public sealed class ErrorRecorder
         public int? StatusCode { get; }
 
         public string? Code { get; }
+
+        public string? Subject { get; }
 
         public void Touch(long now, ErrorLevel level)
         {
@@ -367,6 +376,7 @@ public sealed class ErrorRecorder
             Method,
             Route,
             StatusCode,
-            Code);
+            Code,
+            Subject);
     }
 }

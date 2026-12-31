@@ -67,7 +67,8 @@ public sealed record DatabaseDirectoryQuery(
     bool AcrossTenants = false,
     string? Template = null,
     int? Version = null,
-    string? State = null);
+    string? State = null,
+    bool OnlyRevisions = false);
 
 public sealed record DatabaseDirectoryEntry(
     DatabaseInfo Database,
@@ -78,7 +79,8 @@ public sealed record DatabaseDirectoryEntry(
     string? TenantDisplayName = null,
     string? TenantType = null,
     string? StorageState = null,
-    long? ServerErrors = null);
+    long? ServerErrors = null,
+    string? Revision = null);
 
 public sealed record DatabaseDirectoryPage(
     IReadOnlyList<DatabaseDirectoryEntry> Items,

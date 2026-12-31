@@ -35,7 +35,8 @@ public sealed record ErrorGroup(
     string? Method = null,
     string? Route = null,
     int? StatusCode = null,
-    string? Code = null);
+    string? Code = null,
+    string? Subject = null);
 
 public sealed record ErrorReport(
     string Service,
