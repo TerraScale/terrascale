@@ -17,7 +17,7 @@ public sealed partial class DocumentEngine
     private readonly union RawBatchOutcome(RawBatchApplied, RawBatchFallback, StorageFailure);
 
     private readonly record struct CleanBatchApplied;
-    private readonly record struct CleanBatchFallback;
+    private readonly record struct CleanBatchFallback(int FailedAt = 0);
     private readonly union CleanBatchOutcome(CleanBatchApplied, CleanBatchFallback, StorageFailure);
 
     private const string RawOpExistsSql = "SELECT 1 FROM _ts_oplog WHERE op_id = ?1 LIMIT 1;";
@@ -340,7 +340,7 @@ public sealed partial class DocumentEngine
                     ? new RemoteOpDuplicate(entry.OpId)
                     : await OpLogApplier.StageNewAsync(conn, tx, catalog, entry, histories, now, nodeId, watermarks, cancellationToken).ConfigureAwait(false);
                 if (outcome is StorageFailure stepFailure) { return await RollbackCleanAsync(tx, CleanFailureOrFallback(stepFailure)).ConfigureAwait(false); }
-                if (outcome is not (RemoteOpApplied or RemoteOpSuperseded or RemoteOpDuplicate)) { return await RollbackCleanAsync(tx, new CleanBatchFallback()).ConfigureAwait(false); }
+                if (outcome is not (RemoteOpApplied or RemoteOpSuperseded or RemoteOpDuplicate)) { return await RollbackCleanAsync(tx, new CleanBatchFallback(i)).ConfigureAwait(false); }
                 if (buildsSchema && MovesCollectionEpoch(entry)) { ForgetCollectionEpoch(databaseKey, entry.Collection); }
                 if (buildsSchema && outcome is RemoteOpApplied && !await GrowAsync(conn, tx, catalog, entry.Collection, cancellationToken).ConfigureAwait(false)) { return await RollbackCleanAsync(tx, new CleanBatchFallback()).ConfigureAwait(false); }
                 staged.Add((entry, outcome));
