@@ -53,7 +53,8 @@ export async function checkRegionalRelay(
     [json.length, second, first, shared.length].forEach((value, i) => header.writeInt32LE(value, 4 + 4 * i));
     const body = Buffer.concat([header, json.subarray(0, second), json.subarray(second + shared.length)]);
     const result = expectJson(await peer.send("POST", push, { body, headers, contentType: "application/json" }), 200, "relay binary delta");
-    equal(result["relayed"], true, "downstream confirmed duplicate delivery");
+    equal(result["relayed"], true, "downstream confirmed delivery");
+    equal(Number(result["applied"]) + Number(result["duplicates"]), request.entries.length, "the relay accounts for every entry on first delivery");
     const compact = async (batch: boolean, relayed: boolean): Promise<void> => {
       const item = { databaseKey, entries: request.entries, restoreEpoch: request.restoreEpoch };
       const reply = await fetch(relay.internalUrl + push + (batch ? "/batch" : ""), {
@@ -70,7 +71,7 @@ export async function checkRegionalRelay(
       equal(bytes.toString("utf8", 3, offset), "fra-1", "receipt node");
       for (let i = 0; i < (batch ? 2 : 1); i++) {
         equal(bytes.readInt32LE(offset), 0, "duplicate delivery applied nothing");
-        equal(bytes.readInt32LE(offset + 4), result["duplicates"], "duplicate count");
+        equal(bytes.readInt32LE(offset + 4), request.entries.length, "every entry is a duplicate on replay");
         equal(Number(bytes.readBigInt64LE(offset + 16)), result["localHighWaterSeq"], "sequence");
         equal(Number(bytes.readBigInt64LE(offset + 24)), result["maxHlc"], "clock");
         equal(bytes[offset + 32], Number(relayed), "downstream confirmation");
