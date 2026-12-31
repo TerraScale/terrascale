@@ -209,6 +209,11 @@ public sealed class DatabaseRegionProxyMiddleware(
             return;
         }
 
+        await ResumeAfterChangeAsync(context, projectId, db, cancellationToken);
+    }
+
+    private async Task ResumeAfterChangeAsync(HttpContext context, string projectId, DatabaseInfo db, CancellationToken cancellationToken)
+    {
         if (await strong.WaitForChangeAsync(db, cancellationToken))
         {
             StrongAuthority.ForgetHop(context);
@@ -241,6 +246,9 @@ public sealed class DatabaseRegionProxyMiddleware(
         {
             case StrongForwarded:
                 ClearLocalBillingState(context);
+                return;
+            case StrongModeChanged:
+                await ResumeAfterChangeAsync(context, projectId, db, cancellationToken);
                 return;
             case StrongNotServed refused:
                 ClearLocalBillingState(context);

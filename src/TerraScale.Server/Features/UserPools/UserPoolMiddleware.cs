@@ -87,6 +87,9 @@ public sealed class UserPoolMiddleware(
             {
                 case StrongForwarded:
                     return;
+                case StrongModeChanged:
+                    await StrongAuthority.Unavailable(context).ExecuteAsync(context);
+                    return;
                 case StrongNotServed refused:
                     await refused.Result.ExecuteAsync(context);
                     return;

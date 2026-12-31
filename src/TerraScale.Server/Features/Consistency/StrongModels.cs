@@ -130,7 +130,9 @@ public readonly record struct StrongForwarded;
 
 public readonly record struct StrongNotServed(IResult Result);
 
-public readonly union StrongRoute(StrongServedHere, StrongForwarded, StrongNotServed);
+public readonly record struct StrongModeChanged;
+
+public readonly union StrongRoute(StrongServedHere, StrongForwarded, StrongNotServed, StrongModeChanged);
 
 public readonly record struct StrongAppendAccepted;
 

@@ -23,18 +23,25 @@ public sealed partial class StrongAuthority
             return new StrongServedHere();
         }
 
-        if (IsOutdated(database))
+        if (IsChanging(database))
         {
-            if (await _systemStore.GetDatabaseByNameAsync(database.ProjectId, database.Name, cancellationToken).ConfigureAwait(false) is DatabaseInfo latest && IsOutdated(latest))
-            {
-                RepairLater(latest);
-            }
-
-            return new StrongNotServed(Unavailable(context));
+            return new StrongModeChanged();
         }
 
-        if (IsChanging(SystemStore.ResolveEngineKey(database.ProjectId, database.Name)))
+        if (IsOutdated(database))
         {
+            if (await _systemStore.GetDatabaseByNameAsync(database.ProjectId, database.Name, cancellationToken).ConfigureAwait(false) is DatabaseInfo latest)
+            {
+                if (IsOutdated(latest))
+                {
+                    RepairLater(latest);
+                }
+                else if (latest.Id == database.Id && latest.ConsistencyEpoch > database.ConsistencyEpoch)
+                {
+                    return new StrongModeChanged();
+                }
+            }
+
             return new StrongNotServed(Unavailable(context));
         }
 
@@ -71,6 +78,8 @@ public sealed partial class StrongAuthority
             {
                 case StrongForwarded:
                     return new StrongForwarded();
+                case StrongModeChanged changed:
+                    return changed;
                 case StrongNotServed refused:
                     return refused;
                 case StrongServedHere:
@@ -146,6 +155,8 @@ public sealed partial class StrongAuthority
             {
                 case StrongForwarded:
                     return new StrongForwarded();
+                case StrongModeChanged changed:
+                    return changed;
                 case StrongNotServed refused:
                     return refused;
                 case StrongServedHere:
