@@ -173,7 +173,7 @@ async function runQueueCatchUp(root: string, ports: readonly number[], nodes: Cl
     const snapshot = await fetch(`http://127.0.0.1:${port(10)}/internal/replication/snapshot/${key}?scope=queues`, {
       headers: { "x-terrascale-peer-secret": shared.TS_PEER_SECRET, "x-terrascale-peer-node": "fra-1", "x-terrascale-platform-layout": "split", "accept-encoding": "identity" },
     });
-    equal(snapshot.status, 200, "queue snapshot");
+    if (snapshot.status !== 200) throw new Error(`queue snapshot returned ${snapshot.status} ${await snapshot.text()}`);
     const copy = path.join(root, "queues.snapshot");
     fs.writeFileSync(copy, new Uint8Array(await snapshot.arrayBuffer()));
     equal(sqliteQuery(copy, "SELECT COUNT(*) FROM sqlite_schema WHERE name='col_o';"), "0", "queue catch-up leaves documents out");

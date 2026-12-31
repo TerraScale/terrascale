@@ -47,11 +47,18 @@ public sealed partial class DocumentEngine
         {
             try
             {
-                var settings = new SqliteConnectionStringBuilder { DataSource = path, Pooling = false };
+                var settings = new SqliteConnectionStringBuilder { DataSource = new Uri(Path.GetFullPath(path)).AbsoluteUri, Pooling = false };
                 await using var conn = new SqliteConnection(settings.ToString());
                 await conn.OpenAsync(cancellationToken).ConfigureAwait(false);
+                var configured = await SqliteAdapter.ExecuteAsync(conn, null,
+                    "PRAGMA synchronous = OFF;", [], cancellationToken).ConfigureAwait(false);
+                if (MapReplicationWriteFailure(configured) is { } configurationFailure)
+                {
+                    return configurationFailure;
+                }
+
                 var attached = await SqliteAdapter.ExecuteAsync(conn, null,
-                    "PRAGMA synchronous = OFF; PRAGMA journal_mode = OFF; ATTACH DATABASE @source AS source;",
+                    "ATTACH DATABASE @source AS source;",
                     [("@source", new Uri(source.DataSource).AbsoluteUri + "?mode=ro")], cancellationToken).ConfigureAwait(false);
                 if (MapReplicationWriteFailure(attached) is { } attachFailure)
                 {
