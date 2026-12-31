@@ -6,6 +6,20 @@ public static class DeadLetterReasons
     public const string DatabaseNewerOps = "db_newer_ops";
 }
 
+public sealed record GivenUpChange(
+    string LetterId,
+    string DatabaseKey,
+    string Kind,
+    string Collection,
+    string ReasonCode,
+    string Reason,
+    string OriginNode,
+    string MadeAt,
+    string GivenUpAt,
+    int Attempts);
+
+public readonly union ListGivenUpChangesOutcome(IReadOnlyList<GivenUpChange>, StorageFailure);
+
 public sealed record ReplicationBacklog(
     int Parked,
     int DeadLetters,

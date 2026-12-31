@@ -16,9 +16,9 @@ const names = ["gru-1", "gru-2", "gru-3"] as const;
 const busy = ["a", "b", "c", "d"] as const;
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
-type Link = { readonly port: number; readonly close: () => void };
+export type Link = { readonly port: number; readonly close: () => void };
 
-async function openLink(target: number, holdsBack: (url: string) => boolean): Promise<Link> {
+export async function openLink(target: number, holdsBack: (url: string) => boolean): Promise<Link> {
   const server = http.createServer((request, response) => {
     const url = request.url ?? "";
     if (holdsBack(url)) {

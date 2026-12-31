@@ -205,6 +205,7 @@ public sealed partial class ReplicationBacklogWorker(
         if (current == ReplicationBacklog.Empty)
         {
             LogBacklogCleared(logger);
+            _named.Clear();
             return;
         }
 
@@ -222,6 +223,8 @@ public sealed partial class ReplicationBacklogWorker(
         {
             await LogParkedDetailsAsync(cancellationToken);
         }
+
+        await ReportGivenUpAsync(current.DeadLetters, cancellationToken);
     }
 
     private async ValueTask LogParkedDetailsAsync(CancellationToken cancellationToken)
