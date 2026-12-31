@@ -266,7 +266,6 @@ public sealed partial class QueueAuthority
         var hasHeld = false;
         while (!ct.IsCancellationRequested && Volatile.Read(ref _stopping) == 0)
         {
-            var delay = RenewInterval;
             var renewed = false;
             var sendStamp = _time.GetTimestamp();
             try
@@ -316,7 +315,8 @@ public sealed partial class QueueAuthority
                 if (_failoverTask is not { IsCompleted: false }) { _failoverTask = Task.Run(() => RunFailoverQuietlyAsync(ct), CancellationToken.None); }
             }
 
-            if (!renewed) { delay = TimeSpan.FromMilliseconds(400); }
+            var delay = renewed ? RenewInterval - _time.GetElapsedTime(sendStamp) : TimeSpan.FromMilliseconds(400);
+            if (delay <= TimeSpan.Zero) { continue; }
             try { await Task.Delay(delay, _time, ct).ConfigureAwait(false); }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
         }
@@ -393,7 +393,7 @@ public sealed partial class QueueAuthority
         }
         if (currentRev == 0) { return false; }
         var sendStamp = _time.GetTimestamp();
-        _pendingLeaseSends[nextSeq] = sendStamp;
+        _pendingLeaseSends.TryAdd(nextSeq, sendStamp);
         TrimPendingSends(nextSeq);
         var payload = new NodeLeasePayload(_config.Node, _config.Region, myLeaseId, nextSeq, QueueLeaseStates.Active, CurrentLeaseVersion);
         var updated = await store.TryUpdateAsync(leaseKey, QueueOwnerEncoding.Serialize(payload), currentRev, cancellationToken: ct).ConfigureAwait(false);
