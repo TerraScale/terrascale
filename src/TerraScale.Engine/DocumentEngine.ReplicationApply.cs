@@ -69,16 +69,18 @@ public sealed partial class DocumentEngine
                     var runEnd = FindCleanRun(entries, i);
                     if (runEnd - i >= 2)
                     {
-                        var (runOutcome, appliedEnd) = await ApplyRunAsync(conn, tally, databaseKey, entries, i, runEnd, cursorAdvance, skipped, cancellationToken).ConfigureAwait(false);
-                        if (appliedEnd < runEnd)
+                        var runOutcome = await TryApplyCleanBatchAsync(conn, tally, databaseKey, entries, i, runEnd, sourcePeerNode: null, cursorAdvance, skipped, cancellationToken).ConfigureAwait(false);
+                        if (runOutcome is not CleanBatchApplied && entries[i] is { } leading && BuildsSchema(leading))
                         {
+                            ForgetSchemaRun(databaseKey, entries, i, runEnd);
                             aloneUntil = runEnd;
                         }
 
                         switch (runOutcome)
                         {
-                            case CleanBatchApplied:
-                                i = appliedEnd - 1;
+                            case CleanBatchApplied appliedRun:
+                                if (appliedRun.End < runEnd) { aloneUntil = appliedRun.End + 1; }
+                                i = appliedRun.End - 1;
                                 continue;
                             case StorageFailure busyFailure:
                                 tally.Failed(busyFailure);

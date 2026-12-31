@@ -6,6 +6,12 @@ namespace TerraScale.Engine.Replication;
 
 internal static partial class OpLogApplier
 {
+    internal static bool MissingCreateTarget(OpLogEntry entry, Dictionary<string, CollectionDefinition> schemas) =>
+        entry.Kind == OpLogKinds.CollectionCreate
+        && EngineJson.ParseSchema(entry.Payload) is CollectionDefinition def
+        && (FindMissingReference(def.Name, def.Fields, schemas) is not null
+            || def.Relations?.Any(r => r is not null && !string.Equals(r.TargetCollection, def.Name, StringComparison.Ordinal) && !schemas.ContainsKey(r.TargetCollection)) == true);
+
     private static async ValueTask<ApplyRemoteOpOutcome> StageCollectionCreateAsync(
         SqliteConnection conn,
         SqliteTransaction tx,

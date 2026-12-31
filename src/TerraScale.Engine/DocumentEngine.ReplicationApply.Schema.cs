@@ -7,31 +7,6 @@ namespace TerraScale.Engine;
 
 public sealed partial class DocumentEngine
 {
-    private async ValueTask<(CleanBatchOutcome Outcome, int End)> ApplyRunAsync(
-        SqliteConnection conn, RemoteBatchTally tally, string databaseKey, IReadOnlyList<OpLogEntry> entries,
-        int start, int end, PeerCursorAdvance cursorAdvance, IReadOnlyList<OpLogSkip> skipped, CancellationToken cancellationToken)
-    {
-        var result = await TryApplyCleanBatchAsync(conn, tally, databaseKey, entries, start, end, null, cursorAdvance, skipped, cancellationToken).ConfigureAwait(false);
-        if (result is CleanBatchApplied || entries[start] is not { } leading || !BuildsSchema(leading))
-        {
-            return (result, end);
-        }
-
-        ForgetSchemaRun(databaseKey, entries, start, end);
-        if (result is not CleanBatchFallback fallback || fallback.FailedAt <= start + 1)
-        {
-            return (result, start);
-        }
-
-        var prefix = await TryApplyCleanBatchAsync(conn, tally, databaseKey, entries, start, fallback.FailedAt, null, cursorAdvance, skipped, cancellationToken).ConfigureAwait(false);
-        if (prefix is not CleanBatchApplied)
-        {
-            ForgetSchemaRun(databaseKey, entries, start, fallback.FailedAt);
-        }
-
-        return (prefix, fallback.FailedAt);
-    }
-
     private static bool BuildsSchema(OpLogEntry entry) =>
         entry.Kind is OpLogKinds.CollectionCreate or OpLogKinds.CollectionAddRelation;
 
