@@ -86,9 +86,18 @@ public sealed partial class BackupSchedulerWorker(
             lastScheduledRun = nextRun;
             var windowEnd = nextRun + DegradedRetryWindow;
             var tick = await RunTickAsync(stoppingToken);
-            while (tick == TickResult.UploadsHeld || tick == TickResult.RetryNeeded && timeProvider.GetUtcNow() + DegradedRetryInterval <= windowEnd)
+            while (tick != TickResult.Settled)
             {
-                await Task.Delay(DegradedRetryInterval, timeProvider, stoppingToken);
+                var remaining = windowEnd - timeProvider.GetUtcNow();
+                if (tick == TickResult.RetryNeeded && remaining <= TimeSpan.Zero)
+                {
+                    break;
+                }
+
+                var retryDelay = tick == TickResult.RetryNeeded && remaining < DegradedRetryInterval
+                    ? remaining
+                    : DegradedRetryInterval;
+                await Task.Delay(retryDelay, timeProvider, stoppingToken);
                 tick = await RunTickAsync(stoppingToken);
             }
 
