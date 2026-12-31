@@ -74,3 +74,14 @@ details{border-top:1px solid var(--line);padding:12px 0}
 summary{cursor:pointer;font-weight:600}
 pre{overflow:auto;background:#192421;color:#dafa51;padding:12px;font-size:12px;border-radius:10px;max-height:32vh}
 #lag{white-space:pre-line}
+
+.metrics{display:grid;grid-template-columns:repeat(4,1fr) auto;align-items:center;gap:12px;background:#e6ebdf;padding:15px 20px;border-radius:16px;margin-bottom:18px;font-size:13px;color:#46584e}
+.metrics b{display:block;font-size:18px;color:#192421;font-variant-numeric:tabular-nums}
+.metrics button{background:transparent;border-color:#b3c1ae}
+main a,dialog a{color:#285c45;text-underline-offset:3px;font-weight:650}
+#events strong{font-variant-numeric:tabular-nums}
+#events div{position:relative;padding-left:16px}
+#events div:before{content:"";position:absolute;left:0;top:17px;width:7px;height:7px;border-radius:50%;background:#679629}
+@media(max-width:950px){.by{display:none}}
+@media(max-width:740px){.metrics{grid-template-columns:1fr 1fr;padding:12px 16px;font-size:12px}.metrics b{font-size:16px}.metrics button{grid-column:1/-1;padding:6px}.title{gap:4px}}
+@media(prefers-reduced-motion:no-preference){dialog[open]{animation:enter .18s ease-out}.ticket{transition:background .2s}@keyframes enter{from{opacity:0;transform:translateY(8px)}}}

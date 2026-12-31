@@ -14,6 +14,13 @@
 <main>
 <section class="title"><div><small>OPERATIONS &nbsp; / &nbsp; SÃO PAULO</small><h1>Delivery desk</h1></div><button class="primary" id="new">+ New order</button></section>
 <div id="error" role="alert" hidden></div>
+<section class="metrics" aria-label="TerraScale activity">
+<div><b id="region">—</b>Board round trip</div>
+<div><b id="pickup">—</b>Median queue pickup</div>
+<div><b id="jobs">—</b>Scheduled steps</div>
+<div><b id="pushes">0</b>Live updates</div>
+<button id="measure">How it works ↗</button>
+</section>
 <div class="grid">
 <section class="map">
 <div class="maptop"><strong>Pinheiros</strong><time id="clock"></time></div>
@@ -42,12 +49,17 @@
 <div id="detail"></div>
 </aside>
 </div>
-<footer>Shared demo · Simulated couriers · Orders and photos expire after 15 minutes.<span id="region"></span></footer>
+<footer>Shared demo · Simulated couriers · Orders and photos expire after 15 minutes.<a href="https://terrascale.tech/docs/apps-services">Build with TerraScale →</a></footer>
 </main>
 <dialog id="order"><form id="checkout"><div class="row"><h2>New order</h2><button type="button" class="close" aria-label="Close">×</button></div><p>Choose a meal</p><div id="menu"></div><label for="stop">Deliver to</label><select id="stop"></select><button class="primary">Place order</button></form></dialog>
-<dialog id="trace"><div class="row"><h2>Under the hood</h2><button class="close" aria-label="Close">×</button></div><p id="runtime"></p><details id="network"><summary>TerraScale regions</summary><p id="lag"></p></details>
-<details id="document"><summary>Order with kitchen and rider</summary><pre id="record"></pre></details>
-<div id="events"></div></dialog>
+<dialog id="trace"><div class="row"><h2>Under the hood</h2><button class="close" aria-label="Close">×</button></div><p id="runtime"></p><details id="measurement"><summary>What the numbers mean</summary>
+<p>Each board request loads orders, restaurants and couriers. The round trip includes the network to the serving region. Live updates count stream signals received in this tab, excluding polling.</p>
+<p id="sample"></p>
+<p>Scheduled steps count automatic transitions recorded in the orders on this board. Simulated orders are included.</p>
+<a href="https://terrascale.tech/docs/queues">Explore TerraScale queues →</a></details>
+<details id="network"><summary>TerraScale regions</summary><p id="lag"></p></details>
+<details id="document"><summary>Order with kitchen and rider</summary><p>One document read follows two database relationships to load the restaurant and courier.</p><pre id="record"></pre></details>
+<div id="events"></div><a href="https://terrascale.tech/docs/apps">Build your own hosted app →</a></dialog>
 <div id="watch" data-init="@get('@@MOUNT@@/live')">@@BOARD@@</div>
 <script type="module">@@CLIENT@@</script>
 </body></html>

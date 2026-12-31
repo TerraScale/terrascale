@@ -57,7 +57,18 @@ nav{border-bottom:1px solid var(--line);padding-bottom:12px;gap:2px}
 .danger:hover{background:#fae2da;color:#983121}
 #empty{text-align:center;padding:42px 12px;animation:enter .3s}
 #empty strong{display:block;font:26px Georgia;margin-bottom:6px}
-footer{margin:28px 0}
+footer{margin:20px 0}
+#search{width:100%;margin-bottom:12px;border:1px solid var(--line);font-size:16px}
+#insights{border-block:1px solid var(--line);padding:16px 0;font-size:14px}
+#insights summary{cursor:pointer;font-weight:650;color:var(--green)}
+#insights p{margin:10px 0}
+#insights a,footer a{text-decoration:underline;text-underline-offset:3px}
+#insights .actions{gap:18px;margin:12px 0 0}
+#metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(122px,1fr));gap:12px;margin:14px 0}
+#metrics div{background:#ebefe4;padding:12px;border-radius:14px;color:var(--muted)}
+#metrics b{display:block;color:var(--green);font:600 21px/1.5 system-ui;font-variant-numeric:tabular-nums}
+#glance{font-size:13px;font-weight:500;color:var(--muted);margin-left:6px}
+@media(max-width:480px){#glance{display:block;margin:4px 0 0 18px}}
 #status:before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:#b98936;margin-right:7px}
 #status.live:before{background:#338355}
 #error{color:#88361d;background:#f8e4d7;padding:6px 12px;border-radius:14px;margin:14px 0}
@@ -103,13 +114,26 @@ nav button{padding:0 9px}
 </section>
 <section id="board" hidden>
 <form id="composer"><input id="title" required maxlength="200" aria-label="New task" placeholder="What needs doing?"><button class="primary">+ Add</button></form>
+<input id="search" type="search" placeholder="Find a task" aria-label="Find a task" maxlength="200" hidden>
 <nav aria-label="Filter tasks"><button aria-pressed="true">All</button><button aria-pressed="false">Active</button><button aria-pressed="false">Done</button><span id="count"></span></nav>
 <div id="error" role="alert" hidden><span></span><button>Retry</button></div>
 <div id="list"></div>
 <div id="empty" hidden><strong></strong><p></p></div>
 </section>
 </main>
-<footer><span>Powered by TerraScale</span><span id="status" hidden>Connecting</span></footer>
+<footer><a href="https://terrascale.tech">Powered by TerraScale</a><span id="status" hidden>Connecting</span></footer>
+<details id="insights">
+<summary>How Dayleaf syncs <span id="glance"></span></summary>
+<p>TerraScale Auth keeps each list private. Dayleaf saves tasks in a multi-region document database and uses a private WebSocket room to tell your other tabs when to refresh.</p>
+<div id="metrics" hidden>
+<div><b id="served">—</b>Serving region</div>
+<div><b id="trip">—</b>Last request</div>
+<div><b id="writes">0</b>Saved changes</div>
+<div><b id="signals">0</b>Live notices</div>
+</div>
+<p id="explain" hidden>Counts start when you open this tab. Request time includes the network. Try editing a task in another tab and watch the live notices here.</p>
+<div class="actions"><a id="another" target="_blank" rel="noopener" href="@@MOUNT@@/" hidden>Open a second tab ↗</a><a href="https://terrascale.tech/docs/apps-realtime">Build a realtime app →</a></div>
+</details>
 <script type="module">
 const $=s=>document.querySelector(s)
 const root="@@MOUNT@@",account="@@ACCOUNT@@"
@@ -125,7 +149,9 @@ function showError(message){
  error.hidden=false
  $("#error span").textContent=message
 }
+let writes=0,signals=0
 async function request(data){
+ const start=performance.now()
  const response=await fetch(root+"/tasks",{method:"POST",headers:{"Content-Type":"application/json","X-Todo-Account":account},body:JSON.stringify(data),signal:AbortSignal.timeout(15000)})
  if(response.status===401){
   board.hidden=true
@@ -133,7 +159,14 @@ async function request(data){
   location.reload()
  }
  if(!response.ok)throw Error([404,409].includes(response.status)?"This task changed elsewhere. Refresh your list.":"Couldn’t sync your list. Check your connection.")
- return response.json()
+ const result=await response.json()
+ const ms=Math.round(performance.now()-start)+" ms"
+ const region=response.headers.get("x-terrascale-region")?.toUpperCase()
+ $("#served").textContent=region||"—"
+ $("#trip").textContent=ms
+ if(data.action!=="list")$("#writes").textContent=++writes
+ $("#glance").textContent=[region,ms+" round trip"].filter(Boolean).join(" · ")
+ return result
 }
 async function refresh(){
  const token=++sequence
@@ -222,7 +255,10 @@ function render(){
  $("#progress").textContent=tasks.length?done+" of "+tasks.length+" completed":"A fresh start"
  $("#bar").style.width=(tasks.length?done/tasks.length*100:0)+"%"
  $("#count").textContent=(tasks.length-done)+" left"
- const visible=tasks.filter(t=>filter==="All"||t.data.done===(filter==="Done"))
+ const search=$("#search")
+ search.hidden=!tasks.length&&!search.value
+ const query=search.value.trim().toLocaleLowerCase()
+ const visible=tasks.filter(t=>(filter==="All"||t.data.done===(filter==="Done"))&&t.data.title.toLocaleLowerCase().includes(query))
  const ids=new Set(visible.map(t=>t.id))
  for(const [id,row] of rows){
   if(!ids.has(id)){row.remove();rows.delete(id);if(editing===id)editing=null}
@@ -237,8 +273,8 @@ function render(){
   if(list.children[i]!==row)list.insertBefore(row,list.children[i]??null)
  })
  $("#empty").hidden=!ready||visible.length>0
- $("#empty strong").textContent=filter==="Done"?"Nothing finished yet":tasks.length?"All caught up!":"Your list is clear"
- $("#empty p").textContent=filter==="Done"?"Completed tasks will appear here.":tasks.length?"Take a moment for yourself.":"Add your first task above."
+ $("#empty strong").textContent=query?"No matching tasks":filter==="Done"?"Nothing finished yet":tasks.length?"All caught up!":"Your list is clear"
+ $("#empty p").textContent=query?"Try a different word or filter.":filter==="Done"?"Completed tasks will appear here.":tasks.length?"Take a moment for yourself.":"Add your first task above."
 }
 function select(name){
  filter=name
@@ -247,10 +283,12 @@ function select(name){
  render()
 }
 for(const b of document.querySelectorAll("nav button"))b.onclick=()=>select(b.textContent)
+$("#search").oninput=()=>{editing=null;render()}
 $("#composer").onsubmit=e=>{
  e.preventDefault()
  if(title.value.trim())change({action:"add",title:title.value.trim()},()=>{
   title.value=""
+  $("#search").value=""
   if(filter==="Done")select("All")
  })
 }
@@ -266,7 +304,10 @@ function connect(){
   status.className="live"
   refresh()
  }
- socket.onmessage=refresh
+ socket.onmessage=()=>{
+  $("#signals").textContent=++signals
+  refresh()
+ }
  socket.onclose=()=>{
   status.textContent="Reconnecting…"
   status.className=""
@@ -274,10 +315,14 @@ function connect(){
   delay=Math.min(30000,delay*2)
  }
 }
+if(!account){
+ const nav=performance.getEntriesByType("navigation")[0]
+ if(nav?.responseStart>nav?.requestStart)$("#glance").textContent=Math.round(nav.responseStart-nav.requestStart)+" ms to first byte"
+}
 if(account){
  $("#intro").id="signed"
  $("#welcome").hidden=true
- for(const el of [$("#summary"),$("#logout"),board,status])el.hidden=false
+ for(const el of [$("#summary"),$("#logout"),board,status,$("#metrics"),$("#explain"),$("#another")])el.hidden=false
  $("#date").textContent=new Intl.DateTimeFormat(undefined,{weekday:"long",month:"long",day:"numeric"}).format(new Date())
  refresh()
  connect()

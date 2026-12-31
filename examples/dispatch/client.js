@@ -5,12 +5,13 @@ const kitchens=[[160,180],[640,180],[400,480]]
 const homes=[[560,420],[320,120],[160,360]]
 const states=['Queued','Preparing','Ready','On route','Delivered']
 const colors=['#dafa51','#7de5ee','#ffb477','#ff94ca','#c5adff','#ffee88']
-const guestOrders=new Set(JSON.parse(localStorage.getItem('dispatch.mine')||'[]'))
+const guestOrders=new Set()
+try{for(const id of JSON.parse(localStorage.getItem('dispatch.mine')||'[]'))guestOrders.add(id)}catch{}
 let mine=guestOrders
 const code=id=>'#'+id.slice(-5).toUpperCase()
 const clock=new Intl.DateTimeFormat('en-GB',{timeZone:'America/Sao_Paulo',timeStyle:'medium'})
 const escape=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
-let rows=[],places={},riders={},selected='',offset=0,tracks=[],busy=false,pending=false,region='',latency=0
+let rows=[],places={},riders={},selected='',offset=0,tracks=[],busy=false,pending=false,region='',latency=0,pushes=0
 const current=()=>rows.find(o=>o.id===selected)
 const now=()=>Date.now()+offset
 function fail(e){
@@ -25,7 +26,7 @@ async function request(path,body){
  if(path==='board'){
   latency=Math.round(performance.now()-start)
   region=response.headers.get('x-terrascale-region')||''
-  $('region').textContent=[region.toUpperCase(),latency+' ms round trip'].filter(Boolean).join(' · ')
+  $('region').textContent=[region.toUpperCase(),latency+' ms'].filter(Boolean).join(' · ')
  }
  return text
 }
@@ -65,23 +66,35 @@ function tick(){
   if(o.id===selected&&$('eta'))$('eta').textContent=Math.max(0,Math.ceil(o.duration-elapsed))+' s left'
  }
 }
-function trace(){
- $('runtime').textContent='Blood Wasm · '+$('region').textContent+' · TerraScale live room “fleet”'
- const o=current()
- $('events').innerHTML=o?`<b>Order ${code(o.id)}</b><div>orders/${o.id}<br>↳ restaurants/${o.restaurant} · ${places[o.restaurant].name}<br>↳ couriers/${o.courier} · ${riders[o.courier].name}</div>`+o.trace.map((s,i)=>`<div><strong>${clock.format(s.at)} · ${states[i]}</strong>${escape(s.source)}</div>`).join('')+(o.proof?`<div>Files · ${escape(o.proof)}</div>`:''):'Place an order to inspect its events.'
+function metrics(){
+ const delays=rows.filter(o=>o.trace[1]?.source.startsWith('Queue')&&o.trace[1].at>=o.placed).map(o=>o.trace[1].at-o.placed).sort((a,b)=>a-b)
+ const n=delays.length
+ const median=(delays[Math.floor((n-1)/2)]+delays[Math.floor(n/2)])/2
+ $('pickup').textContent=n?(median>=1000?(median/1000).toFixed(1)+' s':Math.round(median)+' ms'):'—'
+ $('sample').textContent=n?'Median time from placing an order to its first queue worker update, across '+n+(n===1?' order.':' orders.'):'Waiting for the first queue worker update.'
+ $('jobs').textContent=rows.reduce((count,o)=>count+o.trace.filter(step=>step.source.startsWith('Scheduled job')).length,0)
 }
-let lastDetail=''
+function trace(){
+ $('runtime').textContent='Blood Wasm · '+$('region').textContent+' round trip · TerraScale live room “fleet”'
+ const o=current()
+ $('events').innerHTML=o?`<b>Order ${code(o.id)}</b><div>orders/${o.id}<br>↳ restaurants/${o.restaurant} · ${places[o.restaurant].name}<br>↳ couriers/${o.courier} · ${riders[o.courier].name}</div>`+o.trace.map((s,i)=>`<div><strong>${clock.format(s.at)} · ${states[i]} · +${((s.at-o.placed)/1000).toFixed(1)} s</strong>${escape(s.source)}</div>`).join('')+(o.proof?`<div>Files · ${escape(o.proof)}</div>`:''):'Place an order to inspect its events.'
+}
+let lastDetail='',placedUntil=0
 function render(){
  const filter=$('filter').value
  const visible=rows.filter(o=>filter==='all'||filter==='active'&&o.stage<4||filter==='mine'&&mine.has(o.id)||filter==='done'&&o.stage===4)
- if(!visible.some(o=>o.id===selected))selected=visible[0]?.id||''
+ const waiting=performance.now()<placedUntil&&!current()
+ if(!waiting){
+  placedUntil=0
+  if(!visible.some(o=>o.id===selected))selected=visible[0]?.id||''
+ }
  $('kitchen').textContent=rows.filter(o=>o.stage<3).length
  $('road').textContent=rows.filter(o=>o.stage===3).length
  $('done').textContent=rows.filter(o=>o.stage===4).length
  const list=visible.map(o=>`<button class="ticket" aria-pressed="${selected===o.id}" data-order="${o.id}"><small class="code">${code(o.id)}</small><span>${places[o.restaurant].name}<em>${riders[o.courier].name} → ${stops[o.destination]}</em></span><b class="badge s${o.stage}">${states[o.stage]}</b></button>`).join('')||'<p class="empty">No matching orders. Start a new delivery.</p>'
  if($('list').innerHTML!==list)$('list').innerHTML=list
  const o=current()
- const detail=o?`<strong>${code(o.id)} · ${places[o.restaurant].dish} · R$ ${places[o.restaurant].price}</strong><p>${['Waiting for the queue consumer','Restaurant · '+places[o.restaurant].name,'Courier · '+riders[o.courier].name+' at pickup','Courier · '+riders[o.courier].name+' · <span id="eta"></span>','Delivered to '+stops[o.destination]+(o.proof?' · Photo saved':'')][o.stage]}</p><div class="action">${o.stage===3?'<label>Optional delivery photo <input id="photo" aria-label="Optional delivery photo" type="file" accept="image/jpeg,image/png,image/webp"></label>':''}${o.stage>0&&o.stage<4?`<button id="advance">${['','Mark ready','Pick up','Confirm delivery'][o.stage]}</button>`:''}<button id="history">View trace</button></div>`:'Choose an order to follow its route.'
+ const detail=o?`<strong>${code(o.id)} · ${places[o.restaurant].dish} · R$ ${places[o.restaurant].price}</strong><p>${['Waiting for the queue consumer','Restaurant · '+places[o.restaurant].name,'Courier · '+riders[o.courier].name+' at pickup','Courier · '+riders[o.courier].name+' · <span id="eta"></span>','Delivered to '+stops[o.destination]+(o.proof?' · Photo saved':'')][o.stage]}</p><div class="action">${o.stage===3?'<label>Optional delivery photo <input id="photo" aria-label="Optional delivery photo" type="file" accept="image/jpeg,image/png,image/webp"></label>':''}${o.stage>0&&o.stage<4?`<button id="advance">${['','Mark ready','Pick up','Confirm delivery'][o.stage]}</button>`:''}${o.stage===4?'<button id="again">Order again</button>':''}<button id="history">View trace</button></div>`:waiting?'Loading your new order…':'Choose an order to follow its route.'
  if(detail!==lastDetail){$('detail').innerHTML=detail;lastDetail=detail}
  draw()
  trace()
@@ -99,6 +112,7 @@ async function refresh(){
   places=index(data.restaurants)
   riders=index(data.couriers)
   rows=data.orders.items.map(r=>({...r.data,id:r.id}))
+  metrics()
   render()
   $('health').textContent='Online'
   $('health').className='online'
@@ -141,11 +155,13 @@ $('checkout').onsubmit=async e=>{
  try{
   const id=await request('order',new FormData(e.target).get('meal')+','+$('stop').value)
   selected=id
+  placedUntil=performance.now()+12000
   if(mine===guestOrders){
    mine.add(id)
-   localStorage.setItem('dispatch.mine',JSON.stringify([...mine].slice(-80)))
+   try{localStorage.setItem('dispatch.mine',JSON.stringify([...mine].slice(-80)))}catch{}
   }
   $('filter').value='all'
+  render()
   $('list').scrollTop=0
   await refresh()
  }catch(e){fail(e)}finally{button.disabled=false;$('order').close()}
@@ -154,12 +170,19 @@ document.addEventListener('click',async e=>{
  const el=e.target.closest('[data-order],button')
  if(!el)return
  if(el.dataset.order){
+  placedUntil=0
   selected=el.dataset.order
   if(el.closest('svg'))$('filter').value='all'
   render()
  }
  if(el.classList.contains('close'))el.closest('dialog').close()
- if(['inspect','history'].includes(el.id)){$('document').open=false;$('network').open=false;$('trace').showModal()}
+ if(['inspect','history','measure'].includes(el.id)){$('measurement').open=el.id==='measure';$('document').open=false;$('network').open=false;$('trace').showModal()}
+ if(el.id==='again'){
+  const o=current()
+  $('new').click()
+  $('menu').querySelectorAll('input')[Number(o.restaurant.slice(1))].checked=true
+  $('stop').value=String(o.destination)
+ }
  if(el.id==='advance'){
   const o=current()
   el.disabled=true
@@ -169,8 +192,11 @@ document.addEventListener('click',async e=>{
   }catch(e){fail(e)}finally{el.disabled=false;await refresh()}
  }
 })
-$('filter').onchange=render
-new MutationObserver(refresh).observe($('watch'),{subtree:true,childList:true,attributes:true,attributeFilter:['data-clock']})
+$('filter').onchange=()=>{placedUntil=0;render()}
+new MutationObserver(()=>{
+ $('pushes').textContent=++pushes
+ refresh()
+}).observe($('watch'),{subtree:true,childList:true,attributes:true,attributeFilter:['data-clock']})
 async function start(){
  if(document.hidden)return
  try{await request('start','');await refresh()}catch(e){fail(e)}
