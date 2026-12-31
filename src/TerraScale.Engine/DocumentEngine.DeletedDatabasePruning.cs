@@ -27,7 +27,7 @@ public sealed partial class DocumentEngine
           AND NOT EXISTS (
               SELECT 1 FROM _ts_dead_letters d
               WHERE d.letter_id = '{DeadLetterReasons.DatabaseNewerOps}:' || json_extract(o.payload, '$.databaseKey')
-                AND d.reason_code = '{DeadLetterReasons.DatabaseNewerOps}' AND d.hlc = o.hlc)
+                AND d.reason_code = '{DeadLetterReasons.DatabaseNewerOps}' AND d.hlc <= o.hlc)
         ORDER BY o.seq ASC LIMIT @limit;
         """;
 
