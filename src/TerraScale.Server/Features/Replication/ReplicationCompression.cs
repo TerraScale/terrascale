@@ -67,6 +67,8 @@ public static class ReplicationCompression
     public const string CodecName = "zstd-1";
     public const int Level = 1;
     public const int ThresholdBytes = 512;
+    internal const int PushThresholdBytes = 192;
+    private const int ZstdHeaderBytes = 24;
 
     public const int SniffLength = 16;
 
@@ -271,8 +273,9 @@ public static class ReplicationCompression
             }
 
             var span = buffer.WrittenSpan;
+            var threshold = value is ReplicationPushRequest or ReplicationPushBatchRequest ? PushThresholdBytes : ThresholdBytes;
             var standard = new EncodedReplicationPayload(
-                compress && TryCompressSmaller(span, out var wire) ? wire : span.ToArray(), span.Length);
+                compress && TryCompressSmaller(span, out var wire, threshold) ? wire : span.ToArray(), span.Length);
             if (delta && ReplicationDelta.Encode(span) is { } compact && compact.WirePayload.Length < standard.WirePayload.Length)
             {
                 compact.Standard = standard;
@@ -298,9 +301,12 @@ public static class ReplicationCompression
         return false;
     }
 
-    public static bool TryCompressSmaller(ReadOnlySpan<byte> payload, out byte[] compressed)
+    public static bool TryCompressSmaller(ReadOnlySpan<byte> payload, out byte[] compressed) =>
+        TryCompressSmaller(payload, out compressed, ThresholdBytes);
+
+    private static bool TryCompressSmaller(ReadOnlySpan<byte> payload, out byte[] compressed, int threshold)
     {
-        if (!ShouldCompress(payload.Length))
+        if (payload.Length < threshold)
         {
             compressed = [];
             return false;
@@ -312,7 +318,7 @@ public static class ReplicationCompression
         try
         {
             var written = compressor.Wrap(payload, rented);
-            if (written >= payload.Length)
+            if (written + ZstdHeaderBytes >= payload.Length)
             {
                 compressed = [];
                 return false;
@@ -596,7 +602,7 @@ public static class ReplicationCompression
         }
     }
 
-    private static PushBodyOutcome ParsePush(DecodedPayload payload, ReplicationWireMetrics metrics)
+    internal static PushBodyOutcome ParsePush(DecodedPayload payload, ReplicationWireMetrics metrics)
     {
         metrics.RecordReceived(payload.Body.Length, payload.WireBytes);
         try

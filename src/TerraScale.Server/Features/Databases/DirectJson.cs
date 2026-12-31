@@ -12,7 +12,7 @@ namespace TerraScale.Server.Features.Databases;
 
 internal static class DirectJson
 {
-    public const string ContentType = "application/json; charset=utf-8";
+    public const string ContentType = "application/json";
 
     public static readonly JsonWriterOptions WriterOptions = new() { SkipValidation = true };
 
@@ -118,7 +118,7 @@ internal static class DirectJson
     internal static bool IsUtf8JsonContentType(string? contentType) =>
         contentType is not null
         && (contentType.Equals("application/json", StringComparison.OrdinalIgnoreCase)
-            || contentType.Equals(ContentType, StringComparison.OrdinalIgnoreCase)
+            || contentType.Equals("application/json; charset=utf-8", StringComparison.OrdinalIgnoreCase)
             || contentType.Equals("application/json;charset=utf-8", StringComparison.OrdinalIgnoreCase));
 
     private static Encoding? ResolveEncoding(string? contentType)

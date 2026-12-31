@@ -3,25 +3,41 @@ namespace TerraScale.Server.Features.Replication;
 public sealed class ReplicationPayloadResult(
     EncodedReplicationPayload payload,
     ReplicationWireKind kind,
-    ReplicationWireMetrics metrics) : IResult
+    ReplicationWireMetrics metrics,
+    bool binaryAck = false) : IResult
 {
     public static ReplicationPayloadResult Create<T>(
         HttpContext context,
         T value,
         ReplicationWireKind kind,
-        ReplicationWireMetrics metrics) =>
-        new(
-            ReplicationCompression.EncodeJson(value, ReplicationCompression.AcceptsZstd(context.Request.Headers.AcceptEncoding)),
-            kind,
-            metrics);
+        ReplicationWireMetrics metrics)
+    {
+        var compress = ReplicationCompression.AcceptsZstd(context.Request.Headers.AcceptEncoding);
+        if (value is ReplicationPushResponse or ReplicationPushBatchResponse
+            && context.Request.Headers[ReplicationAck.Header] == "1" && ReplicationAck.Encode(value) is { } ack)
+        {
+            var body = compress && ReplicationCompression.TryCompressSmaller(ack, out var wire) ? wire : ack;
+            return new(new EncodedReplicationPayload(body, ack.Length), kind, metrics, binaryAck: true);
+        }
+
+        return new(ReplicationCompression.EncodeJson(value, compress), kind, metrics);
+    }
 
     public async Task ExecuteAsync(HttpContext httpContext)
     {
         var response = httpContext.Response;
         response.StatusCode = StatusCodes.Status200OK;
-        response.ContentType = "application/json; charset=utf-8";
-        response.Headers.Vary = "Accept-Encoding";
-        response.Headers[ReplicationCompression.SupportedEncodingsHeader] = ReplicationCompression.SupportedEncodingsValue;
+        response.ContentType = binaryAck ? ReplicationAck.MediaType : "application/json";
+        if (!binaryAck)
+        {
+            response.Headers.Vary = "Accept-Encoding";
+            response.Headers[ReplicationCompression.SupportedEncodingsHeader] = ReplicationCompression.SupportedEncodingsValue;
+        }
+        else
+        {
+            response.Headers.CacheControl = "no-store";
+        }
+
         var body = payload.WirePayload;
         if (payload.Compressed)
         {
@@ -31,6 +47,7 @@ public sealed class ReplicationPayloadResult(
         response.ContentLength = body.Length;
         metrics.RecordSent(kind, payload.RawLength, body.Length);
         await response.Body.WriteAsync(body, httpContext.RequestAborted);
+        if (binaryAck) { metrics.RecordBinaryAcknowledgement(); }
     }
 }
 

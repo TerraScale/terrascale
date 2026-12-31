@@ -60,12 +60,20 @@ public sealed partial class PeerHttpClient : IDisposable
         _metrics = metrics;
         _timeProvider = timeProvider;
         _http = InternalPeerHttpFactory.CreateClient();
+        _streamCleanup = timeProvider.CreateTimer(static state => ((PeerHttpClient)state!).CloseIdleStreams(),
+            this, PushStream.Idle, PushStream.Idle);
     }
 
     public ValueTask<PushOpsOutcome> PushOpsAsync(PeerDescriptor peer, ReplicationPushRequest request, CancellationToken cancellationToken) =>
         PushOpsEncodedAsync(peer, ReplicationCompression.EncodeJson(request), cancellationToken);
 
     public ValueTask<PushOpsOutcome> PushOpsEncodedAsync(PeerDescriptor peer, EncodedReplicationPayload encoded, CancellationToken cancellationToken) =>
+        peer.Region != _config.Region && encoded.WirePayload.Length <= PushStream.MaxPushBytes
+            && _pushFeatures.TryGetValue(peer.Node, out var caps) && caps.PushStream
+            ? SendStreamAsync(peer, encoded, cancellationToken)
+            : PushHttpAsync(peer, encoded, cancellationToken);
+
+    private ValueTask<PushOpsOutcome> PushHttpAsync(PeerDescriptor peer, EncodedReplicationPayload encoded, CancellationToken cancellationToken) =>
         ExchangeAsync<ReplicationPushResponse, PushOpsOutcome>(
             peer,
             token => PostEncodedAsync(peer, "internal/replication/push", encoded, ReplicationWireKind.Push, token),
@@ -442,7 +450,12 @@ public sealed partial class PeerHttpClient : IDisposable
         }
     }
 
-    public void Dispose() => _http.Dispose();
+    public void Dispose()
+    {
+        _streamCleanup.Dispose();
+        _http.Dispose();
+        foreach (var session in _streams.Values) { session.Dispose(); }
+    }
 
     private static bool Answered(PeerRejected rejected) => rejected.StatusCode is > 0 and < StatusCodes.Status500InternalServerError;
 
@@ -512,7 +525,7 @@ public sealed partial class PeerHttpClient : IDisposable
                 }
 
                 _metrics.RecordReceived(total, total);
-                var parsed = JsonSerializer.Deserialize<T>(rented.AsSpan(0, total), ServerJson.Options);
+                var parsed = ParseResponse<T>(response, rented.AsSpan(0, total));
                 return parsed is not null ? found(parsed) : rejected(EmptyBody(peer, response, started));
             }
             finally
@@ -524,7 +537,7 @@ public sealed partial class PeerHttpClient : IDisposable
         var decoded = await DecodeWithEncodingAsync(peer, response, encoding, started, cancellationToken);
         return decoded switch
         {
-            DecodedPayload body => Receive<T>(body) is { } parsed ? found(parsed) : rejected(EmptyBody(peer, response, started)),
+            DecodedPayload body => Receive<T>(response, body) is { } parsed ? found(parsed) : rejected(EmptyBody(peer, response, started)),
             PeerRejected refused => rejected(refused),
         };
     }
@@ -552,12 +565,17 @@ public sealed partial class PeerHttpClient : IDisposable
         };
     }
 
-    private T? Receive<T>(DecodedPayload payload)
+    private T? Receive<T>(HttpResponseMessage response, DecodedPayload payload)
         where T : class
     {
         _metrics.RecordReceived(payload.Body.Length, payload.WireBytes);
-        return JsonSerializer.Deserialize<T>(payload.Body.Span, ServerJson.Options);
+        return ParseResponse<T>(response, payload.Body.Span);
     }
+
+    private static T? ParseResponse<T>(HttpResponseMessage response, ReadOnlySpan<byte> body) where T : class =>
+        response.Content.Headers.ContentType?.MediaType == ReplicationAck.MediaType
+            ? ReplicationAck.Decode<T>(body)
+            : JsonSerializer.Deserialize<T>(body, ServerJson.Options);
 
     private static PeerRejected Rejected(PeerDescriptor peer, HttpResponseMessage response, long started) =>
         new(peer.Node, (int)response.StatusCode, response.ReasonPhrase is { Length: > 0 } reason ? reason : response.StatusCode.ToString(), started);

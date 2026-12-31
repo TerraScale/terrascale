@@ -62,9 +62,12 @@ public sealed record ReplicationWireCapabilities(
         QueueLeaseVersion = 1,
         Relay = true,
         BinaryDelta = true,
+        PushStream = true,
     };
 
     public bool Relay { get; init; }
+
+    public bool PushStream { get; init; }
 
     public bool BinaryDelta { get; init; }
 

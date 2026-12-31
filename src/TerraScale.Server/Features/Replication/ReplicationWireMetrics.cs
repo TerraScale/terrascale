@@ -16,6 +16,12 @@ public sealed record ReplicationCompressionSummary(
 {
     public IReadOnlyList<ReplicationTransfer> Transfers { get; init; } = [];
 
+    public int PushThresholdBytes => ReplicationCompression.PushThresholdBytes;
+
+    public long StreamPushes { get; init; }
+
+    public long BinaryAcknowledgements { get; init; }
+
     public long DeltaBytesSaved { get; init; }
 
     public long BatchPushRequests { get; init; }
@@ -46,6 +52,8 @@ public sealed class ReplicationWireMetrics
     private long _uncompressedBytesReceived;
     private long _wireBytesReceived;
     private long _deltaBytesSaved;
+    private long _streamPushes;
+    private long _binaryAcknowledgements;
     private long _batchPushRequests;
 
     public void RecordDelta(long savings) => Interlocked.Add(ref _deltaBytesSaved, savings);
@@ -65,6 +73,10 @@ public sealed class ReplicationWireMetrics
         Interlocked.Add(ref _uncompressedBytesReceived, uncompressedBytes);
         Interlocked.Add(ref _wireBytesReceived, wireBytes);
     }
+
+    internal void RecordStreamPush() => Interlocked.Increment(ref _streamPushes);
+
+    internal void RecordBinaryAcknowledgement() => Interlocked.Increment(ref _binaryAcknowledgements);
 
     public void RecordBatchPush(int itemCount)
     {
@@ -109,6 +121,8 @@ public sealed class ReplicationWireMetrics
             Reduction(uncompressedReceived, wireReceived))
         {
             Transfers = transfers,
+            StreamPushes = Interlocked.Read(ref _streamPushes),
+            BinaryAcknowledgements = Interlocked.Read(ref _binaryAcknowledgements),
             DeltaBytesSaved = Interlocked.Read(ref _deltaBytesSaved),
             BatchPushRequests = Interlocked.Read(ref _batchPushRequests),
             BatchPullRequests = Interlocked.Read(ref _batchPullRequests),

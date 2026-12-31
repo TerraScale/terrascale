@@ -61,14 +61,27 @@ public sealed class PushReplicationOpsEndpoint(
 
     private async ValueTask<IResult> ApplyAsync(ReplicationPushRequest request, CancellationToken cancellationToken)
     {
+        var outcome = await ApplyPushAsync(request, HttpContext.Request.Headers[PeerAuth.NodeHeaderName].ToString(),
+            PlatformReplication.RequesterLayout(HttpContext), coordinator, engine, config, logger, cancellationToken);
+        return outcome switch
+        {
+            ReplicationPushResponse response => ReplicationPayloadResult.Create(HttpContext, response, ReplicationWireKind.Control, metrics),
+            PushApplyError error => PeerAuth.ErrorResult(error.StatusCode, error.Code, error.Message),
+        };
+    }
+
+    internal static async ValueTask<PushApplyOutcome> ApplyPushAsync(
+        ReplicationPushRequest request, string sender, string? layout, ReplicationCoordinator coordinator,
+        DocumentEngine engine, ReplicationConfig config, ILogger logger, CancellationToken cancellationToken)
+    {
         if (string.IsNullOrWhiteSpace(request.SourceNode) || string.Equals(request.SourceNode, config.NodeId, StringComparison.Ordinal))
         {
-            return PeerAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_source", "Push source node must be a different peer.");
+            return new PushApplyError(StatusCodes.Status400BadRequest, "invalid_source", "Push source node must be a different peer.");
         }
 
-        if (!coordinator.ValidRelay(request, HttpContext.Request.Headers[PeerAuth.NodeHeaderName].ToString()))
+        if (!coordinator.ValidRelay(request, sender))
         {
-            return PeerAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_relay", "Invalid replication relay.");
+            return new PushApplyError(StatusCodes.Status400BadRequest, "invalid_relay", "Invalid replication relay.");
         }
 
         var outcome = await ReplicationPushApplier.ApplyItemAsync(
@@ -77,7 +90,7 @@ public sealed class PushReplicationOpsEndpoint(
             config,
             logger,
             request.SourceNode,
-            PlatformReplication.RequesterLayout(HttpContext),
+            layout,
             request.DatabaseKey,
             request.Entries,
             request.Skipped,
@@ -86,13 +99,9 @@ public sealed class PushReplicationOpsEndpoint(
         if (outcome is ReplicationPushResponse applied && request.RelayTargets is not null)
         {
             var relayed = await coordinator.ForwardAsync(request, true, cancellationToken);
-            return ReplicationPayloadResult.Create(HttpContext, applied with { Relayed = relayed }, ReplicationWireKind.Control, metrics);
+            return applied with { Relayed = relayed };
         }
 
-        return outcome switch
-        {
-            ReplicationPushResponse response => ReplicationPayloadResult.Create(HttpContext, response, ReplicationWireKind.Control, metrics),
-            PushApplyError error => PeerAuth.ErrorResult(error.StatusCode, error.Code, error.Message),
-        };
+        return outcome;
     }
 }

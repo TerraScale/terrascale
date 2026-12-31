@@ -249,8 +249,13 @@ public sealed partial class PeerHttpClient
     {
         var payload = useZstd ? encoded.WirePayload : encoded.RawJson;
         using var message = CreateRequest(HttpMethod.Post, peer, relativePath);
+        if (wireKind == ReplicationWireKind.Push)
+        {
+            message.Headers.TryAddWithoutValidation(ReplicationAck.Header, "1");
+        }
+
         var content = new ByteArrayContent(payload);
-        content.Headers.ContentType = new MediaTypeHeaderValue("application/json") { CharSet = "utf-8" };
+        content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
         if (useZstd)
         {
             content.Headers.ContentEncoding.Add(ReplicationCompression.Encoding);
@@ -300,7 +305,7 @@ public sealed partial class PeerHttpClient
 
     private void NoteResponseEncodings(string peerNode, HttpResponseMessage response)
     {
-        if (ResponseAdvertisesZstd(response))
+        if (response.Content.Headers.ContentType?.MediaType == ReplicationAck.MediaType || ResponseAdvertisesZstd(response))
         {
             MarkZstdRequestSupported(peerNode);
         }

@@ -201,7 +201,7 @@ public sealed class ReadResponseCache
     public const int MaxEntryBytes = 256 * 1024;
     public const int MaxQueryKeyLength = 4096;
     public const int MaxRawRequestBytes = 32 * 1024;
-    public const string DefaultContentType = "application/json; charset=utf-8";
+    public const string DefaultContentType = "application/json";
 
     private const int EntryOverheadBytes = 216;
 
