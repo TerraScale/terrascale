@@ -264,8 +264,12 @@ async function runBackupCoverage(root: string, nodes: ClusterNode[], gateways: G
 
   await step("a database that caught up is saved, and one whose other servers are down is never taken for an empty one", async () => {
     gateways.forEach((gateway) => gateway.blocked.clear());
-    await until("the owner catches up", () => has(atOwner, "behind", "second"));
-    await Promise.all(nodes.map((node) => node.stop()));
+    await until("the owner catches up", async () => {
+      const result = await atOwner.get(`${base}/databases/behind/collections/notes/documents/second`, { token });
+      return result.status === 200 && result.headers.get("X-TerraScale-Replication-Status") !== "behind";
+    });
+    await endCalmly(owner);
+    await endCalmly(other, third);
     loseFile(owner, "onlydown");
     const before = linesAbout(unused).length;
     await runBackups();
