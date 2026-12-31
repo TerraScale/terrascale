@@ -1,10 +1,9 @@
 using System.Runtime.ExceptionServices;
-using Sentry;
 using TerraScale.Endpoints;
 
 namespace TerraScale.Server.Infrastructure;
 
-public sealed partial class CrashBarrier(RequestDelegate next, ILogger<CrashBarrier> logger, StalledWorkWatchdog watchdog, ServerConfig? config = null)
+public sealed partial class CrashBarrier(RequestDelegate next, ILogger<CrashBarrier> logger, StalledWorkWatchdog watchdog)
 {
     internal const int UnhandledEventId = 9000;
     public const string ErrorCode = "internal_error";
@@ -74,7 +73,6 @@ public sealed partial class CrashBarrier(RequestDelegate next, ILogger<CrashBarr
 
         if (!context.Response.HasStarted)
         {
-            CaptureUnhandled(context, exception);
             LogUnhandled(logger, exception, context.Request.Method, context.Request.Path.Value ?? "/", context.TraceIdentifier);
             ResetErrorResponse(context, StatusCodes.Status500InternalServerError);
             RequestErrorContext.SetCode(context, ErrorCode);
@@ -85,17 +83,9 @@ public sealed partial class CrashBarrier(RequestDelegate next, ILogger<CrashBarr
                 cancellationToken: CancellationToken.None);
         }
 
-        CaptureUnhandled(context, exception);
+        LogUnhandled(logger, exception, context.Request.Method, context.Request.Path.Value ?? "/", context.TraceIdentifier);
         ExceptionDispatchInfo.Capture(exception).Throw();
         return Task.CompletedTask;
-    }
-
-    private void CaptureUnhandled(HttpContext context, Exception exception)
-    {
-        if (SentrySdk.IsEnabled)
-        {
-            SentrySdk.CaptureException(exception, scope => TelemetryConfig.ApplyScope(scope, context, config));
-        }
     }
 
     private static void ResetErrorResponse(HttpContext context, int statusCode)

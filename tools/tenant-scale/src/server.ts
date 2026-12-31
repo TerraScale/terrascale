@@ -271,7 +271,7 @@ export type BenchServerOptions = {
   readonly extraEnv?: Readonly<Record<string, string>>;
 };
 
-const scrubbedPrefixes = ["TS_", "AWS_", "STRIPE_", "BUCKET_NAME", "SENTRY_"];
+const scrubbedPrefixes = ["TS_", "AWS_", "STRIPE_", "BUCKET_NAME"];
 
 export class BenchServer {
   readonly options: BenchServerOptions;

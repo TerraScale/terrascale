@@ -135,6 +135,12 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     expectJson(await i1Http.get("/internal/replication/status", { headers: peerAuth }), 200, "internal status with peer secret");
     expectStatus(await h1.get("/internal/metrics", { headers: peerAuth }), 404, "public port rejects internal metrics");
     const metrics = expectJson(await i1Http.get("/internal/metrics", { headers: peerAuth }), 200, "internal metrics with peer secret");
+    expectStatus(await h1.get("/internal/errors", { headers: peerAuth }), 404, "public port rejects error reports");
+    expectStatus(await i1Http.get("/internal/errors"), 401, "error reports require peer authentication");
+    const errors = expectJson(await i1Http.get("/internal/errors", { headers: peerAuth }), 200, "orchestrator error report");
+    equal(errors["service"], "terrascale", "report identifies the service");
+    ok(str(errors["version"], "release").length > 0 && str(errors["bootId"], "boot id").length > 0, "report identifies the release and process");
+    arr(errors["groups"], "error groups");
     const engine = obj(metrics["engine"], "metrics.engine");
     ok(num(engine["openDatabases"], "engine.openDatabases") >= 1, "engine reports open databases");
     ok(num(engine["totalDatabaseBytes"], "engine.totalDatabaseBytes") > 0, "engine reports database bytes");

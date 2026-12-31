@@ -29,7 +29,7 @@ export type NodeOptions = {
   readonly env: Readonly<Record<string, string>>;
 };
 
-const scrubbed = ["TS_", "AWS_", "STRIPE_", "BUCKET_NAME", "SENTRY_", "DOTNET_"];
+const scrubbed = ["TS_", "AWS_", "STRIPE_", "BUCKET_NAME", "DOTNET_"];
 
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 

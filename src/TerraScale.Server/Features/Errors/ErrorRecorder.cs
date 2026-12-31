@@ -40,7 +40,7 @@ public sealed class ErrorRecorder
         var key = GroupKey.ForRequest(projectId, method, route, statusCode, code);
         if (_groups.TryGetValue(key, out var existing))
         {
-            existing.Touch(Now());
+            existing.Touch(Now(), RequestLevel(method, statusCode));
             return;
         }
 
@@ -59,7 +59,7 @@ public sealed class ErrorRecorder
         var key = GroupKey.ForLog(category, eventId, eventId == 0 ? title : null, exceptionType, culprit);
         if (_groups.TryGetValue(key, out var existing))
         {
-            existing.Touch(Now());
+            existing.Touch(Now(), level);
             return;
         }
 
@@ -111,7 +111,7 @@ public sealed class ErrorRecorder
         {
             if (_groups.TryGetValue(key, out var existing))
             {
-                existing.Touch(now);
+                existing.Touch(now, level);
                 return;
             }
 
@@ -282,6 +282,7 @@ public sealed class ErrorRecorder
 
     private sealed class Entry
     {
+        private int _level;
         private long _count;
         private long _firstAt;
         private long _lastAt;
@@ -289,7 +290,7 @@ public sealed class ErrorRecorder
         public Entry(in GroupKey key, ErrorLevel level, string title, string fingerprint, long now)
         {
             Kind = key.Kind;
-            Level = level;
+            _level = (int)level;
             Title = title;
             Fingerprint = fingerprint;
             Category = key.Category;
@@ -308,7 +309,7 @@ public sealed class ErrorRecorder
 
         public ErrorGroupKind Kind { get; }
 
-        public ErrorLevel Level { get; }
+        public ErrorLevel Level => (ErrorLevel)Volatile.Read(ref _level);
 
         public string Title { get; }
 
@@ -332,8 +333,20 @@ public sealed class ErrorRecorder
 
         public string? Code { get; }
 
-        public void Touch(long now)
+        public void Touch(long now, ErrorLevel level)
         {
+            var previous = Volatile.Read(ref _level);
+            while ((int)level > previous)
+            {
+                var observed = Interlocked.CompareExchange(ref _level, (int)level, previous);
+                if (observed == previous)
+                {
+                    break;
+                }
+
+                previous = observed;
+            }
+
             Interlocked.Increment(ref _count);
             Interlocked.Exchange(ref _lastAt, now);
         }

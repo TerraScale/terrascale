@@ -5,8 +5,6 @@ using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.DependencyInjection.Extensions;
-using Sentry;
-using Sentry.Extensions.Logging;
 using TerraScale.Dashboard;
 using TerraScale.Docs;
 using TerraScale.Endpoints;
@@ -113,14 +111,10 @@ public static partial class ServicesExtension
             return builder;
         }
 
-        public WebApplicationBuilder AddTerraScaleTelemetry(ServerConfig config, TrustedProxies? trustedProxies = null)
+        public WebApplicationBuilder AddTerraScaleTelemetry(TrustedProxies? trustedProxies = null)
         {
-            ArgumentNullException.ThrowIfNull(config);
             var telemetry = TelemetryConfig.FromEnvironment();
-            if (telemetry.TracesSampleRate <= 0)
-            {
-                AppContext.SetSwitch("Microsoft.AspNetCore.Hosting.SuppressActivityOpenTelemetryData", true);
-            }
+            AppContext.SetSwitch("Microsoft.AspNetCore.Hosting.SuppressActivityOpenTelemetryData", true);
 
             var proxies = trustedProxies ?? TrustedProxies.FromEnvironment();
             builder.Services.AddSingleton(telemetry);
@@ -133,37 +127,6 @@ public static partial class ServicesExtension
             ConfigureLogging(builder);
             builder.Services.AddSingleton<ErrorRecorder>();
             builder.Services.AddSingleton<ILoggerProvider, ErrorRecorderLoggerProvider>();
-            if (telemetry.IsEnabled)
-            {
-                var scrubber = new SentryEventScrubber(accessor: null, config: config);
-                var sentryHandle = SentrySdk.Init(options =>
-                {
-                    options.Dsn = telemetry.Dsn;
-                    options.Environment = telemetry.Environment;
-                    options.Release = telemetry.Release;
-                    options.ServerName = config.Node;
-                    options.SendDefaultPii = false;
-                    options.CaptureFailedRequests = false;
-                    options.EnableLogs = true;
-                    options.TracesSampleRate = telemetry.TracesSampleRate;
-                    options.DiagnosticLevel = SentryLevel.Warning;
-                    options.SetBeforeSend(scrubber.BeforeSend);
-                    options.SetBeforeSendTransaction(scrubber.BeforeSendTransaction);
-                    options.SetBeforeBreadcrumb(scrubber.BeforeBreadcrumb);
-                    options.SetBeforeSendLog(SentryEventScrubber.BeforeSendLog);
-                });
-                builder.Services.AddHostedService(_ => new SentryShutdownService(sentryHandle));
-                builder.Logging.AddSentry(options =>
-                {
-                    options.InitializeSdk = false;
-                    options.EnableLogs = true;
-                    options.MinimumBreadcrumbLevel = LogLevel.Information;
-                    options.MinimumEventLevel = LogLevel.Error;
-                    options.AddLogEntryFilter(static (category, _, eventId, _) =>
-                        eventId.Id == CrashBarrier.UnhandledEventId
-                        && string.Equals(category, typeof(CrashBarrier).FullName, StringComparison.Ordinal));
-                });
-            }
 
             return builder;
         }

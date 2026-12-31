@@ -16,7 +16,7 @@ podman build \
   --file ./Dockerfile \
   --build-arg PUBLISH_STAGE=scratch \
   --build-context "published=$runtime" \
-  --build-arg "TS_SENTRY_RELEASE=terrascale@${GITHUB_SHA}" \
+  --build-arg "TS_RELEASE=terrascale@${GITHUB_SHA}" \
   --build-arg "TS_BUILD_TIME=$(git log -1 --format=%ct "$GITHUB_SHA")" \
   --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
   --label "org.opencontainers.image.revision=${GITHUB_SHA}" \

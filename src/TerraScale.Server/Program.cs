@@ -79,7 +79,7 @@ var builder = WebApplication.CreateBuilder(new WebApplicationOptions
 });
 
 builder.AddTerraScaleHost(config, security);
-builder.AddTerraScaleTelemetry(config, trustedProxies);
+builder.AddTerraScaleTelemetry(trustedProxies);
 
 if (ServerConfig.ReadSecret(["TS_NATS_URL"], ["TS_NATS_URL_FILE"]) is { Length: > 0 } broker)
 {

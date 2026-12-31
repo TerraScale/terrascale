@@ -73,7 +73,7 @@ async function main() {
     throw new Error("Usage: bun e2e/src/benchmark-messaging.ts [runs] [batch size 1–250]");
   }
   const serverBinary = resolveServerBinary();
-  for (const key of ["TS_NATS_URL", "NATS_URL", "NATS_STORE_DIR", "TS_SENTRY_DSN", "SENTRY_DSN", "TS_API_KEY", "TS_DB_BASE_URL"]) {
+  for (const key of ["TS_NATS_URL", "NATS_URL", "NATS_STORE_DIR", "TS_API_KEY", "TS_DB_BASE_URL"]) {
     delete process.env[key];
   }
   const limits = { TS_CHANNELS_INBOUND_RATE: "1000000", TS_CHANNELS_INBOUND_BURST: "1000000", TS_CHANNELS_SEND_QUEUE: "65536" };

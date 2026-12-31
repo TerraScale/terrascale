@@ -15,7 +15,7 @@ export type ExitResult = {
   readonly signal: NodeJS.Signals | null;
 };
 
-const scrubbedPrefixes = ["TS_", "AWS_", "STRIPE_", "BUCKET_NAME", "SENTRY_"];
+const scrubbedPrefixes = ["TS_", "AWS_", "STRIPE_", "BUCKET_NAME"];
 
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 

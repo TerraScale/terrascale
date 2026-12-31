@@ -76,7 +76,7 @@ if (hostCpus) {
   args.push(`--broker-cpu-placement=${hostCpus.join(",")}`);
 }
 for (const key of Object.keys(process.env)) {
-  if (/^(?:TS_|NATS_|SENTRY_)/.test(key)) {
+  if (/^(?:TS_|NATS_)/.test(key)) {
     delete process.env[key];
   }
 }

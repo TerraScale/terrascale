@@ -4,15 +4,6 @@
     <MSBuildWarningsAsMessages>$(MSBuildWarningsAsMessages);MSB3371</MSBuildWarningsAsMessages>
   </PropertyGroup>
 
-  <Target Name="ShareSentryAttributes" AfterTargets="WriteSentryAttributes" Condition="'$(SentryAttributesFilePath)' != ''">
-    <WriteLinesToFile File="$(IntermediateOutputPath)Shared.$(SentryAttributesFile)" Lines="$([MSBuild]::Escape($([System.IO.File]::ReadAllText('$(SentryAttributesFilePath)').Replace('$(_CacheRoot)', '/_/'))))" Overwrite="true" WriteOnlyWhenDifferent="true" />
-    <ItemGroup>
-      <Compile Remove="$(SentryAttributesFilePath)" />
-      <Compile Include="$(IntermediateOutputPath)Shared.$(SentryAttributesFile)" />
-      <FileWrites Include="$(IntermediateOutputPath)Shared.$(SentryAttributesFile)" />
-    </ItemGroup>
-  </Target>
-
   <Target Name="UseCompileCache" BeforeTargets="CoreCompile" Condition="'$(DesignTimeBuild)' != 'true' and '$(EmitCompilerGeneratedFiles)' != 'true' and '$(ReportAnalyzer)' != 'true' and '$(UseAppConfigForCompiler)' != 'true' and '$(TreatWarningsAsErrors)' == 'true' and '$(WarningsNotAsErrors)$(ErrorLog)$(PdbFile)$(AppConfigForCompiler)$(CompilerResponseFile)' == '' and '$(Win32Resource)$(Win32Manifest)$(ApplicationIcon)$(ApplicationManifest)' == '' and '@(LinkResource)@(DocFileItem)@(EmbeddedDocumentation)' == ''">
     <GetFileHash Files="@(Analyzer)" Algorithm="SHA256">
       <Output TaskParameter="Items" ItemName="_CacheAnalyzer" />
