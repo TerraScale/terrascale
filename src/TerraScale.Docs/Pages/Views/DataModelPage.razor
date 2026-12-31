@@ -1,6 +1,7 @@
 <h1>Data model</h1>
 <nav class="docs-task-links" aria-label="Guide tasks">
     <a href="#tenant-databases">Choose a database</a>
+    <a href="#fork">Fork a database</a>
     <a href="#collection-modes">Choose a mode</a>
     <a href="#create-a-collection">Create a collection</a>
     <a href="#relations">Link documents</a>
@@ -22,7 +23,8 @@
     <li>Give one tenant multiple databases when you need separate environments or independently managed services. Two databases can both be called <code>main</code> when their environment or service differs.</li>
 </ul>
 <DocsHeadingAnchor Level="3" Id="publish-a-schema" Text="Publish a schema version" />
-<p>Open <strong>Databases → Schema versions</strong> to start from a preset, capture an existing database or import a file. For the CLI, set <code>TS_API_URL</code>, <code>TS_PROJECT_ID</code> and <code>TS_API_KEY</code> in your backend environment. Use a project key with the <code>admin</code> scope.</p>
+<p>Open <strong>Databases → Schema versions</strong> to start from a preset, capture an existing database or import a file. For the CLI, run <code>ts login</code> and select a project where you have admin access.</p>
+<p>In CI, set <code>TS_PROJECT_ID</code> and <code>TS_API_KEY</code> in the runner’s secret store. Set <code>TS_API_URL</code> for a self-hosted server.</p>
 <CodeSnippet Title="Create a workspace template" Language="Shell" Code="@DataModelSnippets.PublishWorkspace" Id="data-model-publish-workspace" />
 <p>The preset defines schema-validated members, projects and tasks. Review <code>terrascale.schema.json</code> and keep it in version control. Each published version is immutable. Increment the version before publishing changes.</p>
 <p>One template holds up to 500 collections and 1,536 KiB of definitions. List the collections in any order: a relation may name a collection that comes later. The first write to a new database creates all of them in one transaction, so a failure leaves none behind. A template with 500 collections can take a few seconds, and only that database waits.</p>
@@ -122,6 +124,14 @@
         <p>Schema changes (databases, collections, fields, indexes, relations) require <code>admin</code>; document writes, bulk writes and transactions require <code>write</code>; reads, queries, search, aggregates, change streams and Live queries require <code>read</code>.</p>
     </div>
 </div>
+
+<DocsHeadingAnchor Level="2" Id="fork" Text="Fork a database" />
+<p>Use a project admin account or an admin key without tenant restrictions. Choose a shared app database. Tenant, user pool and platform databases cannot be forked.</p>
+<CodeSnippet Title="POST /projects/{projectId}/databases/{source}/fork" Language="JSON" Code="@ForkBody" />
+<CodeSnippet Title=".NET" Language="C#" Code="@ForkExample" />
+<p>Choose <code>copy</code> for documents and schema from one point in time, or <code>empty</code> for schema alone. Both include collections, fields, indexes and relations. Neither copies users, sessions, keys, webhooks, triggers, jobs or queued messages. Writes to the fork never change the source.</p>
+<p>The server returns HTTP 202 and chooses a database name starting with <code>fork_</code>. The optional label is for display only and accepts up to 64 characters. Every two seconds, call <code>GET /projects/{projectId}/databases/{name}</code> with the returned name. Follow <code>fork.documentsCopied</code> while <code>fork.state</code> is <code>copying</code>. Data requests return <code>409 database_copying</code> until ready. On <code>failed</code>, read <code>fork.error</code>.</p>
+<p>Start one fork at a time per project. Allow room in your database and storage quotas. A copy can include up to 2,000,000 documents. Use <code>empty</code> for larger sources. A fork can fail if it takes over 15 minutes or the source write-ahead log grows by more than 256 MiB.</p>
 
 <DocsHeadingAnchor Level="2" Id="collection-modes" Text="Collection modes" />
 <ApiParameterTable Caption="Collection storage modes" Headers="@ModeHeaders">
@@ -338,6 +348,8 @@
 <p><code>database_data_missing</code> means that the database had data, but its file is lost and no server has a copy. Nothing was read or written, no empty database takes its place, and its backups are kept. Listing and restoring its backups still works: restore the last one to use the database again.</p>
 
 @code {
+    private const string ForkBody = """{ "data": "copy", "label": "Review" }""";
+    private const string ForkExample = """var result = await client.Databases.ForkAsync("main", new ForkDatabaseRequest("copy", "Review"));""";
     private static readonly string[] RouteFormHeaders = ["Form", "Example", "Credential", "Project"];
     private static readonly string[] ShortRootHeaders = ["Short root", "Covers"];
     private static readonly string[] RouteBodyResultHeaders = ["Method", "Route", "Body", "Result"];

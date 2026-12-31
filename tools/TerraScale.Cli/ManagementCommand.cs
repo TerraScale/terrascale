@@ -20,7 +20,7 @@ internal static class ManagementCommand
             Publish the returned DNS challenge before verification. Quote wildcard hosts.
             Confirm HTTPS and edge routing before sending traffic.
             """);
-        Console.WriteLine("Set TS_API_URL, TS_PROJECT_ID and TS_OWNER_TOKEN. Add --json for compact output.");
+        Console.WriteLine("Run ts login. In CI, set TS_API_URL, TS_PROJECT_ID and TS_OWNER_TOKEN. Add --json for compact output.");
         return 0;
     }
 
@@ -136,10 +136,12 @@ internal static class ManagementCommand
             return Invalid();
         }
 
-        if (!Program.TryReadRemote(out var endpoint, out var project, out var token, owner: true))
+        var (connection, exit) = await Program.RemoteAsync(json, ct, owner: true);
+        if (connection is null)
         {
-            return Error("configuration", "Set TS_API_URL (HTTPS or loopback HTTP), TS_PROJECT_ID and TS_OWNER_TOKEN.", json);
+            return exit;
         }
+        var (endpoint, project, token) = connection;
 
         using var client = new TerraScaleClient(new TerraScaleClientOptions { BaseUrl = endpoint, Token = token, MaxAttempts = 1 });
         try

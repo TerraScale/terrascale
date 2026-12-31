@@ -114,13 +114,13 @@ public sealed record LoadedAppSymbol(
 public static class AppSymbolHints
 {
     public const string MissingWasmSymbols =
-        "No Wasm symbols uploaded for this release. Build with debug line tables (Rust: debug = \"line-tables-only\", TinyGo: default debug, Go: omit -s) and redeploy with ts app deploy.";
+        "No Wasm symbols uploaded for this release. Build with debug line tables (Rust: debug = \"line-tables-only\", TinyGo: default debug, Go: omit -s) and redeploy with ts deploy.";
 
     public const string MissingGuestSourceMap =
-        "No guest source map uploaded for this release. Redeploy with ts app deploy so index.js.map is uploaded.";
+        "No guest source map uploaded for this release. Redeploy with ts deploy so index.js.map is uploaded.";
 
     public static string MissingBrowserSourceMap(string target) =>
-        $"No source map uploaded for browser bundle '{target}'. Build with external source maps and redeploy with ts app deploy.";
+        $"No source map uploaded for browser bundle '{target}'. Build with external source maps and redeploy with ts deploy.";
 
     public const string HostileOrInvalidSymbol =
         "The uploaded symbol file could not be parsed within safety limits.";

@@ -266,7 +266,8 @@ public sealed class AppReleaseStore(DocumentEngine engine, HostingDatabase datab
             AssetIndexSha256: assetIndexSha,
             AssetCount: assetCount,
             AssetBytes: assetBytes,
-            NeedsRedeploy: false);
+            NeedsRedeploy: false,
+            Timings: AppDeployment.Read(item));
     }
 
     private static bool ValidReleases(IReadOnlyList<AppReleaseRecord> releases)

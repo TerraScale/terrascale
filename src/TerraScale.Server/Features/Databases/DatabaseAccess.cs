@@ -199,6 +199,8 @@ public sealed class DatabaseAccess : IDisposable
         CancellationToken cancellationToken) =>
         access switch
         {
+            AuthorizedDatabase granted when DatabaseReadiness.Blocks(context, granted.Database) =>
+                ValueTask.FromResult<DatabaseAccessOutcome>(new AccessDenied(409, new ApiError(DatabaseReadiness.Code, DatabaseReadiness.Message))),
             AuthorizedDatabase granted => PrepareMutationAsync(context, Stamp(context, granted), cancellationToken),
             AccessDenied denied => ValueTask.FromResult<DatabaseAccessOutcome>(denied),
         };
@@ -518,6 +520,10 @@ public sealed class DatabaseAccess : IDisposable
 
     private static DatabaseReadAccessOutcome StampEdgeRead(HttpContext context, ProjectInfo project, DatabaseInfo db)
     {
+        if (!DatabaseReadiness.IsReady(db))
+        {
+            return DenyNoStore(context, 409, DatabaseReadiness.Code, DatabaseReadiness.Message);
+        }
         if (db.Tenant is not null)
         {
             return DenyNoStore(context, RequestAuth.TenantDatabaseHidden(db.Name));

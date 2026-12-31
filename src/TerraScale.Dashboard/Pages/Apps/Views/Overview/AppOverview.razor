@@ -100,6 +100,13 @@
                     }
                 </dd>
             </div>
+            @if (Model.ActiveRelease?.Timings is { } timings)
+            {
+                <div class="ts-kv-item">
+                    <dt class="stat-label">Deploy time</dt>
+                    <dd class="mono tabular-nums">@AppFormat.Duration(timings.TotalMs)</dd>
+                </div>
+            }
             <div class="ts-kv-item">
                 <dt class="stat-label">Size</dt>
                 <dd class="mono tabular-nums">

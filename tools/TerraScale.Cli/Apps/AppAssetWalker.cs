@@ -52,7 +52,7 @@ internal static class AppAssetWalker
         [".webmanifest"] = "application/manifest+json",
     }.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
 
-    internal static async ValueTask<WalkAssetsResult> WalkAsync(string projectRoot, HostingAssetsBinding? assets, CancellationToken ct)
+    internal static async ValueTask<WalkAssetsResult> WalkAsync(string projectRoot, HostingAssetsBinding? assets, CancellationToken ct, bool showProgress = true)
     {
         if (assets?.Directory is null)
         {
@@ -89,7 +89,7 @@ internal static class AppAssetWalker
             var rel = Path.GetRelativePath(baseDir, fullPath).Replace('\\', '/');
             if (rel.EndsWith(".map", StringComparison.OrdinalIgnoreCase))
             {
-                if (Interlocked.Exchange(ref heldBackWarned, 1) == 0)
+                if (showProgress && Interlocked.Exchange(ref heldBackWarned, 1) == 0)
                 {
                     Console.Error.WriteLine(AppAnsi.Dim("source maps (*.map) are held back from public assets and uploaded privately for symbolication.", error: true));
                 }

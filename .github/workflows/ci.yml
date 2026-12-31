@@ -1,5 +1,4 @@
 name: CI
-
 on:
   push:
     branches: [main]
@@ -17,10 +16,8 @@ on:
         description: Deploy this commit even if main has a newer one by then (only in the first attempt of this run)
         type: boolean
         default: false
-
 permissions:
   contents: read
-
 jobs:
   verify:
     runs-on: ubuntu-24.04
@@ -82,7 +79,6 @@ jobs:
         with:
           path: ${{ runner.temp }}/compile
           key: ${{ steps.keys.outputs.compile-key }}
-
   packages:
     runs-on: ubuntu-24.04
     env:
@@ -129,7 +125,6 @@ jobs:
         with:
           path: ${{ steps.keys.outputs.packages-path }}
           key: ${{ steps.keys.outputs.packages-key }}
-
   single-file:
     runs-on: ubuntu-24.04
     env:
@@ -179,7 +174,6 @@ jobs:
         with:
           path: ${{ runner.temp }}/compile
           key: ${{ steps.keys.outputs.compile-key }}
-
   e2e:
     name: e2e (${{ matrix.part }})
     strategy:
@@ -230,14 +224,6 @@ jobs:
         with:
           toolchain: 1.99.1
           targets: wasm32-wasip1
-      - name: Restore the app compiler
-        id: compiler
-        if: matrix.part == 'apps'
-        background: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: ${{ runner.temp }}/app-packages
-          key: app-compiler-${{ steps.keys.outputs.packages-prefix }}${{ hashFiles('sdk/apps/App.props', 'tools/TerraScale.Cli/Scaffold.cs') }}
       - name: Build what this part runs
         env:
           DOTNET_TieredPGO: '0'
@@ -290,8 +276,6 @@ jobs:
         with:
           path: ${{ runner.temp }}/compile
           key: ${{ steps.keys.outputs.compile-key }}
-      - name: Wait for the app compiler
-        wait: compiler
       - name: Restore the newest server that went live
         id: live
         if: matrix.part == 'upgrade'
@@ -315,7 +299,6 @@ jobs:
         working-directory: e2e
         env:
           PART: ${{ matrix.part }}
-          NUGET_PACKAGES: ${{ runner.temp }}/app-packages
           APPS: apps,app_payments,wasm_apps,wasm_apps_realtime,wasm_verticals
           REPLICATION: replication,retirement,tiering_backups,resting_backups,quiet_databases,restored_deletions
           ALERTS: usage_alerts,response_sizes,slow_uploads
@@ -341,17 +324,6 @@ jobs:
             upgrade) bun run e2e --filter "$UPGRADE" ;;
             *) exit 2 ;;
           esac
-      - name: Drop the archives of the app compiler
-        if: matrix.part == 'apps' && steps.compiler.outputs.cache-hit != 'true'
-        run: find "$RUNNER_TEMP/app-packages" -name '*.nupkg' -delete
-      - name: Save the app compiler
-        if: matrix.part == 'apps' && steps.compiler.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: ${{ runner.temp }}/app-packages
-          key: ${{ steps.compiler.outputs.cache-primary-key }}
-
   e2e-upgrade:
     name: e2e (${{ matrix.part }})
     strategy:
@@ -367,7 +339,6 @@ jobs:
     outputs:
       beside: ${{ steps.live.outputs.cache-matched-key }}
     steps: *e2e-steps
-
   sdks:
     runs-on: ubuntu-24.04
     env:
@@ -379,7 +350,6 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-
       - name: Set up Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:

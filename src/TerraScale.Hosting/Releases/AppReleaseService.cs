@@ -170,7 +170,13 @@ public sealed partial class AppReleaseService(
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(key);
+        var started = time.GetTimestamp();
         ArgumentNullException.ThrowIfNull(request);
+        if (AppDeployment.Validate(request.Deploy) is { } deployError)
+        {
+            return deployError;
+        }
+
         if (!AppOrigins.IsValidName(key.Name))
         {
             return InvalidName;
@@ -328,6 +334,8 @@ public sealed partial class AppReleaseService(
         {
             return preflightError;
         }
+
+        release = release with { Timings = AppDeployment.Measure(time, started, request.Deploy) };
 
         AppReleaseRecord[] next = [release, .. previous.Where(item => item.Version != version).Take(AppReleaseLimits.MaxReleases - 1)];
         var saved = await store.SaveAsync(key, next, current?.UpdatedAt, cancellationToken).ConfigureAwait(false);
@@ -498,7 +506,8 @@ public sealed partial class AppReleaseService(
                 item.AssetIndexSha256,
                 item.AssetCount,
                 item.AssetBytes,
-                item.NeedsRedeploy);
+                item.NeedsRedeploy,
+                item.Timings);
         }
 
         return new HostedReleaseAppInfo(

@@ -188,7 +188,7 @@ internal sealed class AppLiveDirective(
                         sink.Terminate,
                         sink.Token)
                     {
-                        Errors = hub.ErrorsFor(request.Manifest),
+                        Errors = request.Key.Preview is null ? hub.ErrorsFor(request.Manifest) : null,
                     };
 
                     var attachOutcome = unsharedRunner.Attach(watchTargets!, scopedSpec.Room, scopedSpec.GuestRoom);

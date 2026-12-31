@@ -176,8 +176,8 @@ public sealed partial class AppSecretStore
         return JsonSerializer.SerializeToElement(fields, HostingJson.Options);
     }
 
-    private static AppSecretMetaResult ToMetadata(StoredDocument document) =>
-        ReadMetadata(document) is { } meta ? meta : HostingError.Storage();
+    private static AppSecretMetaResult ToMetadata(StoredDocument document, bool preview) =>
+        ReadMetadata(document) is { } meta ? meta with { Preview = preview } : HostingError.Storage();
 
     private static AppSecretMetadata? ReadMetadata(StoredDocument document)
     {

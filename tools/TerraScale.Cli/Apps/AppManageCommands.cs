@@ -160,11 +160,25 @@ internal static class AppManageCommands
         return AppExitCodes.Ok;
     }
 
-    internal static async Task<int> SecretsListAsync(AppsClient apps, string projectId, string appName, bool json, CancellationToken ct)
+    internal static async Task<int> SecretsListAsync(AppsClient apps, string projectId, string appName, bool json, bool preview, CancellationToken ct)
     {
+        var extra = await apps.ListSecretsAsync(projectId, appName, new AppSecretOptions(true), ct);
+        if (extra is ApiFailure previewError)
+        {
+            return AppCliOutput.WriteApiFailure(previewError, "secrets", json);
+        }
+        var values = extra switch
+        {
+            AppSecretListResponse previews => previews.Items.Where(item => item.Preview).ToArray(),
+            ApiFailure => throw new InvalidOperationException(),
+        };
+        if (preview)
+        {
+            return WriteSecretsList(new AppSecretListResponse(values), json);
+        }
         return await apps.ListSecretsAsync(projectId, appName, ct).ConfigureAwait(false) switch
         {
-            AppSecretListResponse list => WriteSecretsList(list, json),
+            AppSecretListResponse list => WriteSecretsList(new AppSecretListResponse([.. list.Items, .. values]), json),
             ApiFailure failure => AppCliOutput.WriteApiFailure(failure, "secrets", json),
         };
     }
@@ -182,19 +196,19 @@ internal static class AppManageCommands
             return AppExitCodes.Ok;
         }
 
-        Console.WriteLine("NAME\tKIND\tVERSION\tBYTES\tEXPIRES\tUPDATED");
+        Console.WriteLine("NAME\tENVIRONMENT\tKIND\tVERSION\tBYTES\tEXPIRES\tUPDATED");
         foreach (var s in list.Items)
         {
             var expires = s.CertificateNotAfter?.ToString("u") ?? "-";
-            Console.WriteLine($"{s.Name}\t{s.Kind}\t{s.Version}\t{s.ByteLength}\t{expires}\t{s.UpdatedAt:u}");
+            Console.WriteLine($"{s.Name}\t{(s.Preview ? "preview" : "production")}\t{s.Kind}\t{s.Version}\t{s.ByteLength}\t{expires}\t{s.UpdatedAt:u}");
         }
 
         return AppExitCodes.Ok;
     }
 
-    internal static async Task<int> SecretsGetAsync(AppsClient apps, string projectId, string appName, string name, bool json, CancellationToken ct)
+    internal static async Task<int> SecretsGetAsync(AppsClient apps, string projectId, string appName, string name, bool json, bool preview, CancellationToken ct)
     {
-        return await apps.GetSecretAsync(projectId, appName, name, ct).ConfigureAwait(false) switch
+        return await apps.GetSecretAsync(projectId, appName, name, new AppSecretOptions(preview), ct).ConfigureAwait(false) switch
         {
             AppSecretMetadata meta => WriteSecretMeta(meta, json),
             ApiFailure failure => AppCliOutput.WriteApiFailure(failure, "secrets", json),
@@ -212,7 +226,7 @@ internal static class AppManageCommands
         string? passwordFile,
         bool passwordStdin,
         bool json,
-        CancellationToken ct)
+        bool preview, CancellationToken ct)
     {
         var input = await AppSecretInput.ReadAsync(name, kind, filePath, fromStdin, passwordFile, passwordStdin, ct).ConfigureAwait(false);
         if (input is TerraScale.Hosting.HostingError err)
@@ -226,7 +240,7 @@ internal static class AppManageCommands
             TerraScale.Hosting.HostingError => throw new InvalidOperationException(),
         };
         var req = new PutAppSecretRequest(payload.Kind, payload.Value, payload.Password);
-        return await apps.SetSecretAsync(projectId, appName, name, req, ct).ConfigureAwait(false) switch
+        return await apps.SetSecretAsync(projectId, appName, name, req, new AppSecretOptions(preview), ct).ConfigureAwait(false) switch
         {
             AppSecretMetadata meta => WriteSecretMeta(meta, json),
             ApiFailure failure => AppCliOutput.WriteApiFailure(failure, "secrets", json),
@@ -240,7 +254,7 @@ internal static class AppManageCommands
             return AppCliOutput.WriteJson(meta);
         }
 
-        Console.WriteLine($"{AppAnsi.Bold(meta.Name)}  {meta.Kind}  v{meta.Version}  {meta.ByteLength} bytes");
+        Console.WriteLine($"{AppAnsi.Bold(meta.Name)}  {(meta.Preview ? "preview" : "production")}  {meta.Kind}  v{meta.Version}  {meta.ByteLength} bytes");
         if (meta.CertificateNotAfter is { } notAfter)
         {
             Console.WriteLine($"Certificate expires  {notAfter:u}");
@@ -250,9 +264,9 @@ internal static class AppManageCommands
         return AppExitCodes.Ok;
     }
 
-    internal static async Task<int> SecretsDeleteAsync(AppsClient apps, string projectId, string appName, string name, bool json, CancellationToken ct)
+    internal static async Task<int> SecretsDeleteAsync(AppsClient apps, string projectId, string appName, string name, bool json, bool preview, CancellationToken ct)
     {
-        return await apps.DeleteSecretAsync(projectId, appName, name, ct).ConfigureAwait(false) switch
+        return await apps.DeleteSecretAsync(projectId, appName, name, new AppSecretOptions(preview), ct).ConfigureAwait(false) switch
         {
             AppSecretDeletedResponse deleted => json
                 ? AppCliOutput.WriteJson(deleted)

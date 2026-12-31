@@ -33,14 +33,6 @@ func (a *AppsClient) Get(ctx context.Context, projectID, app string) (*HostedApp
 	return fetchJSON[HostedAppInfo](ctx, a.t, &call{method: http.MethodGet, path: path})
 }
 
-func (a *AppsClient) Deploy(ctx context.Context, projectID, app string, req DeployAppRequest) (*HostedAppInfo, error) {
-	path, err := pathOf("projects", projectID, "apps", app, "deploy")
-	if err != nil {
-		return nil, err
-	}
-	return fetchJSON[HostedAppInfo](ctx, a.t, &call{method: http.MethodPost, path: path, json: req.Compressed()})
-}
-
 func (a *AppsClient) Rollback(ctx context.Context, projectID, app string, req RollbackAppRequest) (*HostedAppInfo, error) {
 	path, err := pathOf("projects", projectID, "apps", app, "rollback")
 	if err != nil {

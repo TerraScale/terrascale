@@ -57,6 +57,8 @@ public sealed partial class WasmtimeInstance : IAppInstance, IWasmInstanceMemory
         lastObservedMemoryBytes = currentMemoryBytes;
     }
 
+    internal long ReservedHeapBytes => owner.UsesExceptions ? MemoryLimitBytes / 2 : 0;
+
     public unsafe long LinearMemoryBytes
     {
         get
@@ -105,7 +107,7 @@ public sealed partial class WasmtimeInstance : IAppInstance, IWasmInstanceMemory
 
             WasmtimeNative.StoreLimiter(
                 store.DangerousGetHandle(),
-                memoryBytes,
+                owner.PerMemoryLimit(memoryBytes),
                 WasmtimeModule.MaxTableElements,
                 WasmtimeModule.MaxStoreInstances,
                 WasmtimeModule.MaxStoreTables,
@@ -225,7 +227,7 @@ public sealed partial class WasmtimeInstance : IAppInstance, IWasmInstanceMemory
             {
                 WasmtimeNative.StoreLimiter(
                     store.DangerousGetHandle(),
-                    requestedMemoryBytes,
+                    owner.PerMemoryLimit(requestedMemoryBytes),
                     WasmtimeModule.MaxTableElements,
                     WasmtimeModule.MaxStoreInstances,
                     WasmtimeModule.MaxStoreTables,
@@ -329,6 +331,12 @@ public sealed partial class WasmtimeInstance : IAppInstance, IWasmInstanceMemory
                                     ? "The application call was interrupted."
                                     : "The application did not finish before the deadline.";
                             return WasmtimeFaults.FromTrap(trap, GuestFault.Cancelled, reason);
+                        }
+
+                        if (owner.UsesExceptions && WasmtimeNative.ContextHasException(context))
+                        {
+                            Dispose();
+                            return WasmtimeFaults.FromTrap(trap, GuestFault.Trap, "The application threw an uncaught exception.") with { UncaughtException = true };
                         }
 
                         return WasmtimeFaults.FromTrap(trap);

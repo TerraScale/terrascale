@@ -8,7 +8,7 @@
                 </div>
                 <h2 id="apps-title">Run apps next to your data</h2>
             </div>
-            <div class="apps-lead"><p>Compile your app to WebAssembly and run HTTP routes, live pages and background jobs inside the TerraScale server, right beside your databases, files and queues. No containers to manage.</p>
+            <div class="apps-lead"><p>Install the CLI once. Open a new terminal in your app folder and run <code>ts deploy</code>. The CLI builds on your computer, uploads changed files and prints the live address.</p>
                 <p class="apps-alpha">Apps are in alpha. We turn them on one account at a time, and APIs can still change. <a href="mailto:support@terrascale.tech?subject=Apps%20alpha">Ask for access</a></p></div>
         </div>
 
@@ -29,7 +29,7 @@
                     </li>
                 </ul>
                 <div class="row apps-actions">
-                    <a class="btn primary" href="/docs/apps">Read the Apps guide</a>
+                    <a class="btn primary" href="/docs/apps-deploy">Deploy an app</a>
                     <a class="btn" href="/docs/apps-observability">Observability</a>
                 </div>
             </div>
@@ -37,14 +37,12 @@
             <div class="frame apps-frame">
                 <div class="bar row">
                     <span class="mark row"><i class="indicator" aria-hidden="true"></i><code>my-app</code></span>
-                    <span>Go · TypeScript · Rust · 7 in preview</span>
+                    <span>Go · TypeScript · Rust</span>
                 </div>
-                <pre class="apps-cli"><code><span class="apps-prompt">$</span> ts app new my-app --template go-web
-<span class="apps-prompt">$</span> cd my-app
-<span class="apps-prompt">$</span> ts app dev
-<span class="apps-prompt">$</span> ts app deploy</code></pre>
+                <pre class="apps-cli"><code><span class="apps-prompt">$</span> curl -fsSL https://terrascale.tech/install | sh
+<span class="apps-prompt">$</span> ts deploy</code></pre>
                 <div class="apps-meta">
-                    <a class="link" href="/docs/apps#first-app">See every language</a>
+                    <a class="link" href="/docs/apps-deploy#languages">See every language</a>
                     <a class="link" href="/docs/apps-deploy#previews">Previews, pins &amp; rollouts</a>
                 </div>
             </div>

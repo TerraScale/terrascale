@@ -7,4 +7,4 @@ rm -f -- "$2.ready"
 bash "$root/build.sh" "$@" --watch &
 compiler=$!
 trap 'kill "$compiler" 2>/dev/null || true' EXIT
-ts app dev .
+ts dev .

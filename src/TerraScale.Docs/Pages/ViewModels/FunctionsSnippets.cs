@@ -5,9 +5,7 @@ namespace TerraScale.Docs.Pages.ViewModels;
 internal static class FunctionsSnippets
 {
     public const string CliWorkflow = """
-        export TS_API_URL="https://terrascale.tech"
-        export TS_PROJECT_ID="prj_..."
-        export TS_API_KEY="ts_..."
+        ts login
 
         ts functions init order-worker
         ts functions dev order-worker --port 5081

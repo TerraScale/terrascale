@@ -17,7 +17,11 @@ internal static class AppDevCommand
         bool noLogs,
         CancellationToken ct)
     {
-        var loaded = await AppProjectLoader.LoadAsync(directory, requireComponent: true, ct).ConfigureAwait(false);
+        if (AppStatic.Detect(directory) is { } site)
+        {
+            return await AppStatic.DevAsync(site, nameOverride, portOverride ?? DefaultPort, watch, ct);
+        }
+        var loaded = await AppProjectLoader.LoadAsync(directory, requireComponent: false, ct).ConfigureAwait(false);
         if (loaded is HostingError loadErr)
         {
             return AppCliOutput.WriteHostingError(loadErr, json: false);

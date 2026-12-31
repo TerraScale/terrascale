@@ -336,9 +336,14 @@ public sealed partial class SystemStore
         CancellationToken cancellationToken,
         bool firstRun = false,
         string consistency = Features.Consistency.DatabaseConsistency.Eventual,
-        bool userPool = false)
+        bool userPool = false,
+        DatabaseFork? fork = null)
     {
         var trimmed = name.Trim();
+        if (trimmed.StartsWith("fork_", StringComparison.Ordinal) != (fork is not null))
+        {
+            return new SystemValidation("Names starting with fork_ are reserved. Choose another name.");
+        }
         if (!Identifiers.IsValidName(trimmed))
         {
             return new SystemValidation("Database name must match ^[a-z][a-z0-9_]{0,62}$.");
@@ -355,8 +360,14 @@ public sealed partial class SystemStore
         {
             ["project_id"] = projectId,
             ["name"] = trimmed,
-            [UseField] = DatabaseUse.Unused,
+            [UseField] = fork is null ? DatabaseUse.Unused : DatabaseUse.Used,
         };
+        if (fork is not null)
+        {
+            data["fork"] = StoreFork(fork);
+            data["fork_lease"] = ForkExpiry();
+            data["fork_node"] = engine.NodeId;
+        }
         if (regions is { Count: > 0 })
         {
             data[RegionsField] = regions;
@@ -489,7 +500,7 @@ public sealed partial class SystemStore
         {
             return ValueTask.FromResult<DatabaseLookupOutcome>(new SystemNotFound("Database not found."));
         }
-        if (authCache.FindDatabase(projectId, name) is { } cached)
+        if (authCache.FindDatabase(projectId, name) is { } cached && DatabaseReadiness.IsReady(cached))
         {
             return ValueTask.FromResult<DatabaseLookupOutcome>(cached);
         }
@@ -510,7 +521,7 @@ public sealed partial class SystemStore
         var res = await engine.QueryAsync(SystemDb, DatabasesCol, new QueryRequest(Where: filter, Limit: 1, IncludeTotal: false), cancellationToken);
         return res switch
         {
-            QueryResponse r when r.Items.Count == 1 => authCache.RememberDatabase(ToDatabaseInfo(r.Items[0]), epoch),
+            QueryResponse r when r.Items.Count == 1 => await ResolveForkAsync(ToDatabaseInfo(r.Items[0]), epoch, cancellationToken),
             QueryResponse => new SystemNotFound($"Database '{name}' not found."),
             CollectionNotFound nf => new SystemStorageError(nf.Name),
             EngineValidationFailure v => new SystemStorageError(v.Message),

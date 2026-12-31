@@ -97,8 +97,21 @@ public sealed record CreateDatabaseRequest(string Name, IReadOnlyList<string>? R
 
 public sealed record UpdateDatabaseRequest(string? Consistency = null);
 
+public sealed record DatabaseFork(string Source, string? Label, string State, long DocumentsCopied, DateTimeOffset StartedAt, string? Error = null, long DocumentsTotal = 0)
+{
+    internal string? PreviewOwner { get; init; }
+}
+
+public sealed record ForkDatabaseRequest(string Data, string? Label = null);
+
 public sealed record DatabaseInfo(string Id, string ProjectId, string Name, DateTimeOffset CreatedAt)
 {
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public DatabaseFork? Fork { get; init; }
+    internal string? ForkNode { get; init; }
+    internal long ForkSequence { get; init; }
+    internal long ForkHlc { get; init; }
+
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public TenantDatabaseBinding? Tenant { get; init; }
 

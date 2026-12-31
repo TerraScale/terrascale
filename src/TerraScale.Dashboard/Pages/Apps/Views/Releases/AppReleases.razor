@@ -143,7 +143,7 @@
                         Compact="true"
                         Icon="Activity"
                         Title="No active rollout"
-                        Message="Deploy a second release with ts app deploy to shift traffic gradually and compare live errors." />
+                        Message="Deploy a second release with ts deploy to shift traffic gradually and compare live errors." />
         }
         else if (!Model.CanManage)
         {
@@ -188,12 +188,13 @@
                    Compact="true"
                    Caption="@($"Release history for {Model.App.Name}")"
                    EmptyTitle="No releases yet"
-                   EmptyMessage="Run ts app deploy from your app folder to create the first release."
+                   EmptyMessage="Run ts deploy from your app folder to create the first release."
                    EmptyIcon="Layers">
             <Header>
                 <tr>
                     <th scope="col">Version</th>
                     <th scope="col">Created</th>
+                    <th scope="col" class="ts-num">Deploy time</th>
                     <th scope="col" class="ts-num">Size</th>
                     <th scope="col">Database</th>
                     <th scope="col">State</th>
@@ -212,10 +213,12 @@
                 <tr class="@(isActive ? "selectable active" : null)" id="@($"release-row-{AppFormat.ShortVersion(release.Version)}")">
                     <td data-label="Version" class="ts-nowrap">
                         <CopyPill Value="@release.Version" Display="@AppFormat.ShortVersion(release.Version)" Label="full version" />
+                        <AppDeploySource Timings="@release.Timings" />
                     </td>
                     <td data-label="Created" class="muted ts-nowrap tabular-nums" title="@AppFormat.ExactTime(release.CreatedAt)">
                         <time datetime="@release.CreatedAt.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture)">@AppFormat.RelativeTime(release.CreatedAt, Model.Now)</time>
                     </td>
+                    <td data-label="Deploy time" class="ts-num"><AppDeployTime Timings="@release.Timings" /></td>
                     <td data-label="Size" class="ts-num mono ts-nowrap tabular-nums" title="@($"Module: {DashboardFormat.Bytes(release.ModuleBytes)}, Assets: {DashboardFormat.Bytes(release.AssetBytes)} ({DashboardFormat.Count(release.AssetCount)} files)")">
                         @DashboardFormat.Bytes(totalBytes)
                     </td>
@@ -305,7 +308,7 @@
         <div class="ts-callout ts-callout-warn" role="note" id="app-previews-live-warning" style="flex-wrap: wrap; gap: 10px">
             <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("AlertTriangle", 18)</span>
             <div class="ts-callout-body" style="min-width: 14rem; flex: 1">
-                <span class="ts-callout-message">Previews use your live databases and buckets unless you pass database or bucket overrides when creating them (<code class="mono">ts app preview --db BIND=NAME</code>).</span>
+                <span class="ts-callout-message">Previews use your live files unless you choose another bucket. Pick the database with <code class="mono">ts preview --data</code>: <code class="mono">empty</code>, <code class="mono">copy</code> or <code class="mono">live</code>.</span>
             </div>
         </div>
 
@@ -322,22 +325,26 @@
                        Compact="true"
                        Caption="@($"Previews for {Model.App.Name}")"
                        EmptyTitle="No active previews"
-                       EmptyMessage="Run ts app preview from your app folder to test a change on a temporary address."
+                       EmptyMessage="Run ts preview from your app folder to test a change on a temporary address."
                        EmptyIcon="Globe">
                 <Header>
                     <tr>
                         <th scope="col">Version</th>
+                        <th scope="col">Key</th>
                         <th scope="col">Address</th>
                         <th scope="col">Expires</th>
+                        <th scope="col" class="ts-num">Deploy time</th>
                         <th scope="col">Data</th>
                         <th scope="col" class="ts-num">Actions</th>
                     </tr>
                 </Header>
                 <Row Context="preview">
-                    <tr id="@($"preview-row-{preview.ShortVersion}")">
+                    <tr id="@($"preview-row-{preview.Key ?? preview.ShortVersion}")">
                         <td data-label="Version" class="ts-nowrap">
                             <CopyPill Value="@preview.Version" Display="@preview.ShortVersion" Label="preview version" />
+                            <AppDeploySource Timings="@preview.Timings" />
                         </td>
+                        <td data-label="Key" class="mono">@(preview.Key ?? "—")</td>
                         <td data-label="Address">
                             @if (AppFormat.SafeHttpUrl(preview.Url) is { } safePreviewUrl)
                             {
@@ -351,14 +358,13 @@
                         <td data-label="Expires" class="muted ts-nowrap tabular-nums" title="@AppFormat.ExactTime(preview.ExpiresAt)">
                             <time datetime="@preview.ExpiresAt.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture)">@AppFormat.RelativeTime(preview.ExpiresAt, Model.Now)</time>
                         </td>
+                        <td data-label="Deploy time" class="ts-num"><AppDeployTime Timings="@preview.Timings" /></td>
                         <td data-label="Data" class="ts-nowrap">
-                            @if (preview.SharesLiveDatabases || preview.SharesLiveBuckets)
+                            <StatusPill Label="@preview.Data" Tone="@(preview.SharesLiveDatabases ? DashboardTones.Warn : DashboardTones.Ok)" />
+                            <span>@preview.CopyState</span>
+                            @if (preview.SharesLiveBuckets)
                             {
-                                <StatusPill Label="Uses live data" Tone="@DashboardTones.Warn" />
-                            }
-                            else
-                            {
-                                <StatusPill Label="Overridden" Tone="@DashboardTones.Ok" />
+                                <span>Live buckets</span>
                             }
                         </td>
                         <td data-label="Actions" class="ts-num ts-nowrap">
@@ -371,6 +377,7 @@
                                         <input type="hidden" name="app" value="@Model.App.Name" />
                                         <input type="hidden" name="section" value="releases" />
                                         <input type="hidden" name="version" value="@preview.Version" />
+                                        <input type="hidden" name="key" value="@preview.Key" />
                                         <input type="hidden" name="expectedVersion" value="@Model.App.Version" />
                                         <SubmitButton Busy="@promoteBusy" Class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm">Promote</SubmitButton>
                                     </form>
@@ -378,6 +385,7 @@
                                         <input type="hidden" name="app" value="@Model.App.Name" />
                                         <input type="hidden" name="section" value="releases" />
                                         <input type="hidden" name="version" value="@preview.Version" />
+                                        <input type="hidden" name="key" value="@preview.Key" />
                                         <SubmitButton Busy="@deleteBusy" Class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm">Delete</SubmitButton>
                                     </form>
                                 </div>

@@ -164,9 +164,9 @@ internal static class AppsServicesSnippets
         """;
 
     public const string SecretsCli = """
-        ts app secrets set API_TOKEN --kind text --file ./token.txt
-        ts app secrets list my-app
-        ts app secrets delete API_TOKEN my-app --yes
+        ts secrets set API_TOKEN --kind text --file ./token.txt
+        ts secrets list my-app
+        ts secrets delete API_TOKEN my-app --yes
         """;
 
     public const string NfeManifest = """
@@ -180,7 +180,7 @@ internal static class AppsServicesSnippets
         """;
 
     public const string NfeSecretCli = """
-        ts app secrets set SEFAZ_A1 nfe-emitter --kind pkcs12 --file ./cert-a1.pfx --password-file ./cert-pass.txt
+        ts secrets set SEFAZ_A1 nfe-emitter --kind pkcs12 --file ./cert-a1.pfx --password-file ./cert-pass.txt
         """;
 
     public const string NfeGo = """

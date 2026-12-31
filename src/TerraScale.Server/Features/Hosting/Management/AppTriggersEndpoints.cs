@@ -78,8 +78,12 @@ public sealed class GetAppTriggersEndpoint(
             for (var i = 0; i < manifest.Queues.Count; i++)
             {
                 var queue = manifest.Queues[i];
-                var db = await AppManagementSupport.ResolveBoundDatabaseAsync(system, config, key, manifest, queue.Database, cancellationToken).ConfigureAwait(false);
-                if (db is null)
+                var bound = await AppManagementSupport.ResolveBoundDatabaseAsync(system, config, key, manifest, queue.Database, cancellationToken).ConfigureAwait(false);
+                if (bound is DatabaseCopying)
+                {
+                    return DatabaseReadiness.Conflict();
+                }
+                if (bound is not DatabaseInfo db)
                 {
                     queues[i] = new AppQueueTriggerItem(queue.Name, queue.Database, queue.Export, queue.MaxAttempts, queue.Concurrency, false, 0, 0, 0);
                     continue;
@@ -457,8 +461,12 @@ public sealed class RetryAppQueueMessageEndpoint(
                 return AppManagementSupport.NotFound("queue_not_found", $"Queue '{queueName}' is not declared in the active release manifest.");
             }
 
-            var db = await AppManagementSupport.ResolveBoundDatabaseAsync(system, config, key, manifest, queueBinding.Database, cancellationToken).ConfigureAwait(false);
-            if (db is null)
+            var bound = await AppManagementSupport.ResolveBoundDatabaseAsync(system, config, key, manifest, queueBinding.Database, cancellationToken).ConfigureAwait(false);
+            if (bound is DatabaseCopying)
+            {
+                return DatabaseReadiness.Conflict();
+            }
+            if (bound is not DatabaseInfo db)
             {
                 return RequestAuth.ErrorResult(StatusCodes.Status503ServiceUnavailable, "database_unavailable", "The queue database is unavailable in this region.");
             }

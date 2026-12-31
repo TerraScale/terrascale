@@ -50,7 +50,9 @@ public sealed partial class RequestAuth(SystemStore systemStore, ProjectTeamStor
         ValueTask<CallerIdentity> authTask;
         if (TryExtractBearerTokenSpan(context, out var bearerSpan))
         {
-            authTask = systemStore.AuthenticateBearerSpanAsync(bearerSpan, cancellationToken);
+            authTask = bearerSpan.StartsWith("ts_gh_", StringComparison.Ordinal)
+                ? context.RequestServices.GetRequiredService<Features.Hosting.GitHub.GitHubTrustStore>().AuthenticateAsync(context, bearerSpan.ToString(), cancellationToken)
+                : systemStore.AuthenticateBearerSpanAsync(bearerSpan, cancellationToken);
         }
         else if (FileLinks.TryRead(context, out var link))
         {

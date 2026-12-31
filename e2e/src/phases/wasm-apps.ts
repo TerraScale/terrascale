@@ -18,6 +18,7 @@ import {
   type WasmAsset,
   type WasmFixtures,
 } from "../wasm-fixtures.ts";
+import { previewPermissions } from "./preview-promotion.ts";
 import { verifyXmlSignatureIndependently, WasmServices } from "../wasm-services.ts";
 
 const uploadBytes = 100 * 1024 * 1024;
@@ -179,6 +180,10 @@ export async function wasmAppsPhase(_ctx: Context, step: Step, fixturePromise = 
         const info = parseJsonReply(await sendToApp(http.baseUrl, target.url, "GET", "/"), 200, `${lang} GET /`);
         equal(info["app"], lang, `${lang} app identity`);
         equal(info["version"], target.version, `${lang} active version`);
+
+        if (lang === "ts") {
+          await previewPermissions(http, owner.token, projectA, buildMinimalManifest(langApp), fixtures.ts.sha256);
+        }
 
         const docId = `doc-${lang}-${randomUUID().slice(0, 8)}`;
         const inserted = parseJsonReply(

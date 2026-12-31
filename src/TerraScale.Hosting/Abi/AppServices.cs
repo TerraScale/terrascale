@@ -9,7 +9,10 @@ public enum AppSecretKind
     Pem,
 }
 
-public sealed record AppSecret(string Name, AppSecretKind Kind, long Version, byte[] Value);
+public sealed record AppSecret(string Name, AppSecretKind Kind, long Version, byte[] Value)
+{
+    public bool Preview { get; init; }
+}
 public readonly union AppSecretResult(AppSecret, HostFailure);
 
 public interface IAppSecrets

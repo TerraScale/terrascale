@@ -30,6 +30,8 @@ public sealed record AppDomainList(IReadOnlyList<AppDomainInfo> Items);
 
 public sealed record DeletedAppDomainResponse(string Id);
 
+public sealed record AppSecretOptions(bool Preview = false);
+
 public sealed record AppSecretMetadata(
     string Name,
     string Kind,
@@ -37,7 +39,8 @@ public sealed record AppSecretMetadata(
     int ByteLength,
     DateTimeOffset? CertificateNotAfter,
     DateTimeOffset UpdatedAt,
-    string UpdatedBy);
+    string UpdatedBy,
+    bool Preview = false);
 
 public sealed record AppSecretListResponse(IReadOnlyList<AppSecretMetadata> Items);
 

@@ -105,6 +105,12 @@ public static class AppFormat
             return "0 ms";
         }
 
+        if (ms >= 60_000)
+        {
+            var seconds = (long)Math.Round(ms / 1000);
+            return string.Create(CultureInfo.InvariantCulture, $"{seconds / 60} min {seconds % 60} s");
+        }
+
         return ms >= 1000
             ? string.Create(CultureInfo.InvariantCulture, $"{ms / 1000:0.##} s")
             : string.Create(CultureInfo.InvariantCulture, $"{ms:0.#} ms");

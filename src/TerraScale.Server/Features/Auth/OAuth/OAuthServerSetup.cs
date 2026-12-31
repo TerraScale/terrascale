@@ -20,6 +20,8 @@ public static class OAuthServerSetup
         ArgumentNullException.ThrowIfNull(config);
         services.AddSingleton<OAuthGrantStore>();
         services.AddSingleton<OAuthIssuerNode>();
+        services.AddSingleton<Device.DeviceService>();
+        services.AddHostedService(static sp => sp.GetRequiredService<Device.DeviceService>());
         services.AddSingleton<IServerInitializer>(static sp => sp.GetRequiredService<OAuthGrantStore>());
         services.AddSingleton<IConfigureOptions<OpenIddictServerOptions>, OAuthServerCredentials>();
         services.AddAuthentication();

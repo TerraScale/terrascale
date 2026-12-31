@@ -158,6 +158,12 @@ public sealed partial class AppDeletionService(
                 async (key, ct) => await resolvedSymbols.DeleteAppAsync(key, ct).ConfigureAwait(false) is HostingSuccess ? 1 : 0));
         }
 
+        Add(new CollectionAppCleanupStep(AppSecretStore.PreviewCollection, engine, database, AppSecretStore.PreviewCollection));
+        if (services?.GetService<GitHub.GitHubTrustStore>() is { } trusts)
+        {
+            Add(new DelegateAppCleanupStep("github_trusts", trusts.DeleteAppAsync));
+        }
+
         Add(new CollectionAppCleanupStep(AppAlertRuleStore.Collection, engine, database, AppAlertRuleStore.Collection));
         Add(new CollectionAppCleanupStep(AppAlertStateStore.Collection, engine, database, AppAlertStateStore.Collection));
         Add(new CollectionAppCleanupStep(AppErrorIssueStore.Collection, engine, database, AppErrorIssueStore.Collection));

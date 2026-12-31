@@ -12,6 +12,23 @@ public sealed partial class AppsClient
             static body => body,
             cancellationToken);
 
+    public Task<AppRequirementsOutcome> CheckRequirementsAsync(string projectId, string app, AppRequirementsRequest request, CancellationToken cancellationToken = default) =>
+        _transport.SendBodyAsync<AppRequirementsRequest, MissingAppResources, AppRequirementsOutcome>(
+            HttpMethod.Post, $"{AppPath(projectId, app)}/requirements", request,
+            SdkWireJsonContext.Default.AppRequirementsRequest, SdkWireJsonContext.Default.MissingAppResources,
+            static body => body, cancellationToken);
+
+    public Task<PreviewDataOutcome> PreparePreviewDataAsync(string projectId, string app, PreviewDataRequest request, CancellationToken cancellationToken = default) =>
+        _transport.SendBodyAsync<PreviewDataRequest, PreviewDataResponse, PreviewDataOutcome>(
+            HttpMethod.Post, $"{AppPath(projectId, app)}/previews/data", request,
+            SdkWireJsonContext.Default.PreviewDataRequest, SdkWireJsonContext.Default.PreviewDataResponse,
+            static body => body, cancellationToken);
+
+    public Task<DeleteAppPreviewOutcome> DeletePreviewByKeyAsync(string projectId, string app, string key, CancellationToken cancellationToken = default) =>
+        _transport.DeleteAsync<DeletedAppPreviewResponse, DeleteAppPreviewOutcome>(
+            $"{AppPath(projectId, app)}/previews/keys/{SdkPath.Segment(key)}",
+            SdkWireJsonContext.Default.DeletedAppPreviewResponse, static body => body, cancellationToken);
+
     public Task<AppPreviewOutcome> CreatePreviewAsync(
         string projectId,
         string app,

@@ -76,7 +76,7 @@ internal static class AppCliOutput
     {
         if (json)
         {
-            Console.Error.WriteLine(Program.SerializeErrorJson(message, code, requestId));
+            Console.Out.WriteLine(Program.SerializeErrorJson(message, code, requestId));
         }
         else
         {
@@ -141,7 +141,7 @@ internal static class AppCliOutput
 
         if (failure.OutcomeUnknown && failure.Code != "hosting_disabled")
         {
-            message = $"The change may have succeeded. Run ts app status before retrying. ({message})";
+            message = $"The change may have succeeded. Run ts status before retrying. ({message})";
         }
 
         return WriteError(message, json, failure.Code, failure.RequestId, ExitCodeFor(failure));
@@ -153,7 +153,7 @@ internal static class AppCliOutput
         Unauthorized => "Authentication failed. Check TS_API_KEY.",
         Forbidden => "Access denied. Check your project role and API key scope.",
         NotFound => "App or resource not found.",
-        Conflict => "Conflict with current app state. Run ts app status and retry.",
+        Conflict => "Conflict with current app state. Run ts status and retry.",
         PlanLimitExceeded => "Plan limit reached.",
         PayloadTooLarge => "Payload exceeds server size limits.",
         RateLimited r when r.RetryAfterSeconds is { } s => $"Rate limit reached. Retry after {s}s.",

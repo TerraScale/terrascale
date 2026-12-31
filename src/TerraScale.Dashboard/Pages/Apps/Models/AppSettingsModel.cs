@@ -10,6 +10,8 @@ public sealed record AppSettingsModel(
     HostedRollbackGuardInfo? RollbackGuard,
     DashboardError? RollbackGuardError)
 {
+    internal Endpoints.RepositoryTrust[]? Repositories { get; init; }
+
     public string DeleteUrl => AppsRoutes.ActionUrl(ProjectId, AppsRoutes.DeleteAction);
 
     public string DeleteDialogId => "delete-app-" + App.Name;

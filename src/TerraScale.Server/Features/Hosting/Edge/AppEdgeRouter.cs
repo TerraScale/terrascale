@@ -61,6 +61,7 @@ internal sealed partial class AppEdgeRouter : IDisposable
         FrozenDictionary<string, HostTable>.Empty,
         FrozenDictionary<string, HostTable>.Empty);
 
+    private readonly Rollouts.AppReleaseSelector? _previewSelector;
     private readonly AppOrigins _origins;
     private readonly string _platformHost;
     private readonly string? _operatorRoutesFile;
@@ -91,11 +92,13 @@ internal sealed partial class AppEdgeRouter : IDisposable
         AppTenants? tenants = null,
         DocumentEngine? engine = null,
         HostingDatabase? database = null,
-        IReadOnlyList<AppEdgeStaticRoute>? staticOperatorRoutes = null)
+        IReadOnlyList<AppEdgeStaticRoute>? staticOperatorRoutes = null,
+        Rollouts.AppReleaseSelector? previewSelector = null)
     {
         ArgumentNullException.ThrowIfNull(origins);
         ArgumentNullException.ThrowIfNull(time);
 
+        _previewSelector = previewSelector;
         _origins = origins;
         _platformHost = (platformHost ?? string.Empty).Trim().TrimEnd('.').ToLowerInvariant();
         _operatorRoutesFile = string.IsNullOrWhiteSpace(operatorRoutesFile) ? null : operatorRoutesFile;
@@ -221,10 +224,15 @@ internal sealed partial class AppEdgeRouter : IDisposable
                     IsHostOwned: AppEdgeHeaders.IsHostOwnedPath(path));
             }
 
-            if (AppPreviewAddress.TryParse(_origins, host, out var preview)
-                && preview.AppName is { Length: > 0 } previewApp)
+            if (AppPreviewAddress.TryParse(_origins, host, out var preview))
             {
-                var previewKey = new AppKey(preview.ProjectId, previewApp);
+                var previewKey = _previewSelector is not null
+                    ? (await _previewSelector.ResolvePreviewHostAsync(host, cancellationToken))?.Key
+                    : preview.AppName is { } previewApp ? new AppKey(preview.ProjectId, previewApp) : null;
+                if (previewKey is null || previewKey.ProjectId != preview.ProjectId)
+                {
+                    return new AppRouteNotFound();
+                }
                 return new AppRouteMatch(
                     previewKey,
                     previewKey,

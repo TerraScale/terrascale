@@ -19,25 +19,31 @@ internal static partial class AppNewCommand
         string BuildCommand,
         string RuntimeNote);
 
-    private sealed record ToolCheck(string Binary, string InstallCommand, bool Required);
+    internal static bool IsTemplateBuild(string command) => Templates.Any(template => template.BuildCommand == command);
 
     private static readonly TemplateSpec[] Templates =
     [
         new("go-web", "go", "deps/terrascale-guest", "Waitlist & feedback roadmap (Go Wasm, HTML, light/dark CSS)",
             "mkdir -p dist && GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared -ldflags=\"-s -w\" -o dist/app.wasm .",
-            "Uses vendored github.com/TerraScale/terrascale/sdk/guest-go. Run ts app dev locally or build smaller binaries with tinygo build -target=wasip1 -buildmode=c-shared -no-debug -o dist/app.wasm ."),
+            "Uses vendored github.com/TerraScale/terrascale/sdk/guest-go. Run ts dev locally or build smaller binaries with tinygo build -target=wasip1 -buildmode=c-shared -no-debug -o dist/app.wasm ."),
         new("go-live", "go", "deps/terrascale-guest", "Live team pulse board using the ABI v2 live directive and rooms",
             "mkdir -p dist && GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared -ldflags=\"-s -w\" -o dist/app.wasm .",
-            "Uses vendored github.com/TerraScale/terrascale/sdk/guest-go. Open two tabs under ts app dev to watch /live stream updates from the pulse room."),
+            "Uses vendored github.com/TerraScale/terrascale/sdk/guest-go. Open two tabs under ts dev to watch /live stream updates from the pulse room."),
         new("ts-web", "ts", "vendor/terrascale-guest", "Searchable team link shelf (TypeScript, Bun, light/dark CSS)",
             "bun vendor/terrascale-guest/scripts/ts-app-build.ts --entry src/index.ts --out dist/app.wasm",
             "Uses vendored @terrascale/guest (sdk/guest-ts). URLs are restricted to http:// and https:// with auto-escaped html templates."),
         new("ts-ai", "ts", "vendor/terrascale-guest", "Private AI chat workspace using host secretHeaders",
             "bun vendor/terrascale-guest/scripts/ts-app-build.ts --entry src/index.ts --out dist/app.wasm",
-            "Uses vendored @terrascale/guest (sdk/guest-ts). Set the AI_API_KEY secret before sending prompts: ts app secrets set AI_API_KEY --stdin"),
+            "Uses vendored @terrascale/guest (sdk/guest-ts). Set the AI_API_KEY secret before sending prompts: ts secrets set AI_API_KEY --stdin"),
         new("rust-api", "rust", "vendor/terrascale-app", "JSON CRUD API for /api/items (Rust wasm32-wasip1)",
             "cargo build --release --target wasm32-wasip1 && mkdir -p dist && cp target/wasm32-wasip1/release/app.wasm dist/app.wasm",
             "Uses vendored terrascale-app (sdk/guest-rust) with instances: \"long-lived\". Routes: GET /health, CRUD /api/items."),
+        new("csharp-web", "csharp", "vendor", "C# notes (Preview).",
+            "dotnet publish app.csproj -c Release -o dist",
+            NotesSetup),
+        new("blood-web", "blood", "vendor", "Blood notes (Preview).",
+            "bash vendor/guest-blood/build.sh notes",
+            NotesSetup),
         new("python-web", "python", ".", "Python notes (Preview). New instances start slowly.",
             "python3 -B -m terrascale_guest",
             NotesSetup),
@@ -64,7 +70,7 @@ internal static partial class AppNewCommand
     internal static int WriteNewHelp()
     {
         Console.WriteLine("""
-            ts app new <name> [--template ID] [--dir FOLDER]
+            ts new <name> [--template ID] [--dir FOLDER] [--json]
 
             Create a new TerraScale ABI v2 app from an embedded starter template
             with the matching guest SDK included. Without
@@ -78,9 +84,12 @@ internal static partial class AppNewCommand
 
     internal static async Task<int> RunNewAsync(string[] args, CancellationToken ct)
     {
+        var json = args.Contains("--json", StringComparer.Ordinal);
         if (args.Any(static a => a is "--help" or "-h"))
         {
-            return WriteNewHelp();
+            return json
+                ? AppCliOutput.WriteJson(new { templates = Templates.Select(t => new { template = t.Id, language = t.Id == "cpp-web" ? "cpp" : t.Language, summary = t.Summary }) })
+                : WriteNewHelp();
         }
 
         string? name = null;
@@ -90,6 +99,10 @@ internal static partial class AppNewCommand
         for (var i = 0; i < args.Length; i++)
         {
             var token = args[i];
+            if (token == "--json")
+            {
+                continue;
+            }
             if (!token.StartsWith('-') && name is null)
             {
                 name = token;
@@ -101,7 +114,7 @@ internal static partial class AppNewCommand
             {
                 if (!TryReadOptionValue(args, ref i, flag, inlineValue, out var value, out var error))
                 {
-                    return AppCliOutput.WriteError(error, json: false, "invalid_arguments", exitCode: AppExitCodes.Usage);
+                    return AppCliOutput.WriteError(error, json, "invalid_arguments", exitCode: AppExitCodes.Usage);
                 }
 
                 templateArg = value;
@@ -112,30 +125,32 @@ internal static partial class AppNewCommand
             {
                 if (!TryReadOptionValue(args, ref i, flag, inlineValue, out var value, out var error))
                 {
-                    return AppCliOutput.WriteError(error, json: false, "invalid_arguments", exitCode: AppExitCodes.Usage);
+                    return AppCliOutput.WriteError(error, json, "invalid_arguments", exitCode: AppExitCodes.Usage);
                 }
 
                 dirArg = value;
                 continue;
             }
 
-            return AppCliOutput.WriteError($"Unknown argument '{token}'. Run ts app new --help.", json: false, "invalid_arguments", exitCode: AppExitCodes.Usage);
+            return AppCliOutput.WriteError($"Unknown argument '{token}'. Run ts new --help.", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
         }
 
         if (name is null)
         {
-            return AppCliOutput.WriteError("Run ts app new <name> --template <id>. Run ts app new --help for templates.", json: false, "invalid_arguments", exitCode: AppExitCodes.Usage);
+            return AppCliOutput.WriteError("Run ts new <name> --template <id>. Run ts new --help for templates.", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
         }
 
         if (!AppOrigins.IsValidName(name))
         {
-            return AppCliOutput.WriteError("Use 1-32 lowercase letters, digits or hyphens for <name>. Start with a letter and end with a letter or digit.", json: false, "invalid_name", exitCode: AppExitCodes.Usage);
+            return AppCliOutput.WriteError("Use 1-32 lowercase letters, digits or hyphens for <name>. Start with a letter and end with a letter or digit.", json, "invalid_name", exitCode: AppExitCodes.Usage);
         }
 
-        var selected = ResolveTemplate(templateArg);
+        var selected = ResolveTemplate(templateArg, json);
         if (selected is null)
         {
-            return AppExitCodes.Usage;
+            return json
+                ? AppCliOutput.WriteError("Choose a valid --template. Run ts new --help.", json, "invalid_template", exitCode: AppExitCodes.Usage)
+                : AppExitCodes.Usage;
         }
 
         var targetDir = Path.GetFullPath(dirArg ?? name);
@@ -143,13 +158,13 @@ internal static partial class AppNewCommand
         var files = ReadEmbeddedTemplate(selected.Id);
         if (files.Count == 0)
         {
-            return AppCliOutput.WriteError($"Embedded template '{selected.Id}' is missing from this ts build. Reinstall TerraScale.Cli.", json: false, "template_missing", exitCode: AppExitCodes.Error);
+            return AppCliOutput.WriteError($"Embedded template '{selected.Id}' is missing from this ts build. Reinstall TerraScale.Cli.", json, "template_missing", exitCode: AppExitCodes.Error);
         }
 
         var sdkFiles = ReadEmbeddedGuestSdk(selected.Language);
         if (sdkFiles.Count == 0)
         {
-            return AppCliOutput.WriteError($"Embedded guest SDK '{selected.Language}' is missing from this ts build. Reinstall TerraScale.Cli.", json: false, "sdk_missing", exitCode: AppExitCodes.Error);
+            return AppCliOutput.WriteError($"Embedded guest SDK '{selected.Language}' is missing from this ts build. Reinstall TerraScale.Cli.", json, "sdk_missing", exitCode: AppExitCodes.Error);
         }
 
         var planned = new List<(string RelativePath, string Content, bool ReplaceTokens)>(files.Count + sdkFiles.Count);
@@ -170,7 +185,7 @@ internal static partial class AppNewCommand
         if (existing.Length > 0)
         {
             var list = string.Join(", ", existing.Take(5));
-            return AppCliOutput.WriteError($"Refusing to overwrite existing files: {list}", json: false, "file_exists", exitCode: AppExitCodes.Conflict);
+            return AppCliOutput.WriteError($"Refusing to overwrite existing files: {list}", json, "file_exists", exitCode: AppExitCodes.Conflict);
         }
 
         var created = new Stack<string>();
@@ -214,7 +229,18 @@ internal static partial class AppNewCommand
             }
 
             ct.ThrowIfCancellationRequested();
-            return AppCliOutput.WriteError($"Could not create '{name}': {ex.Message}", json: false, "io_error", exitCode: AppExitCodes.Error);
+            return AppCliOutput.WriteError($"Could not create '{name}': {ex.Message}", json, "io_error", exitCode: AppExitCodes.Error);
+        }
+
+        if (json)
+        {
+            return AppCliOutput.WriteJson(new
+            {
+                folder = targetDir,
+                template = selected.Id,
+                language = selected.Id == "cpp-web" ? "cpp" : selected.Language,
+                next = "ts dev",
+            });
         }
 
         Console.WriteLine($"Created {AppAnsi.Bold(name)} ({selected.Id}) in {targetDir}");
@@ -227,29 +253,15 @@ internal static partial class AppNewCommand
         Console.WriteLine();
         Console.WriteLine("Next steps:");
         Console.WriteLine($"  1. cd {dirArg ?? name}");
-        if (selected.Language is "go" or "ts" or "rust")
-        {
-            Console.WriteLine($"  2. {selected.BuildCommand}");
-            Console.WriteLine("  3. ts app dev");
-            Console.WriteLine("  4. ts app ci github");
-        }
-        else
-        {
-            Console.WriteLine("  2. ts app dev");
-            Console.WriteLine("  3. ts app deploy");
-            if (selected.Language != "python")
-            {
-                Console.WriteLine("The first build downloads a verified toolchain into your user cache on Linux x64.");
-            }
-        }
+        Console.WriteLine("  2. ts dev");
+        Console.WriteLine("  3. ts deploy");
+        Console.WriteLine("The first build downloads the compiler if you do not have it.");
         Console.WriteLine();
         Console.WriteLine(selected.RuntimeNote);
-
-        PrintMissingCompilerGuidance(selected.Language);
         return AppExitCodes.Ok;
     }
 
-    private static TemplateSpec? ResolveTemplate(string? templateArg)
+    private static TemplateSpec? ResolveTemplate(string? templateArg, bool json)
     {
         if (!string.IsNullOrWhiteSpace(templateArg))
         {
@@ -259,12 +271,21 @@ internal static partial class AppNewCommand
                 return match;
             }
 
+            if (json)
+            {
+                return null;
+            }
             Console.Error.WriteLine($"Unknown template '{templateArg}'.");
             PrintTemplateList(Console.Error);
             return null;
         }
 
-        if (Console.IsInputRedirected || Console.IsOutputRedirected)
+        if (json)
+        {
+            return null;
+        }
+
+        if (!Program.Interactive(json))
         {
             Console.Error.WriteLine("Missing --template in a non-interactive terminal.");
             PrintTemplateList(Console.Error);
@@ -310,54 +331,6 @@ internal static partial class AppNewCommand
         }
     }
 
-    private static void PrintMissingCompilerGuidance(string language)
-    {
-        var checks = language switch
-        {
-            "go" => new[]
-            {
-                new ToolCheck("go", "Install Go 1.26+: https://go.dev/dl/ (Ubuntu: sudo apt-get install -y golang-go | macOS: brew install go)", Required: true),
-                new ToolCheck("tinygo", "Optional smaller binaries: curl -fsSL https://github.com/tinygo-org/tinygo/releases/download/v0.45.0/tinygo_0.45.0_amd64.deb -o tinygo.deb && sudo dpkg -i tinygo.deb", Required: false),
-            },
-            "ts" => new[]
-            {
-                new ToolCheck("bun", "curl -fsSL https://bun.sh/install | bash", Required: true),
-            },
-            "rust" => new[]
-            {
-                new ToolCheck("rustc", "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh", Required: true),
-                new ToolCheck("cargo", "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh", Required: true),
-            },
-            "python" => [new ToolCheck("python3", "sudo apt-get install python3 (3.11+)", true)],
-            "swift" => [new ToolCheck("wasm-ld", "sudo apt-get install lld", true)],
-            "kotlin" => [new ToolCheck("javac", "sudo apt-get install openjdk-21-jdk", true)],
-            _ => [],
-        };
-
-        if (language is "swift" or "c" or "zig" or "dart" or "kotlin")
-        {
-            checks = [.. checks, new ToolCheck("curl", "sudo apt-get install curl", true),
-                new ToolCheck("sha256sum", "sudo apt-get install coreutils", true)];
-        }
-        var missing = checks.Where(c => !IsOnPath(c.Binary)).ToList();
-        var missingWasmTarget = language == "rust" && IsOnPath("rustc") && !HasRustWasmTarget();
-        if (missing.Count == 0 && !missingWasmTarget)
-        {
-            return;
-        }
-
-        Console.WriteLine();
-        Console.WriteLine("Toolchain check:");
-        foreach (var item in missing)
-        {
-            Console.WriteLine($"  [{(item.Required ? "missing" : "tip")}] {item.Binary}: {item.InstallCommand}");
-        }
-
-        if (missingWasmTarget)
-        {
-            Console.WriteLine("  [missing] wasm32-wasip1 target: rustup target add wasm32-wasip1");
-        }
-    }
 
     private static bool IsOnPath(string binary)
     {
@@ -415,7 +388,30 @@ internal static partial class AppNewCommand
         ReadEmbeddedPrefix(ResourcePrefix + templateId);
 
     private static List<(string RelativePath, string Content)> ReadEmbeddedGuestSdk(string language) =>
-        language is "dart" or "kotlin" ? ReadJavaScriptGuest(language) : ReadEmbeddedPrefix(GuestSdkPrefix + language);
+        language switch
+        {
+            "dart" or "kotlin" => ReadJavaScriptGuest(language),
+            "blood" or "csharp" => ReadGuestWithSpec(language),
+            _ => ReadEmbeddedPrefix(GuestSdkPrefix + language),
+        };
+
+    private static List<(string RelativePath, string Content)> ReadGuestWithSpec(string language)
+    {
+        var sdk = ReadEmbeddedPrefix(GuestSdkPrefix + language);
+        var spec = ReadEmbeddedPrefix(GuestSdkPrefix + "spec")
+            .Where(file => language == "blood"
+                ? file.RelativePath == "exports.json"
+                : file.RelativePath.StartsWith("generated/cs/", StringComparison.Ordinal))
+            .ToList();
+        if (sdk.Count == 0 || spec.Count == 0)
+        {
+            return [];
+        }
+        return [
+            .. sdk.Select(file => ($"guest-{language}/{file.RelativePath}", file.Content)),
+            .. spec.Select(file => ($"guest-spec/{file.RelativePath}", file.Content)),
+        ];
+    }
 
     private static List<(string RelativePath, string Content)> ReadJavaScriptGuest(string language)
     {

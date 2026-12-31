@@ -1,0 +1,4 @@
+dist/
+.terrascale-data/
+bin/
+obj/

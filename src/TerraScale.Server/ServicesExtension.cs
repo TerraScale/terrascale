@@ -27,6 +27,7 @@ using TerraScale.Server.Features.Files;
 using TerraScale.Server.Features.Files.Catalog;
 using TerraScale.Server.Features.Health;
 using TerraScale.Server.Features.Hosting;
+using TerraScale.Server.Features.Hosting.GitHub;
 using TerraScale.Server.Features.Hosting.Observe;
 using TerraScale.Server.Features.Live;
 using TerraScale.Server.Features.Local;
@@ -198,6 +199,9 @@ public static partial class ServicesExtension
             services.AddSingleton<SchemaRolloutJobs>();
             services.AddSingleton<RegionalSchemaRunner>();
             services.AddHostedService<SchemaRolloutJobWorker>();
+            services.AddSingleton<ForkService>();
+            services.AddSingleton<ForkWorker>();
+            services.AddHostedService(static provider => provider.GetRequiredService<ForkWorker>());
             services.AddSingleton<DashboardPreferencesAccess>();
             services.AddHostedService<DashboardMigrationWorker>();
             services.AddServerInitializer<FileCatalogStore>();
@@ -274,6 +278,13 @@ public static partial class ServicesExtension
             services.AddSingleton<Features.Projects.InternalProjectHelper>();
             services.AddServerInitializer<ProjectTeamStore>();
             services.AddServerInitializer<AuditStore>();
+            services.AddServerInitializer<GitHubTrustStore>();
+            services.AddSingleton<GitHubVerifier>();
+            services.AddHttpClient(nameof(GitHubVerifier), static client =>
+            {
+                client.Timeout = TimeSpan.FromSeconds(5);
+                client.MaxResponseContentBufferSize = 131072;
+            }).ConfigurePrimaryHttpMessageHandler(static () => new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false });
             return services;
         }
 

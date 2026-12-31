@@ -4,18 +4,22 @@ namespace TerraScale.Server.Infrastructure;
 
 public sealed partial class RequestAuth
 {
-    public async ValueTask<ProjectRoleOutcome> AuthorizeUserRoleAsync(
+    public ValueTask<ProjectRoleOutcome> AuthorizeUserRoleAsync(
         HttpContext context,
         string projectId,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken) =>
+        AuthorizeUserRoleAsync(context, projectId, ProjectAccessPolicy.For(context).MinimumRole, cancellationToken);
+
+    internal async ValueTask<ProjectRoleOutcome> AuthorizeUserRoleAsync(
+        HttpContext context, string projectId, ProjectRole minimum, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(context);
         var caller = await ResolveCallerAsync(context, cancellationToken);
         var requestId = context.TraceIdentifier;
         return caller switch
         {
-            AuthenticatedUser user when fence.Refuse(projectId, user.UserId, ProjectAccessPolicy.For(context).MinimumRole, ApiKeyScopes.None, context.Request.Method, requestId) is { } switching => switching,
-            AuthenticatedUser user => await GrantUserRoleAsync(context, user, projectId, ProjectAccessPolicy.For(context).MinimumRole, requestId, cancellationToken),
+            AuthenticatedUser user when fence.Refuse(projectId, user.UserId, minimum, ApiKeyScopes.None, context.Request.Method, requestId) is { } switching => switching,
+            AuthenticatedUser user => await GrantUserRoleAsync(context, user, projectId, minimum, requestId, cancellationToken),
             AuthenticatedApiKey => SessionRequired(requestId),
             UnauthorizedCaller u => new AccessDenied(StatusCodes.Status401Unauthorized, new ApiError(u.Code, u.Reason, requestId)),
         };

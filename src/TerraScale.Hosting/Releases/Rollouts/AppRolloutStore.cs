@@ -8,6 +8,8 @@ namespace TerraScale.Hosting;
 
 public sealed partial class AppRolloutStore(DocumentEngine engine, HostingDatabase database)
 {
+    private const string KeyedField = "keyed_previews";
+    private const string PendingField = "preview_data";
     public const string PreviewsField = "previews";
     public const string RolloutField = "rollout";
     public const string RollbackGuardField = "rollback_guard";
@@ -18,6 +20,8 @@ public sealed partial class AppRolloutStore(DocumentEngine engine, HostingDataba
 
     public static FieldDefinition[] ExtraFields { get; } =
     [
+        new FieldDefinition(KeyedField, FieldType.Json),
+        new FieldDefinition(PendingField, FieldType.Json),
         new FieldDefinition(PreviewsField, FieldType.Json),
         new FieldDefinition(RolloutField, FieldType.Json),
         new FieldDefinition(RollbackGuardField, FieldType.Json),
@@ -116,7 +120,7 @@ public sealed partial class AppRolloutStore(DocumentEngine engine, HostingDataba
             for (var i = 0; i < page.Items.Count; i++)
             {
                 if (ReadAnyProject(page.Items[i]) is { } record
-                    && (record.Previews.Count > 0
+                    && (record.Previews.Count > 0 || record.Pending is { Count: > 0 }
                         || record.Rollout is not null
                         || record.RollbackGuard is not null
                         || record.TenantPins is { Pins.Count: > 0 }))
@@ -178,7 +182,8 @@ public sealed partial class AppRolloutStore(DocumentEngine engine, HostingDataba
         bool updateRollbackGuard,
         CancellationToken cancellationToken,
         AppTenantPinsState? tenantPins = null,
-        bool updateTenantPins = false)
+        bool updateTenantPins = false,
+        IReadOnlyList<PreviewDataSet>? pending = null)
     {
         ArgumentNullException.ThrowIfNull(key);
         if (!Identifiers.IsValidDocumentId(key.ProjectId) || !AppOrigins.IsValidName(key.Name))
@@ -209,9 +214,13 @@ public sealed partial class AppRolloutStore(DocumentEngine engine, HostingDataba
 
         if (updatePreviews)
         {
-            fields[PreviewsField] = previews is { Count: > 0 }
-                ? JsonSerializer.SerializeToElement(previews, HostingJson.Options)
-                : null;
+            fields[PreviewsField] = JsonSerializer.SerializeToElement(previews?.Where(p => p.Key is null) ?? [], HostingJson.Options);
+            fields[KeyedField] = JsonSerializer.SerializeToElement(previews?.Where(p => p.Key is not null) ?? [], HostingJson.Options);
+        }
+
+        if (pending is not null)
+        {
+            fields[PendingField] = JsonSerializer.SerializeToElement(pending, HostingJson.Options);
         }
 
         if (updateRollout)

@@ -667,7 +667,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
                 var db = SqliteRaw.GetHandle(conn);
                 var failure = run.Failure is { } unprepared
                     ? FailedInRun(trace, run.Failed, unprepared)
-                    : ExecuteBulkCreateRun(db, SqliteAdapter.GetPooledHandleState(db), databaseKey, compiled, run.Documents, results, pendingOps, trace, cancellationToken);
+                    : ExecuteBulkCreateRun(db, SqliteAdapter.GetPooledHandleState(db), databaseKey, compiled, run.Documents, operations as ForkOperations, results, pendingOps, trace, cancellationToken);
                 if (failure is { } failedBatch)
                 {
                     await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);

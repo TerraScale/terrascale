@@ -389,7 +389,7 @@ public static class AppsFleetAnalysis
             return $"curl -i {safeUrl}";
         }
 
-        return "ts app dev";
+        return "ts dev";
     }
 
     public static string DurationOrDash(double ms)

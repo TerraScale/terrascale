@@ -153,6 +153,10 @@ export function handle(): number {
     }, data);
   }
 
+  if (method === "POST" && path === "/preview-job") {
+    return replyJson(callHost("ts_jobs", { op: "schedule", export: "on_job", delaySeconds: 600 }).reply);
+  }
+
   if (method === "GET" && path === "/secrets") {
     return replyJson(callHost("ts_secrets", { op: "get", name: params.get("name") ?? "" }).reply);
   }

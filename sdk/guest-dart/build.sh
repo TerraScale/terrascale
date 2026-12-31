@@ -17,4 +17,5 @@ if ! command -v dart >/dev/null; then
   fi
   export PATH="$cache/dart-sdk/bin:$PATH"
 fi
+if command -v bun >/dev/null; then exec bun "$root/build.ts" "$@"; fi
 exec bash "$root/../guest-dart/scripts/run.sh" "$root/build.ts" "$@"

@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <ServerGarbageCollection>false</ServerGarbageCollection>
     <AssemblyName>ts</AssemblyName>
     <RootNamespace>TerraScale.Cli</RootNamespace>
@@ -14,30 +15,49 @@
     <Product>TerraScale</Product>
     <Title>TerraScale CLI</Title>
     <Copyright>Copyright (c) TerraScale</Copyright>
-    <Description>Use ts on .NET 11 to build and deploy WebAssembly apps, manage schemas, generate types and import Firebase, Supabase and Turso data.</Description>
+    <Description>Build and deploy WebAssembly apps, manage schemas, generate types and import Firebase, Supabase and Turso data.</Description>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <RepositoryUrl>https://github.com/TerraScale/terrascale</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
     <PackageProjectUrl>https://terrascale.tech/docs/apps</PackageProjectUrl>
-    <PackageReleaseNotes>New in 0.6.0:
-- ts functions writes, runs and deploys JavaScript functions, shows their logs and manages their secrets.
-- ts container and ts registry are gone, because terrascale.tech does not offer containers.
-
-All changes: https://github.com/TerraScale/terrascale/commits/main/tools/TerraScale.Cli</PackageReleaseNotes>
+    <PackageReleaseNotes>Run ts deploy to build and deploy your app. Use ts login to sign in and ts dev to run locally.</PackageReleaseNotes>
     <PackageRequireLicenseAcceptance>false</PackageRequireLicenseAcceptance>
     <PackageTags>terrascale;cli;dotnet-tool;webassembly;wasm;apps;database</PackageTags>
     <RollForward>Major</RollForward>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
     <TerraScaleToolRuntimes>linux-x64;linux-arm64;linux-musl-x64;linux-musl-arm64;osx-x64;osx-arm64;win-x64;win-arm64;unix;win;linux;osx</TerraScaleToolRuntimes>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(CliStandalone)' == 'true'">
+    <PackAsTool>false</PackAsTool>
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <EnableDefaultContentItems>false</EnableDefaultContentItems>
+    <StaticWebAssetsEnabled>false</StaticWebAssetsEnabled>
+    <IsTransformWebConfigDisabled>true</IsTransformWebConfigDisabled>
+    <CopyOutputSymbolsToPublishDirectory>false</CopyOutputSymbolsToPublishDirectory>
+    <CliFeed Condition="'$(CliFeed)' == ''">https://github.com/TerraScale/terrascale/releases/download/cli-latest/</CliFeed>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(CliStandalone)' == 'true' and '$(Configuration)' == 'Release'">
+    <AssemblyMetadata Include="CliKey" Value="$(TS_CLI_PUBLIC_KEY)" />
+    <AssemblyMetadata Include="CliFeed" Value="$(CliFeed)" />
+    <AssemblyMetadata Include="CliRid" Value="$(RuntimeIdentifier)" />
+    <AssemblyMetadata Include="CliVersion" Value="$(Version)" />
+  </ItemGroup>
+  <Target Name="ValidateStandalone" BeforeTargets="PrepareForBuild" Condition="'$(CliStandalone)' == 'true' and '$(Configuration)' == 'Release'">
+    <Error Condition="'$(TS_CLI_PUBLIC_KEY)' == ''" Text="Set TS_CLI_PUBLIC_KEY to the base64 DER signing public key." />
+  </Target>
   <ItemGroup>
-    <Compile Remove="templates/*.cs" />
     <Compile Remove="Templates/apps/**/*" />
     <Content Remove="Templates/apps/**/*" />
-    <EmbeddedResource Include="templates/Starter.cs" LogicalName="Starter.cs" />
     <EmbeddedResource Include="Templates/apps/**/*" Exclude="Templates/apps/**/.gitignore;Templates/apps/**/dist/**;Templates/apps/**/target/**;Templates/apps/**/node_modules/**;Templates/apps/**/deps/**;Templates/apps/**/vendor/**" LogicalName="Templates.apps.%(RecursiveDir)%(Filename)%(Extension)" />
     <EmbeddedResource Include="Templates/apps/**/.gitignore" LogicalName="Templates.apps.%(RecursiveDir).gitignore" />
+    <EmbeddedResource Include="../../sdk/guest-spec/generated/cs/*.cs" LogicalName="GuestSdk.spec/generated/cs/%(Filename)%(Extension)" />
+    <EmbeddedResource Include="../../sdk/guest-spec/exports.json" LogicalName="GuestSdk.spec/exports.json" />
+    <EmbeddedResource Include="../../sdk/guest-csharp/**/*" Exclude="../../sdk/guest-csharp/**/bin/**;../../sdk/guest-csharp/**/obj/**;../../sdk/guest-csharp/**/tests/**;../../sdk/guest-csharp/**/examples/**;../../sdk/guest-csharp/**/dist/**" LogicalName="GuestSdk.csharp/%(RecursiveDir)%(Filename)%(Extension)" />
+    <EmbeddedResource Include="../../sdk/guest-blood/**/*" Exclude="../../sdk/guest-blood/**/bin/**;../../sdk/guest-blood/**/obj/**;../../sdk/guest-blood/**/tests/**;../../sdk/guest-blood/**/examples/**;../../sdk/guest-blood/conformance/**;../../sdk/guest-blood/generate.ts;../../sdk/guest-blood/workspace.blood;../../sdk/guest-blood/**/.blood-build/**;../../sdk/guest-blood/**/dist/**" LogicalName="GuestSdk.blood/%(RecursiveDir)%(Filename)%(Extension)" />
     <EmbeddedResource Include="../../sdk/guest-go/go.mod" LogicalName="GuestSdk.go/go.mod" />
     <EmbeddedResource Include="../../sdk/guest-go/**/*.go" Exclude="../../sdk/guest-go/**/*_test.go;../../sdk/guest-go/examples/**" LogicalName="GuestSdk.go/%(RecursiveDir)%(Filename)%(Extension)" />
     <EmbeddedResource Include="../../sdk/guest-ts/package.json;../../sdk/guest-ts/tsconfig.json" LogicalName="GuestSdk.ts/%(Filename)%(Extension)" />
@@ -69,10 +89,21 @@ All changes: https://github.com/TerraScale/terrascale/commits/main/tools/TerraSc
     <EmbeddedResource Include="../../sdk/guest-dart/scripts/pack.ts" LogicalName="GuestSdk.dart/scripts/%(RecursiveDir)%(Filename)%(Extension)" />
     <EmbeddedResource Include="../../sdk/guest-dart/scripts/run.sh" LogicalName="GuestSdk.dart/scripts/%(RecursiveDir)%(Filename)%(Extension)" />
     <EmbeddedResource Include="../../sdk/guest-dart/lib/**/*.dart" LogicalName="GuestSdk.dart/lib/%(RecursiveDir)%(Filename)%(Extension)" />
-    <EmbeddedResource Include="../../sdk/apps/*" LogicalName="Sdk.%(Filename)%(Extension)" />
     <ProjectReference Include="../../sdk/dotnet/TerraScale/TerraScale.csproj" />
     <ProjectReference Include="../../src/TerraScale.Hosting/TerraScale.Hosting.csproj" />
   </ItemGroup>
+  <Target Name="ExcludeStandaloneDebugSymbols" BeforeTargets="_ComputeFilesToBundle" Condition="'$(CliStandalone)' == 'true'">
+    <ItemGroup>
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)" Condition="'%(ResolvedFileToPublish.Extension)' == '.pdb'" />
+    </ItemGroup>
+  </Target>
+  <Target Name="BundleMuslWasmtime" BeforeTargets="_ComputeFilesToBundle" Condition="'$(CliStandalone)' == 'true' and '$(RuntimeIdentifier)' == 'linux-musl-x64'">
+    <Error Condition="!Exists('$(TS_CLI_MUSL_WASMTIME)')" Text="Set TS_CLI_MUSL_WASMTIME to the musl build of libwasmtime.so." />
+    <ItemGroup>
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)" Condition="'%(ResolvedFileToPublish.RelativePath)' == 'libwasmtime.so'" />
+      <ResolvedFileToPublish Include="$(TS_CLI_MUSL_WASMTIME)" RelativePath="libwasmtime.so" AssetType="native" CopyToPublishDirectory="PreserveNewest" />
+    </ItemGroup>
+  </Target>
   <Target Name="TerraScaleTrimToolRuntimes" AfterTargets="ComputeResolvedFilesToPublishList">
     <PropertyGroup>
       <_TerraScaleRuntimePattern>^runtimes/($(TerraScaleToolRuntimes.Replace(';', '|')))/</_TerraScaleRuntimePattern>

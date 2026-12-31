@@ -28,6 +28,15 @@ public static class AppPreviewAddress
     private static readonly SearchValues<char> LabelChars = SearchValues.Create("abcdefghijklmnopqrstuvwxyz0123456789-");
     private static readonly ConditionalWeakTable<AppOrigins, OriginParts> PartsCache = [];
 
+    public static bool ValidKey(string? key) =>
+        key is { Length: >= 1 and <= 40 } && !key.AsSpan().ContainsAnyExcept(LabelChars);
+
+    public static string Selector(string key) =>
+        "k" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(key)))[..ShortVersionLength];
+
+    public static bool IsSelector(string value) =>
+        value.Length == ShortVersionLength + 1 && value[0] == 'k' && !value.AsSpan(1).ContainsAnyExcept(HexChars);
+
     public static string ShortVersion(string fullVersion)
     {
         ArgumentNullException.ThrowIfNull(fullVersion);
@@ -68,6 +77,11 @@ public static class AppPreviewAddress
             throw new ArgumentException("Invalid app name.", nameof(key));
         }
 
+        var keyed = IsSelector(version);
+        if (keyed)
+        {
+            version = version[1..];
+        }
         var shortVer = AppOrigins.IsValidVersion(version)
             ? version[..ShortVersionLength]
             : (version is { Length: ShortVersionLength } && !version.AsSpan().ContainsAnyExcept(HexChars)
@@ -77,7 +91,7 @@ public static class AppPreviewAddress
         var projectLower = key.ProjectId.ToLowerInvariant();
         if (key.Name.Length <= DirectMaxNameLength)
         {
-            return $"0{shortVer}-{key.Name}-{projectLower}";
+            return $"{(keyed ? '2' : '0')}{shortVer}-{key.Name}-{projectLower}";
         }
 
         var prefix = key.Name[..HashedMaxPrefixLength].TrimEnd('-');
@@ -87,7 +101,7 @@ public static class AppPreviewAddress
         }
 
         var hash = ComputeNameHash(key.Name);
-        return $"1{shortVer}-{prefix}-{hash}-{projectLower}";
+        return $"{(keyed ? '3' : '1')}{shortVer}-{prefix}-{hash}-{projectLower}";
     }
 
     public static string FormatHost(AppOrigins origins, AppKey key, string version)
@@ -153,7 +167,7 @@ public static class AppPreviewAddress
         }
 
         var kind = label[0];
-        if (kind is not ('0' or '1'))
+        if (kind is not ('0' or '1' or '2' or '3'))
         {
             return false;
         }
@@ -183,9 +197,9 @@ public static class AppPreviewAddress
 
         var middle = label[(1 + ShortVersionLength + 1)..projectSep];
         var projectId = projectSpan.ToString().ToUpperInvariant();
-        var shortVersion = shortSpan.ToString();
+        var shortVersion = kind is '2' or '3' ? "k" + shortSpan.ToString() : shortSpan.ToString();
 
-        if (kind == '0')
+        if (kind is '0' or '2')
         {
             var appName = middle.ToString();
             if (appName.Length > DirectMaxNameLength || !AppOrigins.IsValidName(appName))

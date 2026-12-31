@@ -3,14 +3,12 @@ package terrascale
 import (
 	"archive/tar"
 	"bytes"
-	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"io"
-	"math/rand"
 	"mime"
 	"mime/multipart"
 	"net/http"
@@ -37,61 +35,8 @@ func sha256Hex(s string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func TestDeployAppRequestCompressed(t *testing.T) {
-	smallWasm := append([]byte{0x00, 'a', 's', 'm'}, bytes.Repeat([]byte{'A'}, AppCompressThresholdBytes-4)...)
-	if got := (DeployAppRequest{Component: smallWasm}).Compressed(); !bytes.Equal(got.Component, smallWasm) {
-		t.Fatalf("expected component at threshold to remain uncompressed")
-	}
-
-	nonWasm := bytes.Repeat([]byte{'B'}, AppCompressThresholdBytes+100)
-	if got := (DeployAppRequest{Component: nonWasm}).Compressed(); !bytes.Equal(got.Component, nonWasm) {
-		t.Fatalf("expected non-wasm component to remain uncompressed")
-	}
-
-	largeWasm := append([]byte{0x00, 'a', 's', 'm'}, bytes.Repeat([]byte{'C'}, AppCompressThresholdBytes+5000)...)
-	compressed := (DeployAppRequest{Component: largeWasm}).Compressed()
-	if len(compressed.Component) >= len(largeWasm) {
-		t.Fatalf("expected compressed size %d < raw size %d", len(compressed.Component), len(largeWasm))
-	}
-	if compressed.Component[0] != 0x1f || compressed.Component[1] != 0x8b {
-		t.Fatalf("expected gzip magic bytes, got %x", compressed.Component[:2])
-	}
-	zr, err := gzip.NewReader(bytes.NewReader(compressed.Component))
-	if err != nil {
-		t.Fatalf("gzip.NewReader failed: %v", err)
-	}
-	defer zr.Close()
-	decoded, err := io.ReadAll(zr)
-	if err != nil {
-		t.Fatalf("read gzip failed: %v", err)
-	}
-	if !bytes.Equal(decoded, largeWasm) {
-		t.Fatalf("decompressed payload mismatch")
-	}
-
-	hugeWasm := append([]byte{0x00, 'a', 's', 'm'}, bytes.Repeat([]byte{'D'}, 2*MaxAppPackageBytes+100)...)
-	hugeCompressed := (DeployAppRequest{Component: hugeWasm}).Compressed()
-	if len(hugeCompressed.Component) >= len(hugeWasm) || hugeCompressed.Component[0] != 0x1f {
-		t.Fatalf("expected >2 MiB wasm to be gzipped")
-	}
-
-	tooBig := append([]byte{0x00, 'a', 's', 'm'}, bytes.Repeat([]byte{'E'}, MaxAppComponentBytes)...)
-	if got := (DeployAppRequest{Component: tooBig}).Compressed(); len(got.Component) != len(tooBig) {
-		t.Fatalf("expected >4 MiB wasm to remain untouched")
-	}
-
-	rng := rand.New(rand.NewSource(42))
-	incompressible := make([]byte, AppCompressThresholdBytes+2048)
-	copy(incompressible, []byte{0x00, 'a', 's', 'm'})
-	rng.Read(incompressible[4:])
-	if got := (DeployAppRequest{Component: incompressible}).Compressed(); !bytes.Equal(got.Component, incompressible) {
-		t.Fatalf("expected incompressible wasm to remain raw")
-	}
-}
-
 func TestAppsClientEndpoints(t *testing.T) {
 	var seen []string
-	var lastDeployBody DeployAppRequest
 
 	client := newTestPlatformClient(t, func(w http.ResponseWriter, r *http.Request) {
 		seen = append(seen, r.Method+" "+r.URL.Path)
@@ -101,9 +46,6 @@ func TestAppsClientEndpoints(t *testing.T) {
 			_, _ = w.Write([]byte(`{"items":[{"projectId":"p1","name":"web","url":"https://web.example","version":"v1","updatedAt":"2026-01-01T00:00:00Z","releases":[]}]}`))
 		case "GET /projects/p1/apps/web":
 			_, _ = w.Write([]byte(`{"projectId":"p1","name":"web","url":"https://web.example","version":"v1","updatedAt":"2026-01-01T00:00:00Z","releases":[{"version":"v1","createdAt":"2026-01-01T00:00:00Z","bytes":123}]}`))
-		case "POST /projects/p1/apps/web/deploy":
-			_ = json.NewDecoder(r.Body).Decode(&lastDeployBody)
-			_, _ = w.Write([]byte(`{"projectId":"p1","name":"web","url":"https://web.example","version":"v2","updatedAt":"2026-01-01T00:00:00Z","releases":[]}`))
 		case "POST /projects/p1/apps/web/rollback":
 			_, _ = w.Write([]byte(`{"projectId":"p1","name":"web","url":"https://web.example","version":"v1","updatedAt":"2026-01-01T00:00:00Z","releases":[]}`))
 		case "POST /projects/p1/apps/web/invoke":
@@ -127,14 +69,6 @@ func TestAppsClientEndpoints(t *testing.T) {
 	}
 	if _, err := apps.Get(ctx, "p1", "web"); err != nil {
 		t.Fatalf("Get failed: %v", err)
-	}
-
-	rawWasm := append([]byte{0x00, 'a', 's', 'm'}, bytes.Repeat([]byte{'Z'}, AppCompressThresholdBytes+1000)...)
-	if _, err := apps.Deploy(ctx, "p1", "web", DeployAppRequest{Component: rawWasm, ExpectedVersion: "v1"}); err != nil {
-		t.Fatalf("Deploy failed: %v", err)
-	}
-	if len(lastDeployBody.Component) >= len(rawWasm) || lastDeployBody.Component[0] != 0x1f {
-		t.Fatalf("expected Deploy to send gzip-compressed wasm")
 	}
 
 	if _, err := apps.Rollback(ctx, "p1", "web", RollbackAppRequest{Version: "v1", ExpectedVersion: "v2"}); err != nil {
@@ -164,8 +98,8 @@ func TestAppsClientEndpoints(t *testing.T) {
 		t.Fatalf("DeleteDomain failed: %v", err)
 	}
 
-	if len(seen) != 10 {
-		t.Fatalf("expected 10 HTTP calls, got %d: %v", len(seen), seen)
+	if len(seen) != 9 {
+		t.Fatalf("expected 9 HTTP calls, got %d: %v", len(seen), seen)
 	}
 }
 

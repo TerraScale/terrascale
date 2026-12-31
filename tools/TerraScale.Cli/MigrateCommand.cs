@@ -31,7 +31,8 @@ internal static class MigrateCommand
           --dry-run             Validate, stream and plan locally without writing data
           --json                Print structured JSON output
 
-        Environment (required unless --dry-run)
+        Run ts login before importing. A dry run works offline.
+        In CI, set
           TS_API_URL            TerraScale API endpoint (HTTPS or loopback HTTP)
           TS_API_KEY            Project API key (infers project if TS_PROJECT_ID is unset)
           TS_PROJECT_ID         Optional explicit project ID
@@ -71,6 +72,22 @@ internal static class MigrateCommand
 
     private static async Task<MigrationRunOutcome> ExecuteAsync(MigrationOptions options, CancellationToken ct)
     {
+        if (!options.DryRun)
+        {
+            var result = await Auth.CliConnections.ResolveAsync(null, Program.Interactive(options.JsonOutput), ct, optionalProject: true);
+            switch (result)
+            {
+                case Auth.CliAuthFailure failure:
+                    return new MigrationError(failure.Message, Code: failure.Code);
+                case Auth.CliConnection connection:
+                    if (connection.ProjectName is { } name)
+                    {
+                        Console.Error.WriteLine($"Importing into project {name} ({connection.ProjectId}), database {options.Database}.");
+                    }
+                    options = options with { Remote = new MigrationRemoteConfig(connection.Endpoint, connection.ProjectId, connection.Token) };
+                    break;
+            }
+        }
         using var sink = new MigrationSink(options);
         try
         {
@@ -291,30 +308,6 @@ internal static class MigrateCommand
             }
         }
 
-        MigrationRemoteConfig? remote = null;
-        if (!dryRun)
-        {
-            var rawUrl = Program.ReadEnv("TS_API_URL", "TS_URL", "TERRASCALE_URL");
-            var token = Program.ReadEnv("TS_API_KEY", "TS_KEY", "TERRASCALE_API_KEY");
-            var projectId = Program.ReadEnv("TS_PROJECT_ID", "TERRASCALE_PROJECT_ID");
-            if (rawUrl is null
-                || !Uri.TryCreate(rawUrl, UriKind.Absolute, out var endpoint)
-                || (endpoint.Scheme != Uri.UriSchemeHttps && !(endpoint.IsLoopback && endpoint.Scheme == Uri.UriSchemeHttp))
-                || endpoint.UserInfo.Length != 0
-                || endpoint.Query.Length != 0
-                || endpoint.Fragment.Length != 0
-                || token is null
-                || Program.HasControlChars(token)
-                || (projectId is not null && Program.HasControlChars(projectId)))
-            {
-                return new MigrationError(
-                    "Set TS_API_URL (HTTPS or loopback HTTP) and TS_API_KEY (and optionally TS_PROJECT_ID), or use --dry-run.",
-                    Code: "configuration");
-            }
-
-            remote = new MigrationRemoteConfig(endpoint, projectId, token);
-        }
-
         return new MigrationOptions(
             source,
             inputPath,
@@ -328,7 +321,7 @@ internal static class MigrateCommand
             jsonOutput,
             delimiter,
             parseCsvValues,
-            remote);
+            null);
     }
 
     private static int WriteReport(MigrationReport report, bool json)

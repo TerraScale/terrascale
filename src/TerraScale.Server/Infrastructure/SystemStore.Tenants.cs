@@ -259,6 +259,10 @@ public sealed partial class SystemStore
 
         foreach (var database in databases)
         {
+            if (database.Name.Trim().StartsWith("fork_", StringComparison.Ordinal))
+            {
+                return new SystemValidation("Names starting with fork_ are reserved. Choose another name.");
+            }
             if (await engine.SettleOwnDeleteAsync(ProjectDbKey(projectId, database.Name), cancellationToken) is { } unsettled)
             {
                 return new SystemStorageError(unsettled.Detail);

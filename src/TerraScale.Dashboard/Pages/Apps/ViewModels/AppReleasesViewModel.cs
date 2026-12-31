@@ -158,7 +158,7 @@ internal static class AppReleasesViewModel
             return new ConsoleInvalid("Choose a preview", "Refresh Releases and select a preview to promote.");
         }
 
-        var request = new PromoteAppPreviewRequest(expected.Length > 0 ? expected : null);
+        var request = new PromoteAppPreviewRequest(expected.Length > 0 ? expected : null, Key: form["key"] is { Length: > 0 } key ? key : null);
         return await client.Apps.PromotePreviewAsync(projectId, name, version, request, cancellationToken) switch
         {
             HostedRolloutAppInfo app => new ConsoleApplied(
@@ -185,7 +185,9 @@ internal static class AppReleasesViewModel
             return new ConsoleInvalid("Choose a preview", "Refresh Releases and select a preview to delete.");
         }
 
-        return await client.Apps.DeletePreviewAsync(projectId, name, version, cancellationToken) switch
+        return await (form["key"] is { Length: > 0 } key
+            ? client.Apps.DeletePreviewByKeyAsync(projectId, name, key, cancellationToken)
+            : client.Apps.DeletePreviewAsync(projectId, name, version, cancellationToken)) switch
         {
             DeletedAppPreviewResponse deleted => new ConsoleApplied(
                 null,

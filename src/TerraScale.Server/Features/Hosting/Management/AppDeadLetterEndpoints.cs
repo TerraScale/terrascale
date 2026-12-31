@@ -68,13 +68,12 @@ internal static class AppDeadLetterSupport
             return (null, AppManagementSupport.NotFound("queue_not_found", $"Queue '{queueName}' is not declared in the active release manifest."));
         }
 
-        var db = await AppManagementSupport.ResolveBoundDatabaseAsync(system, config, key, manifest, binding.Database, cancellationToken).ConfigureAwait(false);
-        if (db is null)
+        return await AppManagementSupport.ResolveBoundDatabaseAsync(system, config, key, manifest, binding.Database, cancellationToken).ConfigureAwait(false) switch
         {
-            return (null, RequestAuth.ErrorResult(StatusCodes.Status503ServiceUnavailable, "database_unavailable", "The queue database is unavailable in this region."));
-        }
-
-        return (db, null);
+            DatabaseCopying => (null, DatabaseReadiness.Conflict()),
+            BindingUnavailable => (null, RequestAuth.ErrorResult(StatusCodes.Status503ServiceUnavailable, "database_unavailable", "The queue database is unavailable in this region.")),
+            DatabaseInfo db => (db, null),
+        };
     }
 
     internal static (string Text, bool Truncated) TruncateUtf8(string raw, int maxBytes)

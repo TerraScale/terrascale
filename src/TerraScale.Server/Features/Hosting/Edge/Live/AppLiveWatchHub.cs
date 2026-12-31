@@ -162,6 +162,10 @@ public sealed partial class AppLiveWatchHub : IDisposable
 
     internal string GetCurrentVersion(AppKey key, string fallback)
     {
+        if (key.Preview is not null)
+        {
+            return fallback;
+        }
         if (_releaseCache.TryGetCached(key, out var cached) && cached is not null)
         {
             return cached.Release.Version;

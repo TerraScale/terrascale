@@ -76,7 +76,7 @@ public sealed partial class SystemStore
             purgeQueue.EnqueueDatabase(info.ProjectId, info.Name);
         }
 
-        events.Publish(new DatabaseDeletedEvent(info.ProjectId, info.Name, timeProvider.GetUtcNow()));
+        events.Publish(new DatabaseDeletedEvent(info.ProjectId, info.Name, timeProvider.GetUtcNow(), !DatabaseReadiness.IsReady(info)));
         return true;
     }
 }

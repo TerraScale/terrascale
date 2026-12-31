@@ -513,7 +513,11 @@ public sealed partial class BackupService
                     && SystemDocuments.ReadString(document, "name") is { Length: > 0 } name
                     && !PlatformIdentity.IsProtectedDatabase(projectId, name))
                 {
-                    yield return new ScheduledBackupTarget(projectId, name, ReadTargetRegions(document));
+                    if (!name.StartsWith("fork_", StringComparison.Ordinal)
+                        || _system is not null && await _system.GetDatabaseByNameAsync(projectId, name, cancellationToken) is DatabaseInfo db && DatabaseReadiness.IsReady(db))
+                    {
+                        yield return new ScheduledBackupTarget(projectId, name, ReadTargetRegions(document));
+                    }
                 }
             }
 

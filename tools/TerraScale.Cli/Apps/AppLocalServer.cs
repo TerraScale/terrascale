@@ -56,11 +56,11 @@ internal static class AppLocalServer
         int preferredPort,
         CancellationToken ct)
     {
-        if (Program.TryReadRemote(out var envEndpoint, out var envProjectId, out var envToken)
-            && await IsReadyAsync(envEndpoint, ct).ConfigureAwait(false))
+        if (await Auth.CliConnections.DevelopmentAsync(projectDirectory, ct) is { } connection
+            && await IsReadyAsync(connection.Endpoint, ct).ConfigureAwait(false))
         {
             var dataDir = Path.Combine(projectDirectory, ".terrascale-data");
-            return new LocalServerSession(envEndpoint, envProjectId, envToken, dataDir, StartedByUs: false, Reused: true, Process: null);
+            return new LocalServerSession(connection.Endpoint, connection.ProjectId, connection.Token, dataDir, StartedByUs: false, Reused: true, Process: null);
         }
 
         var localData = Path.Combine(projectDirectory, ".terrascale-data");

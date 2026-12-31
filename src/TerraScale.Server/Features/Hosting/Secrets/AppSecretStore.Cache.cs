@@ -204,7 +204,7 @@ public sealed partial class AppSecretStore
                 return;
             }
 
-            if (string.Equals(entry.Collection, Collection, StringComparison.Ordinal))
+            if (entry.Collection is Collection or PreviewCollection)
             {
                 if (entry.DocId is { Length: > 0 } docId)
                 {
@@ -224,7 +224,7 @@ public sealed partial class AppSecretStore
                 return;
             }
             else if (entry.Kind == OpLogKinds.CollectionDrop
-                && string.Equals(entry.Collection, Collection, StringComparison.Ordinal))
+                && entry.Collection is Collection or PreviewCollection)
             {
                 ClearCache();
                 return;

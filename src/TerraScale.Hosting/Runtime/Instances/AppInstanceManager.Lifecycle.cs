@@ -33,6 +33,7 @@ public sealed partial class AppInstanceManager
                 reservedBytes = standbySlot.ChargedBytes;
                 standbySlot.Instance = null;
                 standbySlot.ChargedBytes = 0;
+                standbySlot.ReportLinearMemory(0);
                 ownsModule = group.ReleaseModuleOwner is not null;
             }
             else
@@ -69,7 +70,8 @@ public sealed partial class AppInstanceManager
                 }
             }
 
-            var actualBytes = ReadInstanceMemoryBytes(created, estimatedBytes);
+            var memory = ReadInstanceMemory(created, estimatedBytes);
+            var actualBytes = memory.ChargedBytes;
             var delta = actualBytes - reservedBytes;
             if (delta > 0)
             {
@@ -101,7 +103,7 @@ public sealed partial class AppInstanceManager
                 slot.LastUsedAt = now;
                 slot.ExpiresAt = ComputeExpiresAt(now, group.MaxAge);
                 slot.ChargedBytes = reservedBytes;
-                slot.LastMemoryBytes = actualBytes;
+                slot.ReportLinearMemory(memory.LinearBytes);
                 slot.Calls = 1;
                 group.Backoff.ConsecutiveFailures = 0;
                 group.Backoff.BackoffUntil = default;
@@ -317,9 +319,10 @@ public sealed partial class AppInstanceManager
         }
 
         var now = _time.GetUtcNow();
-        var memBytes = ReadInstanceMemoryBytes(lease.Instance, slot.ChargedBytes > 0 ? slot.ChargedBytes : group.EstimatedInstanceBytes);
-        var limitBytes = ReadInstanceMemoryLimitBytes(lease.Instance, group.MemoryLimitBytes);
-        var overMemoryThreshold = limitBytes > 0 && memBytes > (long)(limitBytes * _options.MemoryReplaceRatio);
+        var memory = ReadInstanceMemory(lease.Instance, slot.ChargedBytes > 0 ? slot.ChargedBytes : group.EstimatedInstanceBytes);
+        var memBytes = memory.ChargedBytes;
+        var limitBytes = ReadInstanceMemoryLimitBytes(lease.Instance, group.MemoryLimitBytes) - group.ReservedHeapBytes;
+        var overMemoryThreshold = limitBytes > 0 && memory.LinearBytes > (long)(limitBytes * _options.MemoryReplaceRatio);
 
         if (overMemoryThreshold)
         {
@@ -334,7 +337,6 @@ public sealed partial class AppInstanceManager
             if (TryReserveBudgetForSlot(group, delta, out var added))
             {
                 slot.ChargedBytes += added;
-                slot.LastMemoryBytes = memBytes;
             }
             else
             {
@@ -346,12 +348,9 @@ public sealed partial class AppInstanceManager
         {
             ReleaseBudgetBytes(group, -delta);
             slot.ChargedBytes = memBytes;
-            slot.LastMemoryBytes = memBytes;
         }
-        else
-        {
-            slot.LastMemoryBytes = memBytes;
-        }
+
+        slot.ReportLinearMemory(memory.LinearBytes);
 
         if (Volatile.Read(ref _shuttingDown) != 0)
         {

@@ -222,8 +222,18 @@ internal sealed partial class AppEdgeInvoker : IAppEdgeInvoker
         var method = TriggerMethod(trigger);
         var path = "/" + call.Export;
         var visitor = user is not null ? "user:" + user.Id : "system:" + trigger;
+        string? selector = null;
+        if (key.Preview is { } scope)
+        {
+            if (_releaseSelector is null)
+            {
+                return HostingError.Missing();
+            }
+            var id = scope.Id.Split('/')[0];
+            selector = id.Length == 64 ? id : AppPreviewAddress.Selector(id);
+        }
         var lookup = _releaseSelector is not null
-            ? await _releaseSelector.SelectAsync(key, previewVersion: null, visitor, tenant, cancellationToken).ConfigureAwait(false)
+            ? await _releaseSelector.SelectAsync(key with { Preview = null }, selector, visitor, tenant, cancellationToken).ConfigureAwait(false)
             : await _releaseCache.GetCurrentAsync(key, cancellationToken).ConfigureAwait(false);
         var entry = lookup switch
         {
@@ -236,9 +246,13 @@ internal sealed partial class AppEdgeInvoker : IAppEdgeInvoker
             return entry.Error;
         }
 
+        if (releaseEntry.Key != key)
+        {
+            return HostingError.Missing();
+        }
         if (_releaseWarmup is not null)
         {
-            releaseEntry = _releaseWarmup.SelectForServing(releaseEntry, previewVersion: null);
+            releaseEntry = _releaseWarmup.SelectForServing(releaseEntry, selector);
         }
 
         var release = releaseEntry.Release;
@@ -333,10 +347,17 @@ internal sealed partial class AppEdgeInvoker : IAppEdgeInvoker
             AppRouteUnavailable => null,
         };
         if (matched is null
-            || matched.Key != request.Key
+            || matched.Key != (request.Key with { Preview = null })
             || !string.Equals(matched.Mount, request.Mount, StringComparison.Ordinal))
         {
             return "tenant_access_revoked";
+        }
+
+        if (request.Key.Preview is not null && (_releaseSelector is null || matched.PreviewVersion is null ||
+            await _releaseSelector.SelectAsync(matched.Key, matched.PreviewVersion, "preview", matched.Tenant, cancellationToken).ConfigureAwait(false)
+                is not AppReleaseLookupEntry selected || selected.Key != request.Key))
+        {
+            return "preview_expired";
         }
 
         if (_servingGate is not null
@@ -369,7 +390,7 @@ internal sealed partial class AppEdgeInvoker : IAppEdgeInvoker
         }
 
         var activeManifest = request.Manifest;
-        if (_releaseCache.TryGetCached(request.Key, out var cachedRelease)
+        if (request.Key.Preview is null && _releaseCache.TryGetCached(request.Key, out var cachedRelease)
             && cachedRelease is not null
             && AppEdgeManifestCache.GetOrParse(cachedRelease.Release) is AppManifest latestManifest)
         {
@@ -472,7 +493,7 @@ internal sealed partial class AppEdgeInvoker : IAppEdgeInvoker
         CancellationToken cancellationToken)
     {
         var deadline = _time.GetUtcNow().AddMilliseconds(source.Manifest.Limits.TimeoutMs);
-        var traceSession = _traceRecorder?.BeginInvocation(source.Key, incomingTraceparent);
+        var traceSession = source.Key.Preview is null ? _traceRecorder?.BeginInvocation(source.Key, incomingTraceparent) : null;
         var trace = traceSession?.Trace ?? new AppTrace(fallbackTraceId);
         var traceId = traceSession?.TraceId ?? fallbackTraceId;
         var invocation = new AppInvocation(source.Key, source.Version, source.Manifest, trigger, user, tenant, deadline)

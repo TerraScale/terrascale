@@ -78,11 +78,6 @@ public static class RequestBodyLimits
             return AppReleaseLimits.MaxAssetIndexBytes;
         }
 
-        if (path.Equals("/app/_/apps/deploy", StringComparison.OrdinalIgnoreCase))
-        {
-            return HostingLimits.MaxComponentBytes + 64L * 1024;
-        }
-
         if (HttpMethods.IsPost(method) && IsFunctionVersionUploadPath(path))
         {
             return Features.Functions.VersionUpload.MaxBodyBytes;

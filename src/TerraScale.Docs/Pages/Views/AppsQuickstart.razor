@@ -10,9 +10,9 @@
     @foreach (var example in Examples)
     {
         <div class="ts-stack-sm" data-show="@($"$guest === '{example.Template}'")" style="@(example.Template == "go-web" ? null : "display: none")">
-            <CodeSnippet Title="Create and run locally" Language="Shell" Code="@($"ts app new hello-app --template {example.Template}\ncd hello-app\nts app dev")" />
+            <CodeSnippet Title="Create and run locally" Language="Shell" Code="@($"ts new hello-app --template {example.Template}\ncd hello-app\nts dev")" />
             <p>Open the URL printed by the CLI. Press Ctrl+C to stop the server.</p>
-            <p>Replace <code>@example.File</code> with the code below. Add the bindings in <a href="#example-settings">Example settings</a> and restart <code>ts app dev</code>.</p>
+            <p>Replace <code>@example.File</code> with the code below. Add the bindings in <a href="#example-settings">Example settings</a> and restart <code>ts dev</code>.</p>
             @if (example.Language == "Swift")
             {
                 <p>In <code>terrascale.dev.json</code>, prefix both <code>build</code> and <code>devBuild</code> commands with <code>TS_EXPORTS="on_queue_message on_job on_cron on_ws_connect"</code> followed by a space.</p>
@@ -26,13 +26,13 @@
     }
 </div>
 <DocsHeadingAnchor Level="3" Id="example-settings" Text="Example settings" />
-<p>Keep the starter’s writable <code>main</code> database. Add <code>"notes"</code> to the <code>collections</code> list in <code>terrascale.dev.json</code>. The CLI creates the collection when you run <code>ts app dev</code>. Merge these fields into <code>terrascale.app.json</code>. Create the <DocsLink Href="/docs/files">bucket</DocsLink> before uploading. Use your own bucket name, API host and browser origin.</p>
+<p>Keep the starter’s writable <code>main</code> database. Add <code>"notes"</code> to the <code>collections</code> list in <code>terrascale.dev.json</code>. The CLI creates the collection when you run <code>ts dev</code>. Merge these fields into <code>terrascale.app.json</code>. Create the <DocsLink Href="/docs/files">bucket</DocsLink> before uploading. Use your own bucket name, API host and browser origin.</p>
 <CodeSnippet Title="terrascale.app.json fields" Language="JSON" Code="@Bindings" />
 <p>Upload a public text file named <code>hello.txt</code> to the bound bucket for <code>GET /file</code>. Set the text secret <code>TOKEN</code> and replace the example URL in the code. <code>GET /status</code> returns the upstream status. The host adds the secret to the outgoing header.</p>
 <p>Try <code>GET /me</code> while signed out to see a 401 error. Open <code>/_auth/register</code> on the app host to create an account. Sign in at <code>/_auth/login</code> and send <code>POST /start</code>. The queue consumer and the delayed job each write a note. The cron writes one daily. Delivery can repeat, so use a stable event ID for writes that must happen once.</p>
 <p>Connect a WebSocket from an allowed origin to join the <code>notes</code> room. See <DocsLink Href="/docs/apps-realtime">Realtime</DocsLink> for publishing and receiving messages.</p>
 <p>When you’re ready, stop the local server. Check the target project and its bindings, then deploy from the app directory.</p>
-<CodeSnippet Title="Deploy and check the release" Language="Shell" Code="@("ts app deploy\nts app status hello-app")" />
+<CodeSnippet Title="Deploy and check the release" Language="Shell" Code="@("ts deploy\nts status hello-app")" />
 
 @code {
     private sealed record Example(string Language, string Template, string File, string Source, bool Preview = false);

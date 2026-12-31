@@ -119,6 +119,7 @@ public sealed partial class WebhookEventBridge
 
     private static DatabaseCreatedOpLogEvent? MapDatabaseCreated(OpLogEntry entry) =>
         ParseSnapshot(entry.Payload)?.Data is { } data
+        && (!data.TryGetValue("fork", out var fork) || fork.ValueKind != JsonValueKind.Object)
         && TryReadString(data, "project_id", out var projectId)
         && TryReadString(data, "name", out var name)
             ? new DatabaseCreatedOpLogEvent(projectId, new OpLogWebhookEvent(WebhookEventTypes.DatabaseCreated, new LifecycleEventData(Database: name)))

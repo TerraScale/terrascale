@@ -15,6 +15,9 @@ internal static class AppManagementAuditActions
     internal const string AppJobCancelled = "app_job.cancelled";
 }
 
+internal readonly record struct BindingUnavailable;
+internal readonly union BoundDatabaseOutcome(DatabaseInfo, DatabaseCopying, BindingUnavailable);
+
 internal static class AppManagementSupport
 {
     private static readonly SearchValues<char> ExportTailChars =
@@ -101,7 +104,7 @@ internal static class AppManagementSupport
         return AppManifestReader.Read(manifestJson, limits);
     }
 
-    internal static async ValueTask<DatabaseInfo?> ResolveBoundDatabaseAsync(
+    internal static async ValueTask<BoundDatabaseOutcome> ResolveBoundDatabaseAsync(
         SystemStore system,
         ServerConfig config,
         AppKey key,
@@ -113,12 +116,13 @@ internal static class AppManagementSupport
             || dbBinding.Tenant
             || string.IsNullOrEmpty(dbBinding.Name))
         {
-            return null;
+            return new BindingUnavailable();
         }
 
         var lookup = await system.GetDatabaseByNameAsync(key.ProjectId, dbBinding.Name, cancellationToken).ConfigureAwait(false);
         return lookup switch
         {
+            DatabaseInfo db when !DatabaseReadiness.IsReady(db) => new DatabaseCopying(),
             DatabaseInfo db when db.ProjectId == key.ProjectId
                 && db.Name == dbBinding.Name
                 && !db.IsPlatform
@@ -126,7 +130,7 @@ internal static class AppManagementSupport
                 && db.Tenant is null
                 && !db.Name.StartsWith(TenantIdentity.DatabasePrefix, StringComparison.Ordinal)
                 && DatabaseRegions.AllowsRegion(db.Regions, config.Region) => db,
-            DatabaseInfo or SystemNotFound or SystemStorageError => null,
+            DatabaseInfo or SystemNotFound or SystemStorageError => new BindingUnavailable(),
         };
     }
 

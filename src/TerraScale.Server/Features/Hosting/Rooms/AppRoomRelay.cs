@@ -190,7 +190,7 @@ public sealed partial class AppRoomRelay : IHostedService, IDisposable
 
         var wire = new RoomRelayMessage(
             key.ProjectId,
-            key.Name,
+            RoomWireValidation.WireName(key),
             message.Room,
             message.Name,
             message.Data.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null ? null : message.Data,
@@ -261,7 +261,7 @@ public sealed partial class AppRoomRelay : IHostedService, IDisposable
                     continue;
                 }
 
-                var key = new AppKey(wire.ProjectId, wire.App);
+                var key = RoomWireValidation.WireKey(wire.ProjectId, wire.App);
                 if (!RoomValidation.IsValidAppKey(key))
                 {
                     _metrics.RemoteRejectedInvalid();
@@ -375,7 +375,7 @@ public sealed partial class AppRoomRelay : IHostedService, IDisposable
         for (var i = 0; i < lists.Count; i++)
         {
             var entry = lists[i];
-            var key = new AppKey(entry.ProjectId, entry.App);
+            var key = RoomWireValidation.WireKey(entry.ProjectId, entry.App);
             if (!RoomValidation.IsValidAppKey(key))
             {
                 ignored += entry.Rooms.Count;

@@ -377,6 +377,19 @@ public sealed partial class WebhookEventBridge
             return new OutboxMore();
         }
 
+        long copiedThrough = 0;
+        if (database.StartsWith("fork_", StringComparison.Ordinal))
+        {
+            var found = await systemStore.GetDatabaseByNameAsync(projectId, database, cancellationToken);
+            if (found is not DatabaseInfo db || !DatabaseReadiness.IsReady(db))
+            {
+                return RetryLater(DatabaseReadiness.Message);
+            }
+            if (db.ForkNode == engine.NodeId)
+            {
+                copiedThrough = db.ForkHlc;
+            }
+        }
         var now = time.GetUtcNow();
         var floor = ReplayFloor(now);
         var deliveries = new List<NewWebhookDelivery>();
@@ -385,7 +398,7 @@ public sealed partial class WebhookEventBridge
         while (scanned < batch.Entries.Count && deliveries.Count < MaxDeliveriesPerPage)
         {
             var entry = batch.Entries[scanned++];
-            if (Admit(entry, floor) is { } occurredAt && MapProjectEntry(database, entry) is { } mapped)
+            if (entry.Hlc > copiedThrough && Admit(entry, floor) is { } occurredAt && MapProjectEntry(database, entry) is { } mapped)
             {
                 var from = deliveries.Count;
                 AddOpLogDeliveries(deliveries, project.OpLogHooks, projectId, entry, mapped, occurredAt);

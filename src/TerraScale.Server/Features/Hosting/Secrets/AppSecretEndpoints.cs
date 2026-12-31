@@ -5,12 +5,14 @@ using TerraScale.Hosting;
 using TerraScale.Server.Features.Databases;
 using TerraScale.Server.Features.Projects.Audit;
 using TerraScale.Server.Infrastructure;
+using TerraScale.Server.Features.Replication;
 
 namespace TerraScale.Server.Features.Hosting.Secrets;
 
 internal static class AppSecretEndpointSupport
 {
     internal const string CollectionRoute = "/projects/{projectId}/apps/{app}/secrets";
+    internal const string PreviewRoute = "/projects/{projectId}/apps/{app}/preview-secrets";
     internal const string ItemRoute = CollectionRoute + "/{name}";
     internal const string AuditActionSet = "app_secret.set";
     internal const string AuditActionDeleted = "app_secret.deleted";
@@ -41,9 +43,20 @@ internal static class AppSecretEndpointSupport
         }
 
         var key = new AppKey(granted.Project.Id, DatabaseAccess.RouteValue(context, "app"));
+        if (context.Request.Query.ContainsKey("preview"))
+        {
+            return AppEndpointSupport.Error(HostingError.Invalid("Use the preview-secrets route for preview values."));
+        }
+        var path = context.Request.Path.Value?.TrimEnd('/').Split('/') ?? [];
+        var offset = context.Request.RouteValues.ContainsKey("name") ? 2 : 1;
+        var preview = path.Length >= offset && path[^offset].Equals("preview-secrets", StringComparison.OrdinalIgnoreCase);
+        if (preview && context.RequestServices.GetRequiredService<FleetKeyAccess>().CheckPreviewUpgrade(context) is { } blocked)
+        {
+            return blocked;
+        }
         return await apps.GetAsync(key, cancellationToken) switch
         {
-            HostedAppInfo => await action(key, secrets),
+            HostedAppInfo => await action(preview ? key with { Preview = new AppPreviewScope("management", "preview") } : key, secrets),
             HostingError error => AppEndpointSupport.Error(error),
         };
     }
@@ -140,7 +153,7 @@ public sealed class ListAppSecretsEndpoint(RequestAuth auth, AppService? apps = 
 {
     public override void Configure()
     {
-        Get(AppSecretEndpointSupport.CollectionRoute);
+        Get(AppSecretEndpointSupport.CollectionRoute).Alias(AppSecretEndpointSupport.PreviewRoute);
         AuthenticateInHandler();
         Tags("Apps");
         Summary("List app secrets");
@@ -166,7 +179,7 @@ public sealed class GetAppSecretEndpoint(RequestAuth auth, AppService? apps = nu
 {
     public override void Configure()
     {
-        Get(AppSecretEndpointSupport.ItemRoute);
+        Get(AppSecretEndpointSupport.ItemRoute).Alias(AppSecretEndpointSupport.PreviewRoute + "/{name}");
         AuthenticateInHandler();
         Tags("Apps");
         Summary("Get app secret metadata");
@@ -192,7 +205,7 @@ public sealed class PutAppSecretEndpoint(RequestAuth auth, AuditStore audit, App
 {
     public override void Configure()
     {
-        Put(AppSecretEndpointSupport.ItemRoute);
+        Put(AppSecretEndpointSupport.ItemRoute).Alias(AppSecretEndpointSupport.PreviewRoute + "/{name}");
         AuthenticateInHandler();
         Tags("Apps");
         Summary("Set an app secret");
@@ -228,6 +241,7 @@ public sealed class PutAppSecretEndpoint(RequestAuth auth, AuditStore audit, App
                         AppSecretEndpointSupport.AuditTarget,
                         $"{key.Name}/{saved.Name}",
                         AuditStore.Details(
+                            ("preview", saved.Preview.ToString()),
                             ("kind", saved.Kind),
                             ("version", saved.Version.ToString(System.Globalization.CultureInfo.InvariantCulture)),
                             ("byte_length", saved.ByteLength.ToString(System.Globalization.CultureInfo.InvariantCulture)),
@@ -247,7 +261,7 @@ public sealed class DeleteAppSecretEndpoint(RequestAuth auth, AuditStore audit, 
 {
     public override void Configure()
     {
-        Delete(AppSecretEndpointSupport.ItemRoute);
+        Delete(AppSecretEndpointSupport.ItemRoute).Alias(AppSecretEndpointSupport.PreviewRoute + "/{name}");
         AuthenticateInHandler();
         Tags("Apps");
         Summary("Delete an app secret");
@@ -273,7 +287,7 @@ public sealed class DeleteAppSecretEndpoint(RequestAuth auth, AuditStore audit, 
                     AppSecretEndpointSupport.AuditActionDeleted,
                     AppSecretEndpointSupport.AuditTarget,
                     $"{key.Name}/{deleted.Name}",
-                    AuditStore.Details(("name", deleted.Name))),
+                    AuditStore.Details(("name", deleted.Name), ("preview", (key.Preview is not null).ToString()))),
                 HostingError error => AppEndpointSupport.Error(error),
             };
         }, cancellationToken);

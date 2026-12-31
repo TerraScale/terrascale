@@ -28,6 +28,9 @@ internal sealed class AppRolloutsFeature : IAppHostingFeature
     {
         ArgumentNullException.ThrowIfNull(services);
         services.TryAddSingleton<AppRolloutStore>();
+        services.TryAddSingleton<PreviewDataService>();
+        services.TryAddSingleton<PreviewForkCleanup>();
+        services.TryAddSingleton<CleanupPreviewData>(sp => sp.GetRequiredService<PreviewForkCleanup>().ReleaseAsync);
         services.TryAddSingleton<AppRolloutCache>();
         services.TryAddSingleton<AppRolloutService>();
         services.TryAddSingleton<AppCallWindowTracker>();

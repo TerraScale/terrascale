@@ -16,6 +16,7 @@ public sealed record WasmtimeEngineOptions
     public bool EnableSimd { get; init; } = true;
     public bool EnableBulkMemory { get; init; } = true;
     public bool EnableMultiValue { get; init; } = true;
+    public bool EnableExceptionProfile { get; init; }
     public bool ConsumeFuel { get; init; }
     public bool UsePoolingAllocator { get; init; }
     public uint PoolingTotalInstances { get; init; } = 64;
@@ -36,7 +37,15 @@ public sealed partial class WasmtimeEngine : IDisposable
     private int disposed;
 
     public WasmtimeEngine(WasmtimeEngineOptions? options = null)
+        : this(options, false)
     {
+    }
+
+    internal bool UsesExceptions { get; }
+
+    internal WasmtimeEngine(WasmtimeEngineOptions? options, bool exceptions)
+    {
+        UsesExceptions = exceptions;
         Options = options ?? new WasmtimeEngineOptions();
         if (Options.EpochTickMs <= 0)
         {
@@ -56,7 +65,7 @@ public sealed partial class WasmtimeEngine : IDisposable
         }
 
         epochTickMs = Options.EpochTickMs;
-        ConfigFingerprint = BuildConfigFingerprint(Options);
+        ConfigFingerprint = BuildConfigFingerprint(Options) + (exceptions ? ";exceptions=1;gc-support=1" : string.Empty);
         CpuFingerprint = BuildCpuFingerprint();
 
         var config = WasmtimeNative.ConfigNew();
@@ -86,7 +95,7 @@ public sealed partial class WasmtimeEngine : IDisposable
             WasmtimeNative.ConfigWasmTailCallSet(config, false);
             WasmtimeNative.ConfigWasmFunctionReferencesSet(config, false);
             WasmtimeNative.ConfigWasmGcSet(config, false);
-            WasmtimeNative.ConfigGcSupportSet(config, false);
+            WasmtimeNative.ConfigGcSupportSet(config, exceptions);
             WasmtimeNative.ConfigWasmReferenceTypesSet(config, true);
             WasmtimeNative.ConfigWasmSimdSet(config, Options.EnableSimd);
             WasmtimeNative.ConfigWasmRelaxedSimdSet(config, false);
@@ -95,7 +104,7 @@ public sealed partial class WasmtimeEngine : IDisposable
             WasmtimeNative.ConfigWasmMultiMemorySet(config, false);
             WasmtimeNative.ConfigWasmMemory64Set(config, false);
             WasmtimeNative.ConfigWasmWideArithmeticSet(config, false);
-            WasmtimeNative.ConfigWasmExceptionsSet(config, false);
+            WasmtimeNative.ConfigWasmExceptionsSet(config, exceptions);
             WasmtimeNative.ConfigWasmCustomPageSizesSet(config, false);
             WasmtimeNative.ConfigWasmCompactImportsSet(config, false);
             WasmtimeNative.ConfigWasmStackSwitchingSet(config, false);

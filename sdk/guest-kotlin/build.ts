@@ -11,7 +11,7 @@ if(!entry)throw Error("Usage: bun build.ts Main.kt [app.wasm] [--watch] [exports
 const resident=flags.includes("--resident")
 if(resident){
   const parent=Number(process.env.TS_COMPILER_PARENT)
-  if(!parent)throw Error("Use ts app dev for resident compilation")
+  if(!parent)throw Error("Use ts dev for resident compilation")
   setInterval(()=>{try{process.kill(parent,0)}catch{process.exit(1)}},500).unref()
 }
 const kotlin=resolve(dirname(realpathSync(Bun.which("kotlinc-js")!)),"..")

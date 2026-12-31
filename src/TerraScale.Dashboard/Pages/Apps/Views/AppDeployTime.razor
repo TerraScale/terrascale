@@ -1,0 +1,29 @@
+@using TerraScale.Dashboard.Pages.Apps.Models
+
+@if (Timings is { } timing)
+{
+    string[] parts =
+    [
+        timing.BuildCached == true ? "Build cached" : $"Build {Format(timing.BuildMs)}",
+        $"Upload {Format(timing.UploadMs)}",
+        $"Activate {AppFormat.Duration(timing.ActivateMs)}",
+    ];
+
+    <details>
+        <summary class="mono tabular-nums ts-nowrap" style="cursor: pointer" title="@string.Join(" · ", parts)">@AppFormat.Duration(timing.TotalMs)</summary>
+        @foreach (var part in parts)
+        {
+            <div class="ts-hint ts-nowrap">@part</div>
+        }
+    </details>
+}
+else
+{
+    <span class="muted">—</span>
+}
+
+@code {
+    [Parameter] public AppReleaseTimings? Timings { get; set; }
+
+    private static string Format(long? ms) => ms is { } value ? AppFormat.Duration(value) : "—";
+}

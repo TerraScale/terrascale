@@ -26,7 +26,7 @@ internal static class FunctionsCommand
             ts functions secrets set NAME [VALUE] [--env ENV] [--json]
             ts functions secrets delete NAME [--env ENV] [--yes] [--json]
 
-            Set TS_API_URL, TS_PROJECT_ID and TS_API_KEY (or TS_OWNER_TOKEN) for remote commands.
+            Run ts login. In CI, set TS_API_URL, TS_PROJECT_ID and TS_API_KEY.
             Omit VALUE in secrets set to read the secret from stdin instead of command arguments.
             JavaScript functions are in Alpha. Deploy uploads manifest.json and build/index.js.
             """);
@@ -205,10 +205,12 @@ internal static class FunctionsCommand
 
     private static async Task<int> DeployAsync(string folder, Dictionary<string, string> options, bool json, CancellationToken ct)
     {
-        if (!Program.TryReadRemote(out var endpoint, out var projectId, out var token))
+        var (connection, exit) = await Program.RemoteAsync(json, ct);
+        if (connection is null)
         {
-            return Program.Error("Set TS_API_URL (HTTPS or loopback HTTP), TS_PROJECT_ID and TS_API_KEY.", json, "configuration");
+            return exit;
         }
+        var (endpoint, projectId, token) = connection;
 
         var (dir, config, error) = await LoadConfigAsync(folder, options.GetValueOrDefault("--name"), ct);
         if (error is not null || config is null)
@@ -331,10 +333,12 @@ internal static class FunctionsCommand
 
     private static async Task<int> LogsAsync(string? target, Dictionary<string, string> options, bool json, CancellationToken ct)
     {
-        if (!Program.TryReadRemote(out var endpoint, out var projectId, out var token))
+        var (connection, exit) = await Program.RemoteAsync(json, ct);
+        if (connection is null)
         {
-            return Program.Error("Set TS_API_URL (HTTPS or loopback HTTP), TS_PROJECT_ID and TS_API_KEY.", json, "configuration");
+            return exit;
         }
+        var (endpoint, projectId, token) = connection;
 
         var fnName = target;
         if (fnName is null)
@@ -487,10 +491,12 @@ internal static class FunctionsCommand
             positionals.Add(arg);
         }
 
-        if (!Program.TryReadRemote(out var endpoint, out var projectId, out var token))
+        var (connection, exit) = await Program.RemoteAsync(json, ct);
+        if (connection is null)
         {
-            return Program.Error("Set TS_API_URL (HTTPS or loopback HTTP), TS_PROJECT_ID and TS_API_KEY.", json, "configuration");
+            return exit;
         }
+        var (endpoint, projectId, token) = connection;
 
         using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
         http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
@@ -525,6 +531,10 @@ internal static class FunctionsCommand
         if (sub == "set" && positionals.Count is 1 or 2)
         {
             var secretName = positionals[0];
+            if (positionals.Count == 1 && !Console.IsInputRedirected && !Program.Interactive(json))
+            {
+                return Program.Error("Pipe the secret value on stdin.", json);
+            }
             var secretValue = positionals.Count == 2 ? positionals[1] : (await Console.In.ReadToEndAsync(ct)).TrimEnd('\r', '\n');
             if (secretValue.Length == 0)
             {

@@ -25,6 +25,8 @@ public static class HostingLimits
 
 public sealed record AppKey(string ProjectId, string Name)
 {
+    [System.Text.Json.Serialization.JsonIgnore]
+    public AppPreviewScope? Preview { get; init; }
     public string Id => $"{ProjectId}_{Name}";
 }
 
@@ -45,7 +47,6 @@ public sealed record AppDatabase(string Name, string Id, bool ReadOnly);
 public sealed record AppRelease(string Version, DateTimeOffset CreatedAt, int Bytes, AppDatabase? Database = null);
 public sealed record HostedAppInfo(string ProjectId, string Name, string Url, string Version, DateTimeOffset UpdatedAt, IReadOnlyList<AppRelease> Releases);
 public sealed record HostedAppList(IReadOnlyList<HostedAppInfo> Items);
-public sealed record DeployAppRequest(byte[] Component, string? ExpectedVersion = null, string? Database = null, bool ReadOnly = false, bool CreateOnly = false);
 public sealed record InvokeAppRequest(string Path, string Body, string? ExpectedVersion = null);
 public sealed record InvokeAppResponse(int Status, string Body, string Format, string Version);
 public sealed record RollbackAppRequest(string? Version = null, string? ExpectedVersion = null);

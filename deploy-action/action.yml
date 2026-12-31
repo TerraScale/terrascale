@@ -1,0 +1,40 @@
+name: Deploy TerraScale
+description: Deploy production and manage pull request previews with GitHub OIDC
+inputs:
+  app:
+    description: TerraScale app name
+    required: true
+  language:
+    description: App language for the toolchain cache
+    required: true
+  directory:
+    description: App directory relative to the repository
+    default: '.'
+  version:
+    description: Exact CLI release
+    default: '0.7.0'
+runs:
+  using: composite
+  steps:
+    - if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.id != github.event.repository.id
+      shell: bash
+      run: echo "Skipping preview. GitHub does not provide a deployment token to fork pull requests."
+    - if: github.event_name == 'push' || github.event.pull_request.head.repo.id == github.event.repository.id
+      id: install
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+      run: bash "$GITHUB_ACTION_PATH/install.sh"
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      if: steps.install.outputs.cli != '' && github.event.action != 'closed'
+      with:
+        path: ~/.cache/terrascale
+        key: terrascale-${{ runner.os }}-${{ runner.arch }}-${{ inputs.language }}-${{ inputs.version }}-${{ hashFiles('**/*.lock', '**/*.lockb', '**/*-lock.json', '**/packages.lock.json', '**/go.sum', '**/Package.resolved', '**/requirements*.txt', '**/pnpm-lock.yaml', '**/build.zig.zon') }}
+    - if: steps.install.outputs.cli != ''
+      shell: bash
+      env:
+        ACTION_CLI: ${{ steps.install.outputs.cli }}
+        ACTION_DIRECTORY: ${{ inputs.directory }}
+        TERRASCALE_ACTION_APP: ${{ inputs.app }}
+        COMMENT_TOKEN: ${{ github.token }}
+      run: node "$GITHUB_ACTION_PATH/deploy.mjs"

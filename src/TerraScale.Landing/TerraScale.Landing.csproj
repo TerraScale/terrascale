@@ -6,6 +6,7 @@
     <StaticWebAssetBasePath>/</StaticWebAssetBasePath>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="../../scripts/install.sh;../../scripts/install.ps1" LogicalName="%(Filename)%(Extension)" />
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>
   <ItemGroup>

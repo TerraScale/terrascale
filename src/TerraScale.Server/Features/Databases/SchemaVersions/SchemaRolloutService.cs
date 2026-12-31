@@ -185,6 +185,7 @@ public sealed partial class SchemaRolloutService(
         var lookup = await systemStore.GetDatabaseByNameAsync(projectId, name, cancellationToken);
         return lookup switch
         {
+            DatabaseInfo database when !DatabaseReadiness.IsReady(database) => Item(name, SchemaRolloutStates.Blocked, [], DatabaseReadiness.Message),
             DatabaseInfo database when !DatabaseRegions.AllowsRegion(database.Regions, config.Region) => Item(
                 name,
                 SchemaRolloutStates.Failed,

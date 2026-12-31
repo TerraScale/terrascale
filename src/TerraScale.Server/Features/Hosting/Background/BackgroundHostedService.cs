@@ -10,6 +10,7 @@ namespace TerraScale.Server.Features.Hosting.Background;
 
 internal sealed partial class BackgroundHostedService : BackgroundService
 {
+    private readonly SystemStore _system;
     private readonly IBackgroundAppSource _appSource;
     private readonly IBackgroundCluster _cluster;
     private readonly DocumentEngine _engine;
@@ -35,6 +36,7 @@ internal sealed partial class BackgroundHostedService : BackgroundService
     private CancellationToken _stoppingToken;
 
     public BackgroundHostedService(
+        SystemStore system,
         IBackgroundAppSource appSource,
         IBackgroundCluster cluster,
         IBackgroundQueueSource queueSource,
@@ -54,6 +56,7 @@ internal sealed partial class BackgroundHostedService : BackgroundService
         IBackgroundTenancy? tenancy = null,
         IBackgroundReleaseResolver? releaseResolver = null)
     {
+        _system = system;
         _appSource = appSource;
         _cluster = cluster;
         _engine = engine;
@@ -208,6 +211,15 @@ internal sealed partial class BackgroundHostedService : BackgroundService
                 }
 
                 engineKey = SystemStore.ResolveEngineKey(snapshot.Key.ProjectId, dbName);
+            }
+
+            var boundName = BackgroundAppSource.ResolveDatabaseName(snapshot.Manifest, q.Database);
+            if (string.IsNullOrEmpty(boundName)
+                || await _system.GetDatabaseByNameAsync(snapshot.Key.ProjectId, boundName, cancellationToken).ConfigureAwait(false) is not DatabaseInfo record
+                || !DatabaseReadiness.IsReady(record)
+                || !string.Equals(engineKey, SystemStore.ResolveEngineKey(snapshot.Key.ProjectId, record.Name), StringComparison.Ordinal))
+            {
+                continue;
             }
 
             result.Add(new BackgroundQueueTarget(

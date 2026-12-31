@@ -565,6 +565,11 @@ public sealed partial class SystemStore(
         new(ConsistencyEpochField, FieldType.Whole),
         new(KindField, FieldType.Text),
         new(UseField, FieldType.Text),
+        new("fork", FieldType.Json),
+        new("fork_lease", FieldType.Text),
+        new("fork_node", FieldType.Text),
+        new("fork_sequence", FieldType.Text),
+        new("fork_hlc", FieldType.Text),
     ];
 
     internal const string FirstDatabaseField = "first_of_project";
@@ -579,6 +584,8 @@ public sealed partial class SystemStore(
         new("db_tenant_state", ["project_id", "tenant_state", "name"]),
         new("db_tenant_scope", ["project_id", "tenant_environment", "tenant_service", "name"]),
         new("db_tenant_logical_name", ["project_id", "tenant_name", "name"]),
+        new("db_fork_cleanup", ["fork_node", "fork_lease"]),
+        new("db_fork_project", ["project_id", "fork_lease"]),
         new("db_first_run", [FirstDatabaseField], Unique: true),
     ];
 
@@ -726,33 +733,6 @@ public sealed partial class SystemStore(
 
     private static ApiKeyInfo ToApiKeyInfo(StoredDocument doc) =>
         new(doc.Id, GetString(doc, "project_id"), GetString(doc, "name"), GetString(doc, "prefix"), doc.CreatedAt);
-
-    internal static DatabaseInfo ToDatabaseInfo(StoredDocument doc)
-    {
-        var projectId = GetString(doc, "project_id");
-        var name = GetString(doc, "name");
-        return new(doc.Id, projectId, name, doc.CreatedAt)
-        {
-            IsPlatform = PlatformIdentity.IsProtectedDatabase(projectId, name),
-            Regions = GetStringArray(doc, RegionsField),
-            Use = GetOptionalString(doc, UseField),
-            Consistency = GetOptionalString(doc, ConsistencyField) is { } consistency && Features.Consistency.DatabaseConsistency.IsKnown(consistency)
-                ? consistency
-                : Features.Consistency.DatabaseConsistency.Eventual,
-            ConsistencyEpoch = doc.Data.TryGetValue(ConsistencyEpochField, out var changed) && changed.ValueKind == JsonValueKind.Number && changed.TryGetInt64(out var epoch) ? epoch : 0,
-            IsUserPool = string.Equals(GetOptionalString(doc, KindField), Features.UserPools.PoolNames.Kind, StringComparison.Ordinal),
-            Tenant = GetOptionalString(doc, "tenant_id") is { Length: > 0 } tenantId
-                ? new TenantDatabaseBinding(
-                    tenantId,
-                    GetString(doc, "tenant_name"),
-                    GetString(doc, "tenant_environment"),
-                    GetString(doc, "tenant_service"),
-                    GetOptionalString(doc, "tenant_template"),
-                    doc.Data.TryGetValue("tenant_version", out var version) && version.ValueKind == JsonValueKind.Number && version.TryGetInt32(out var value) ? value : null,
-                    GetString(doc, "tenant_state"))
-                : null,
-        };
-    }
 
     private static IReadOnlyList<string> GetStringArray(StoredDocument doc, string field)
     {

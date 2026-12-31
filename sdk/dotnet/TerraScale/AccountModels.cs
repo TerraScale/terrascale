@@ -199,6 +199,9 @@ public sealed record DatabaseDetails(
     long MaxHlc,
     long RestoreEpoch)
 {
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public DatabaseFork? Fork { get; init; }
+
     public IReadOnlyList<string> Regions { get; init; } = [];
 
     public string Consistency { get; init; } = DatabaseConsistency.Eventual;

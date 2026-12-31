@@ -20,6 +20,9 @@ public sealed record DatabaseDetailsResponse(
     IReadOnlyList<string> Regions)
 {
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public DatabaseFork? Fork { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public TenantDatabaseBinding? Tenant { get; init; }
 
     public string Consistency { get; init; } = Features.Consistency.DatabaseConsistency.Eventual;
@@ -69,6 +72,7 @@ public sealed class GetDatabaseEndpoint(
                 info.RestoreEpoch,
                 DatabaseRegions.EffectiveRegions(db.Database.Regions, DatabaseRegions.KnownRegions(config, discovery)))
             {
+                Fork = db.Database.Fork,
                 Tenant = db.Database.Tenant,
                 Consistency = db.Database.Consistency,
             },

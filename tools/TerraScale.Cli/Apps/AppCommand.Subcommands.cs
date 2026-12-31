@@ -12,9 +12,9 @@ internal static partial class AppCommand
         if (args.Length == 0 || args[0] is "list")
         {
             var slice = args.Length > 0 ? args[1..] : args;
-            if (!TryParseArgs(slice, ["json"], ["name"], out var listPos, out var listOpts, out var listErr) || listPos.Count > 1)
+            if (!TryParseArgs(slice, ["json", "preview"], ["name"], out var listPos, out var listOpts, out var listErr) || listPos.Count > 1)
             {
-                return AppCliOutput.WriteError(listErr ?? "Run ts app secrets list [app] [--name APP] [--json].", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
+                return AppCliOutput.WriteError(listErr ?? "Run ts secrets list [app] [--name APP] [--json].", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
             }
 
             var listApp = await ResolveAppNameAsync(listPos.FirstOrDefault(), listOpts.GetValueOrDefault("--name"), json, ct).ConfigureAwait(false);
@@ -23,14 +23,14 @@ internal static partial class AppCommand
                 return AppExitCodes.Usage;
             }
 
-            if (!TryConnect(json, out var listClient, out var listProject, out var listExit))
+            var (listClient, listProject, _, listExit) = await ConnectAsync(".", json, ct);
+            if (listClient is null)
             {
                 return listExit;
             }
-
             using (listClient)
             {
-                return await AppManageCommands.SecretsListAsync(listClient.Apps, listProject, listApp, json, ct).ConfigureAwait(false);
+                return await AppManageCommands.SecretsListAsync(listClient.Apps, listProject, listApp, json, listOpts.ContainsKey("--preview"), ct).ConfigureAwait(false);
             }
         }
 
@@ -38,9 +38,9 @@ internal static partial class AppCommand
         var tail = args[1..];
         if (action == "get")
         {
-            if (!TryParseArgs(tail, ["json"], ["name"], out var pos, out var opts, out var err) || pos.Count is < 1 or > 2)
+            if (!TryParseArgs(tail, ["json", "preview"], ["name"], out var pos, out var opts, out var err) || pos.Count is < 1 or > 2)
             {
-                return AppCliOutput.WriteError(err ?? "Run ts app secrets get NAME [app] [--name APP] [--json].", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
+                return AppCliOutput.WriteError(err ?? "Run ts secrets get NAME [app] [--name APP] [--json].", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
             }
 
             var appName = await ResolveAppNameAsync(pos.Count == 2 ? pos[1] : null, opts.GetValueOrDefault("--name"), json, ct).ConfigureAwait(false);
@@ -49,14 +49,14 @@ internal static partial class AppCommand
                 return AppExitCodes.Usage;
             }
 
-            if (!TryConnect(json, out var client, out var projectId, out var exit))
+            var (client, projectId, _, exit) = await ConnectAsync(".", json, ct);
+            if (client is null)
             {
                 return exit;
             }
-
             using (client)
             {
-                return await AppManageCommands.SecretsGetAsync(client.Apps, projectId, appName, pos[0], json, ct).ConfigureAwait(false);
+                return await AppManageCommands.SecretsGetAsync(client.Apps, projectId, appName, pos[0], json, opts.ContainsKey("--preview"), ct).ConfigureAwait(false);
             }
         }
 
@@ -67,9 +67,16 @@ internal static partial class AppCommand
                 return AppCliOutput.WriteError("Never pass secret values or passwords as CLI arguments; they leak into shell history. Use --stdin, --file, or the hidden prompt (and --password-file or --password-stdin for pkcs12).", json, "insecure_argument", exitCode: AppExitCodes.Usage);
             }
 
-            if (!TryParseArgs(tail, ["json", "stdin", "password-stdin"], ["name", "kind", "file", "password-file"], out var pos, out var opts, out var err) || pos.Count is < 1 or > 2)
+            if (!TryParseArgs(tail, ["json", "preview", "stdin", "password-stdin"], ["name", "kind", "file", "password-file"], out var pos, out var opts, out var err) || pos.Count is < 1 or > 2)
             {
-                return AppCliOutput.WriteError(err ?? "Run ts app secrets set NAME [app] [--name APP] [--kind text|pem|pkcs12] [--file PATH | --stdin] [--password-file PATH | --password-stdin] [--json].", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
+                return AppCliOutput.WriteError(err ?? "Run ts secrets set NAME [app] [--name APP] [--kind text|pem|pkcs12] [--file PATH | --stdin] [--password-file PATH | --password-stdin] [--json].", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
+            }
+
+            if (!Program.Interactive(json) && !Console.IsInputRedirected &&
+                (!opts.ContainsKey("--file") && !opts.ContainsKey("--stdin") ||
+                 opts.GetValueOrDefault("--kind") == "pkcs12" && !opts.ContainsKey("--password-file") && !opts.ContainsKey("--password-stdin")))
+            {
+                return AppCliOutput.WriteError("Use --file or --stdin and supply a password file for pkcs12.", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
             }
 
             var appName = await ResolveAppNameAsync(pos.Count == 2 ? pos[1] : null, opts.GetValueOrDefault("--name"), json, ct).ConfigureAwait(false);
@@ -78,11 +85,11 @@ internal static partial class AppCommand
                 return AppExitCodes.Usage;
             }
 
-            if (!TryConnect(json, out var client, out var projectId, out var exit))
+            var (client, projectId, _, exit) = await ConnectAsync(".", json, ct);
+            if (client is null)
             {
                 return exit;
             }
-
             using (client)
             {
                 return await AppManageCommands.SecretsSetAsync(
@@ -96,15 +103,15 @@ internal static partial class AppCommand
                     opts.GetValueOrDefault("--password-file"),
                     opts.ContainsKey("--password-stdin"),
                     json,
-                    ct).ConfigureAwait(false);
+                    opts.ContainsKey("--preview"), ct).ConfigureAwait(false);
             }
         }
 
         if (action is "delete" or "rm")
         {
-            if (!TryParseArgs(tail, ["json", "yes"], ["name"], out var pos, out var opts, out var err) || pos.Count is < 1 or > 2)
+            if (!TryParseArgs(tail, ["json", "preview", "yes"], ["name"], out var pos, out var opts, out var err) || pos.Count is < 1 or > 2)
             {
-                return AppCliOutput.WriteError(err ?? "Run ts app secrets delete NAME [app] [--name APP] --yes [--json].", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
+                return AppCliOutput.WriteError(err ?? "Run ts secrets delete NAME [app] [--name APP] --yes [--json].", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
             }
 
             if (!opts.ContainsKey("--yes"))
@@ -118,14 +125,14 @@ internal static partial class AppCommand
                 return AppExitCodes.Usage;
             }
 
-            if (!TryConnect(json, out var client, out var projectId, out var exit))
+            var (client, projectId, _, exit) = await ConnectAsync(".", json, ct);
+            if (client is null)
             {
                 return exit;
             }
-
             using (client)
             {
-                return await AppManageCommands.SecretsDeleteAsync(client.Apps, projectId, appName, pos[0], json, ct).ConfigureAwait(false);
+                return await AppManageCommands.SecretsDeleteAsync(client.Apps, projectId, appName, pos[0], json, opts.ContainsKey("--preview"), ct).ConfigureAwait(false);
             }
         }
 
@@ -137,7 +144,7 @@ internal static partial class AppCommand
         var json = args.Contains("--json", StringComparer.Ordinal);
         if (!TryParseArgs(args, ["json", "follow", "-f"], ["name", "limit", "level", "kind", "cursor", "tenant"], out var pos, out var opts, out var err) || pos.Count > 1)
         {
-            return AppCliOutput.WriteError(err ?? "Run ts app logs [app] [--name APP] [-f|--follow] [--tenant ID] [--limit N] [--level debug|info|warn|error] [--kind request|guest] [--cursor CURSOR] [--json].", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
+            return AppCliOutput.WriteError(err ?? "Run ts logs [app] [--name APP] [-f|--follow] [--tenant ID] [--limit N] [--level debug|info|warn|error] [--kind request|guest] [--cursor CURSOR] [--json].", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
         }
 
         int? limit = null;
@@ -167,7 +174,8 @@ internal static partial class AppCommand
             return AppExitCodes.Usage;
         }
 
-        if (!TryConnect(json, out var client, out var projectId, out var exit))
+        var (client, projectId, _, exit) = await ConnectAsync(".", json, ct);
+        if (client is null)
         {
             return exit;
         }
@@ -187,161 +195,12 @@ internal static partial class AppCommand
         }
     }
 
-    private static async Task<int> RunPreviewAsync(string[] args, CancellationToken ct)
-    {
-        var json = args.Contains("--json", StringComparer.Ordinal);
-        if (args.Length > 0 && args[0] == "list")
-        {
-            if (!TryParseArgs(args[1..], ["json"], ["name"], out var pos, out var opts, out var err) || pos.Count > 1)
-            {
-                return AppCliOutput.WriteError(err ?? "Run ts app preview list [app] [--name APP] [--json].", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
-            }
-
-            var appName = await ResolveAppNameAsync(pos.FirstOrDefault(), opts.GetValueOrDefault("--name"), json, ct).ConfigureAwait(false);
-            if (appName is null)
-            {
-                return AppExitCodes.Usage;
-            }
-
-            if (!TryConnect(json, out var client, out var projectId, out var exit))
-            {
-                return exit;
-            }
-
-            using (client)
-            {
-                return await AppManageCommands.PreviewsListAsync(client.Apps, projectId, appName, json, ct).ConfigureAwait(false);
-            }
-        }
-
-        if (args.Length > 0 && args[0] == "get")
-        {
-            if (!TryParseArgs(args[1..], ["json"], ["name"], out var pos, out var opts, out var err) || pos.Count is < 1 or > 2)
-            {
-                return AppCliOutput.WriteError(err ?? "Run ts app preview get VERSION [app] [--name APP] [--json].", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
-            }
-
-            var appName = await ResolveAppNameAsync(pos.Count == 2 ? pos[1] : null, opts.GetValueOrDefault("--name"), json, ct).ConfigureAwait(false);
-            if (appName is null)
-            {
-                return AppExitCodes.Usage;
-            }
-
-            if (!TryConnect(json, out var client, out var projectId, out var exit))
-            {
-                return exit;
-            }
-
-            using (client)
-            {
-                return await AppManageCommands.PreviewGetAsync(client.Apps, projectId, appName, pos[0], json, ct).ConfigureAwait(false);
-            }
-        }
-
-        if (args.Length > 0 && args[0] is "delete" or "rm")
-        {
-            if (!TryParseArgs(args[1..], ["json", "yes"], ["name"], out var pos, out var opts, out var err) || pos.Count is < 1 or > 2)
-            {
-                return AppCliOutput.WriteError(err ?? "Run ts app preview delete VERSION [app] [--name APP] --yes [--json].", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
-            }
-
-            if (!opts.ContainsKey("--yes"))
-            {
-                return AppCliOutput.WriteError("Deleting a preview removes its URL. Pass --yes to confirm.", json, "confirmation_required", exitCode: AppExitCodes.Usage);
-            }
-
-            var appName = await ResolveAppNameAsync(pos.Count == 2 ? pos[1] : null, opts.GetValueOrDefault("--name"), json, ct).ConfigureAwait(false);
-            if (appName is null)
-            {
-                return AppExitCodes.Usage;
-            }
-
-            if (!TryConnect(json, out var client, out var projectId, out var exit))
-            {
-                return exit;
-            }
-
-            using (client)
-            {
-                return await AppManageCommands.PreviewDeleteAsync(client.Apps, projectId, appName, pos[0], json, ct).ConfigureAwait(false);
-            }
-        }
-
-        var slice = args.Length > 0 && args[0] == "create" ? args[1..] : args;
-        var dbOverrides = new Dictionary<string, string>(StringComparer.Ordinal);
-        var bucketOverrides = new Dictionary<string, string>(StringComparer.Ordinal);
-        var filtered = new List<string>(slice.Length);
-        for (var i = 0; i < slice.Length; i++)
-        {
-            var token = slice[i];
-            Program.SplitOption(token, out var flag, out var inline);
-            if (flag is "--db" or "--bucket")
-            {
-                string value;
-                if (inline is not null)
-                {
-                    value = inline;
-                }
-                else if (i + 1 < slice.Length)
-                {
-                    value = slice[++i];
-                }
-                else
-                {
-                    return AppCliOutput.WriteError($"Option '{flag}' requires BINDING=NAME.", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
-                }
-
-                var eq = value.IndexOf('=');
-                if (eq <= 0 || eq == value.Length - 1)
-                {
-                    return AppCliOutput.WriteError($"Option '{flag}' must use BINDING=NAME.", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
-                }
-
-                var target = flag == "--db" ? dbOverrides : bucketOverrides;
-                target[value[..eq]] = value[(eq + 1)..];
-                continue;
-            }
-
-            filtered.Add(token);
-        }
-
-        if (!TryParseArgs([.. filtered], ["json", "no-build"], ["name", "wasm", "expected-version"], out var createPos, out var createOpts, out var createErr) || createPos.Count > 1)
-        {
-            return AppCliOutput.WriteError(createErr ?? "Run ts app preview [create] [folder] [--name APP] [--wasm FILE] [--no-build] [--db BIND=NAME] [--bucket BIND=NAME] [--expected-version SHA] [--json].", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
-        }
-
-        var expected = createOpts.GetValueOrDefault("--expected-version");
-        if (expected is not null && !HostingOrigins.IsValidVersion(expected))
-        {
-            return AppCliOutput.WriteError("Option --expected-version must be a 64-character lowercase SHA-256.", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
-        }
-
-        if (!TryConnect(json, out var createClient, out var createProject, out var createExit))
-        {
-            return createExit;
-        }
-
-        using (createClient)
-        {
-            var req = new AppDeployRequest(
-                createPos.Count == 1 ? createPos[0] : ".",
-                createOpts.GetValueOrDefault("--name"),
-                createOpts.GetValueOrDefault("--wasm"),
-                expected,
-                CreateOnly: false,
-                NoBuild: createOpts.ContainsKey("--no-build"),
-                StreamBuildOutput: !json,
-                ShowProgress: !json);
-            return await AppDeployCommand.PreviewCreateAsync(createClient.Apps, createProject, req, dbOverrides, bucketOverrides, json, ct).ConfigureAwait(false);
-        }
-    }
-
     private static async Task<int> RunPromoteAsync(string[] args, CancellationToken ct)
     {
         var json = args.Contains("--json", StringComparer.Ordinal);
         if (!TryParseArgs(args, ["json", "no-auto-rollback"], ["name", "expected-version"], out var pos, out var opts, out var err) || pos.Count is < 1 or > 2)
         {
-            return AppCliOutput.WriteError(err ?? "Run ts app promote VERSION [app] [--name APP] [--expected-version SHA] [--no-auto-rollback] [--json].", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
+            return AppCliOutput.WriteError(err ?? "Run ts promote VERSION [app] [--name APP] [--expected-version SHA] [--no-auto-rollback] [--json].", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
         }
 
         var expected = opts.GetValueOrDefault("--expected-version");
@@ -356,11 +215,11 @@ internal static partial class AppCommand
             return AppExitCodes.Usage;
         }
 
-        if (!TryConnect(json, out var client, out var projectId, out var exit))
+        var (client, projectId, _, exit) = await ConnectAsync(".", json, ct);
+        if (client is null)
         {
             return exit;
         }
-
         using (client)
         {
             return await AppManageCommands.PromoteAsync(
@@ -379,7 +238,7 @@ internal static partial class AppCommand
     {
         if (!TryParseArgs(args, ["json"], ["name"], out var pos, out var opts, out var err) || pos.Count is < 2 or > 3)
         {
-            return AppCliOutput.WriteError(err ?? "Run ts app pin TENANT VERSION [app] [--name APP] [--json].", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
+            return AppCliOutput.WriteError(err ?? "Run ts pin TENANT VERSION [app] [--name APP] [--json].", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
         }
 
         var appName = await ResolveAppNameAsync(pos.Count == 3 ? pos[2] : null, opts.GetValueOrDefault("--name"), json, ct).ConfigureAwait(false);
@@ -388,11 +247,11 @@ internal static partial class AppCommand
             return AppExitCodes.Usage;
         }
 
-        if (!TryConnect(json, out var client, out var projectId, out var exit))
+        var (client, projectId, _, exit) = await ConnectAsync(".", json, ct);
+        if (client is null)
         {
             return exit;
         }
-
         using (client)
         {
             return await AppPlatformCommands.PinAsync(client.Apps, projectId, appName, pos[0], pos[1], json, ct).ConfigureAwait(false);
@@ -403,7 +262,7 @@ internal static partial class AppCommand
     {
         if (!TryParseArgs(args, ["json"], ["name"], out var pos, out var opts, out var err) || pos.Count is < 1 or > 2)
         {
-            return AppCliOutput.WriteError(err ?? "Run ts app unpin TENANT [app] [--name APP] [--json].", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
+            return AppCliOutput.WriteError(err ?? "Run ts unpin TENANT [app] [--name APP] [--json].", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
         }
 
         var appName = await ResolveAppNameAsync(pos.Count == 2 ? pos[1] : null, opts.GetValueOrDefault("--name"), json, ct).ConfigureAwait(false);
@@ -412,11 +271,11 @@ internal static partial class AppCommand
             return AppExitCodes.Usage;
         }
 
-        if (!TryConnect(json, out var client, out var projectId, out var exit))
+        var (client, projectId, _, exit) = await ConnectAsync(".", json, ct);
+        if (client is null)
         {
             return exit;
         }
-
         using (client)
         {
             return await AppPlatformCommands.UnpinAsync(client.Apps, projectId, appName, pos[0], json, ct).ConfigureAwait(false);
@@ -427,7 +286,7 @@ internal static partial class AppCommand
     {
         if (!TryParseArgs(args, ["json"], ["name", "tenant", "cursor", "limit"], out var pos, out var opts, out var err) || pos.Count > 1)
         {
-            return AppCliOutput.WriteError(err ?? "Run ts app pins [app] [--tenant TENANT] [--cursor CURSOR] [--limit N] [--name APP] [--json].", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
+            return AppCliOutput.WriteError(err ?? "Run ts pins [app] [--tenant TENANT] [--cursor CURSOR] [--limit N] [--name APP] [--json].", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
         }
 
         int? limit = null;
@@ -447,7 +306,8 @@ internal static partial class AppCommand
             return AppExitCodes.Usage;
         }
 
-        if (!TryConnect(json, out var client, out var projectId, out var exit))
+        var (client, projectId, _, exit) = await ConnectAsync(".", json, ct);
+        if (client is null)
         {
             return exit;
         }
@@ -471,7 +331,7 @@ internal static partial class AppCommand
             var slice = args.Length > 0 ? args[1..] : args;
             if (!TryParseArgs(slice, ["json"], ["name"], out var pos, out var opts, out var err) || pos.Count > 1)
             {
-                return AppCliOutput.WriteError(err ?? "Run ts app queues [list] [app] [--name APP] [--json].", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
+                return AppCliOutput.WriteError(err ?? "Run ts queues [list] [app] [--name APP] [--json].", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
             }
 
             var appName = await ResolveAppNameAsync(pos.FirstOrDefault(), opts.GetValueOrDefault("--name"), json, ct).ConfigureAwait(false);
@@ -480,11 +340,11 @@ internal static partial class AppCommand
                 return AppExitCodes.Usage;
             }
 
-            if (!TryConnect(json, out var client, out var projectId, out var exit))
+            var (client, projectId, _, exit) = await ConnectAsync(".", json, ct);
+            if (client is null)
             {
                 return exit;
             }
-
             using (client)
             {
                 return await AppQueuesCommands.ListAsync(client.Apps, projectId, appName, json, ct).ConfigureAwait(false);
@@ -497,7 +357,7 @@ internal static partial class AppCommand
         {
             if (!TryParseArgs(tail, ["json", "payload"], ["name", "limit", "cursor"], out var pos, out var opts, out var err) || pos.Count is < 1 or > 2)
             {
-                return AppCliOutput.WriteError(err ?? "Run ts app queues failed QUEUE [app] [--name APP] [--limit N] [--cursor CURSOR] [--payload] [--json].", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
+                return AppCliOutput.WriteError(err ?? "Run ts queues failed QUEUE [app] [--name APP] [--limit N] [--cursor CURSOR] [--payload] [--json].", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
             }
 
             var limit = 50;
@@ -513,11 +373,11 @@ internal static partial class AppCommand
                 return AppExitCodes.Usage;
             }
 
-            if (!TryConnect(json, out var client, out var projectId, out var exit))
+            var (client, projectId, _, exit) = await ConnectAsync(".", json, ct);
+            if (client is null)
             {
                 return exit;
             }
-
             using (client)
             {
                 return await AppQueuesCommands.FailedAsync(
@@ -537,7 +397,7 @@ internal static partial class AppCommand
         {
             if (!TryParseArgs(tail, ["json", "all"], ["name"], out var pos, out var opts, out var err) || pos.Count < 1)
             {
-                return AppCliOutput.WriteError(err ?? "Run ts app queues retry QUEUE (ID... | --all) [--name APP] [--json].", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
+                return AppCliOutput.WriteError(err ?? "Run ts queues retry QUEUE (ID... | --all) [--name APP] [--json].", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
             }
 
             var retryAll = opts.ContainsKey("--all");
@@ -558,11 +418,11 @@ internal static partial class AppCommand
                 return AppExitCodes.Usage;
             }
 
-            if (!TryConnect(json, out var client, out var projectId, out var exit))
+            var (client, projectId, _, exit) = await ConnectAsync(".", json, ct);
+            if (client is null)
             {
                 return exit;
             }
-
             using (client)
             {
                 return await AppQueuesCommands.RetryAsync(client.Apps, projectId, appName, pos[0], ids, retryAll, json, ct).ConfigureAwait(false);
@@ -576,14 +436,14 @@ internal static partial class AppCommand
     {
         if (!TryParseArgs(args, ["json"], ["tenant", "user-id"], out var pos, out var opts, out var err) || pos.Count > 0)
         {
-            return AppCliOutput.WriteError(err ?? "Run ts app registry [--tenant TENANT] [--user-id ID] [--json].", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
+            return AppCliOutput.WriteError(err ?? "Run ts registry [--tenant TENANT] [--user-id ID] [--json].", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
         }
 
-        if (!TryConnect(json, out var client, out var projectId, out var exit))
+        var (client, projectId, _, exit) = await ConnectAsync(".", json, ct);
+        if (client is null)
         {
             return exit;
         }
-
         using (client)
         {
             return await AppPlatformCommands.RegistryAsync(client.Apps, projectId, opts.GetValueOrDefault("--tenant"), opts.GetValueOrDefault("--user-id"), json, ct).ConfigureAwait(false);
@@ -594,41 +454,45 @@ internal static partial class AppCommand
     {
         if (args.Length == 0 || args[0] is not ("deploy" or "list" or "rollback"))
         {
-            return AppCliOutput.WriteError("Run ts app assets deploy|list|rollback <bundle> [folder] [--json].", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
+            return AppCliOutput.WriteError("Run ts assets deploy|list|rollback <bundle> [folder] [--json].", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
         }
 
         var action = args[0];
         var tail = args[1..];
-        if (!TryConnect(json, out var client, out var projectId, out var exit))
+        if (action == "deploy")
+        {
+            if (!TryParseArgs(tail, ["json", "create-only"], ["expected-version"], out var dp, out var deployOptions, out var error) || dp.Count is < 1 or > 2)
+            {
+                return AppCliOutput.WriteError(error ?? "Run ts assets deploy BUNDLE [folder] [--expected-version SHA] [--create-only] [--json].", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
+            }
+
+            var folder = dp.Count == 2 ? dp[1] : ".";
+            var (deployClient, deployProject, _, deployExit) = await ConnectAsync(folder, json, ct);
+            if (deployClient is null)
+            {
+                return deployExit;
+            }
+            using (deployClient)
+            {
+                return await AppPlatformCommands.AssetsDeployAsync(
+                    deployClient.Apps, deployProject, dp[0], folder,
+                    deployOptions.GetValueOrDefault("--expected-version"),
+                    deployOptions.ContainsKey("--create-only"), json, ct).ConfigureAwait(false);
+            }
+        }
+
+        var (client, projectId, _, exit) = await ConnectAsync(".", json, ct);
+        if (client is null)
         {
             return exit;
         }
-
         using (client)
         {
-            if (action == "deploy")
-            {
-                if (!TryParseArgs(tail, ["json", "create-only"], ["expected-version"], out var dp, out var opts, out var err) || dp.Count is < 1 or > 2)
-                {
-                    return AppCliOutput.WriteError(err ?? "Run ts app assets deploy BUNDLE [folder] [--expected-version SHA] [--create-only] [--json].", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
-                }
-
-                return await AppPlatformCommands.AssetsDeployAsync(
-                    client.Apps,
-                    projectId,
-                    dp[0],
-                    dp.Count == 2 ? dp[1] : ".",
-                    opts.GetValueOrDefault("--expected-version"),
-                    opts.ContainsKey("--create-only"),
-                    json,
-                    ct).ConfigureAwait(false);
-            }
-
             if (action == "list")
             {
                 if (!TryParseArgs(tail, ["json"], ["version", "prefix", "limit"], out var lp, out var opts, out var err) || lp.Count > 1)
                 {
-                    return AppCliOutput.WriteError(err ?? "Run ts app assets list [BUNDLE] [--version V] [--prefix P] [--limit N] [--json].", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
+                    return AppCliOutput.WriteError(err ?? "Run ts assets list [BUNDLE] [--version V] [--prefix P] [--limit N] [--json].", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
                 }
 
                 if (lp.Count == 0)
@@ -656,7 +520,7 @@ internal static partial class AppCommand
 
             if (!TryParseArgs(tail, ["json"], ["version", "expected-version"], out var rp, out var rOpts, out var rErr) || rp.Count != 1)
             {
-                return AppCliOutput.WriteError(rErr ?? "Run ts app assets rollback BUNDLE [--version V] [--expected-version SHA] [--json].", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
+                return AppCliOutput.WriteError(rErr ?? "Run ts assets rollback BUNDLE [--version V] [--expected-version SHA] [--json].", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
             }
 
             return await AppPlatformCommands.AssetsRollbackAsync(
@@ -674,7 +538,7 @@ internal static partial class AppCommand
     {
         if (!TryParseArgs(args, ["json"], ["name", "tenant"], out var pos, out var opts, out var error) || pos.Count > 1)
         {
-            return AppCliOutput.WriteError(error ?? "Run ts app traces [app] [--name APP] [--tenant ID] [--json].", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
+            return AppCliOutput.WriteError(error ?? "Run ts traces [app] [--name APP] [--tenant ID] [--json].", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
         }
 
         var app = await ResolveAppNameAsync(pos.FirstOrDefault(), opts.GetValueOrDefault("--name"), json, ct).ConfigureAwait(false);
@@ -683,11 +547,11 @@ internal static partial class AppCommand
             return AppExitCodes.Usage;
         }
 
-        if (!TryConnect(json, out var client, out var projectId, out var exit))
+        var (client, projectId, _, exit) = await ConnectAsync(".", json, ct);
+        if (client is null)
         {
             return exit;
         }
-
         using (client)
         {
             var filter = new AppTraceListFilter(TenantId: opts.GetValueOrDefault("--tenant"));
@@ -721,7 +585,7 @@ internal static partial class AppCommand
         {
             if (!TryParseArgs(args[1..], ["json"], ["name"], out var sp, out var sOpts, out var sErr) || sp.Count is < 1 or > 2)
             {
-                return AppCliOutput.WriteError(sErr ?? "Run ts app issues show ID [app] [--name APP] [--json].", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
+                return AppCliOutput.WriteError(sErr ?? "Run ts issues show ID [app] [--name APP] [--json].", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
             }
 
             var showApp = await ResolveAppNameAsync(sp.Count == 2 ? sp[1] : null, sOpts.GetValueOrDefault("--name"), json, ct).ConfigureAwait(false);
@@ -730,11 +594,11 @@ internal static partial class AppCommand
                 return AppExitCodes.Usage;
             }
 
-            if (!TryConnect(json, out var showClient, out var showProject, out var showExit))
+            var (showClient, showProject, _, showExit) = await ConnectAsync(".", json, ct);
+            if (showClient is null)
             {
                 return showExit;
             }
-
             using (showClient)
             {
                 return await AppPlatformCommands.IssueShowAsync(showClient.Apps, showProject, showApp, sp[0], json, ct).ConfigureAwait(false);
@@ -744,7 +608,7 @@ internal static partial class AppCommand
         var slice = args.Length > 0 && args[0] == "list" ? args[1..] : args;
         if (!TryParseArgs(slice, ["json"], ["name", "state", "limit", "tenant"], out var lp, out var lOpts, out var lErr) || lp.Count > 1)
         {
-            return AppCliOutput.WriteError(lErr ?? "Run ts app issues [list] [app] [--name APP] [--tenant ID] [--state open|resolved|ignored] [--limit N] [--json].", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
+            return AppCliOutput.WriteError(lErr ?? "Run ts issues [list] [app] [--name APP] [--tenant ID] [--state open|resolved|ignored] [--limit N] [--json].", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
         }
 
         var status = lOpts.GetValueOrDefault("--state", "open");
@@ -766,11 +630,11 @@ internal static partial class AppCommand
             return AppExitCodes.Usage;
         }
 
-        if (!TryConnect(json, out var client, out var projectId, out var exit))
+        var (client, projectId, _, exit) = await ConnectAsync(".", json, ct);
+        if (client is null)
         {
             return exit;
         }
-
         using (client)
         {
             return await AppPlatformCommands.IssuesListAsync(client.Apps, projectId, appName, status, limit, lOpts.GetValueOrDefault("--tenant"), json, ct).ConfigureAwait(false);

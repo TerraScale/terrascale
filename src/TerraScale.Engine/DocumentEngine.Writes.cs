@@ -94,7 +94,7 @@ public sealed partial class DocumentEngine
 
     private static WriteDocumentOutcome ExecuteInsertPreparedRaw(
         sqlite3 db, RawHandleState? state, CompiledCollection compiled, PreparedDocument prepared,
-        DateTimeOffset utcNow, ReadOnlySpan<byte> nowUtf8, out byte[]? snapshotUtf8, out int dataBytes, CancellationToken cancellationToken)
+        DateTimeOffset utcNow, ReadOnlySpan<byte> nowUtf8, out byte[]? snapshotUtf8, out int dataBytes, CancellationToken cancellationToken, StoredDocument? forkSource = null)
     {
         snapshotUtf8 = null;
         dataBytes = 0;
@@ -110,7 +110,7 @@ public sealed partial class DocumentEngine
             var healthy = false;
             try
             {
-                if (BindAndStepInsert(db, state, stmt, pStmt, compiled, prepared, nowUtf8, needRowid, out rowid) is { } stepErr) { return MapWriteError(stepErr); }
+                if (BindAndStepInsert(db, state, stmt, pStmt, compiled, prepared, nowUtf8, needRowid, out rowid, forkSource) is { } stepErr) { return MapWriteError(stepErr); }
                 healthy = (pStmt != 0 ? NativeSqlite.Reset(pStmt) : raw.sqlite3_reset(stmt)) == raw.SQLITE_OK;
             }
             finally { if (!healthy) { SqliteRaw.EvictExclusiveStatement(state, compiled.InsertPositionalSql); } }
@@ -126,7 +126,7 @@ public sealed partial class DocumentEngine
                 var stmt = lease.Stmt!;
                 var pStmt = lease.StmtPtr;
                 if (pStmt == 0 && NativeSqlite.IsAvailable) { stmt.DangerousAddRef(ref stmtAdded); pStmt = stmt.DangerousGetHandle(); }
-                if (BindAndStepInsert(db, state, stmt, pStmt, compiled, prepared, nowUtf8, needRowid, out rowid) is { } stepErr) { return MapWriteError(stepErr); }
+                if (BindAndStepInsert(db, state, stmt, pStmt, compiled, prepared, nowUtf8, needRowid, out rowid, forkSource) is { } stepErr) { return MapWriteError(stepErr); }
                 if (pStmt != 0) { healthy = NativeSqlite.Reset(pStmt) == raw.SQLITE_OK; wasReset = healthy; }
                 else { healthy = true; }
             }
@@ -145,6 +145,7 @@ public sealed partial class DocumentEngine
             if (ftsErr is { } err) { return MapWriteError(err); }
         }
 
+        if (forkSource is not null) { return forkSource; }
         var rawData = DocumentCodec.BuildSnapshotAndRawJsonForPrepared(compiled, prepared, nowUtf8, out snapshotUtf8, out dataBytes);
         var ts = new DateTimeOffset(utcNow.UtcDateTime, TimeSpan.Zero);
         return new StoredDocument(prepared.Id, ts, ts, rawData);
@@ -152,7 +153,7 @@ public sealed partial class DocumentEngine
 
     private static unsafe SqliteWriteOutcome? BindAndStepInsert(
         sqlite3 db, RawHandleState? state, sqlite3_stmt stmt, nint pStmt, CompiledCollection compiled,
-        PreparedDocument prepared, ReadOnlySpan<byte> nowUtf8, bool needRowid, out long rowid)
+        PreparedDocument prepared, ReadOnlySpan<byte> nowUtf8, bool needRowid, out long rowid, StoredDocument? forkSource)
     {
         rowid = 0;
         if (pStmt != 0)
@@ -170,8 +171,16 @@ public sealed partial class DocumentEngine
                     _ = pRaw; _ = pNow;
                     if (prepared.Id.Length <= 128 && Ascii.FromUtf16(prepared.Id.AsSpan(), idBuf, out var idLen) == OperationStatus.Done) { NativeSqlite.BindUtf8Static(pStmt, 1, idBuf[..idLen]); }
                     else { NativeSqlite.BindText(pStmt, 1, prepared.Id); }
-                    NativeSqlite.BindUtf8Static(pStmt, 2, nowUtf8);
-                    NativeSqlite.BindUtf8Static(pStmt, 3, nowUtf8);
+                    if (forkSource is null)
+                    {
+                        NativeSqlite.BindUtf8Static(pStmt, 2, nowUtf8);
+                        NativeSqlite.BindUtf8Static(pStmt, 3, nowUtf8);
+                    }
+                    else
+                    {
+                        NativeSqlite.BindText(pStmt, 2, QueryCompiler.FormatTimestamp(forkSource.CreatedAt));
+                        NativeSqlite.BindText(pStmt, 3, QueryCompiler.FormatTimestamp(forkSource.UpdatedAt));
+                    }
                     BindPreparedColumnsNative(pStmt, compiled, prepared, rawUtf8, startIndex: 4);
                     var rc = state is { HasProgressHandler: false } ? NativeSqlite.StepFast(pStmt) : NativeSqlite.Step(pStmt);
                     if (rc != raw.SQLITE_DONE) { return SqliteRaw.MapError(db, rc); }
@@ -183,8 +192,16 @@ public sealed partial class DocumentEngine
         }
 
         raw.sqlite3_bind_text(stmt, 1, prepared.Id);
-        SqliteRaw.BindUtf8(stmt, 2, nowUtf8);
-        SqliteRaw.BindUtf8(stmt, 3, nowUtf8);
+        if (forkSource is null)
+        {
+            SqliteRaw.BindUtf8(stmt, 2, nowUtf8);
+            SqliteRaw.BindUtf8(stmt, 3, nowUtf8);
+        }
+        else
+        {
+            raw.sqlite3_bind_text(stmt, 2, QueryCompiler.FormatTimestamp(forkSource.CreatedAt));
+            raw.sqlite3_bind_text(stmt, 3, QueryCompiler.FormatTimestamp(forkSource.UpdatedAt));
+        }
         BindPreparedColumns(stmt, compiled, prepared, startIndex: 4);
         if (SqliteRaw.StepDone(db, stmt) is { } err) { return err; }
         if (needRowid) { rowid = raw.sqlite3_last_insert_rowid(db); }

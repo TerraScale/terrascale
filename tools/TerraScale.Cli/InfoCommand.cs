@@ -1,33 +1,37 @@
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text.Json;
-using TerraScale.Hosting;
+using TerraScale.Cli.Auth;
+using TerraScale.Cli.Toolchains;
 
 namespace TerraScale.Cli;
 
+internal static class CliInfo
+{
+    internal static string Version { get; } =
+        typeof(CliInfo).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
+        ?? typeof(CliInfo).Assembly.GetName().Version?.ToString() ?? "0.0.0";
+}
+
 internal static class InfoCommand
 {
-    private sealed record AppInfo(string Folder, string Name, string Sdk, string? SdkChanges, string Preview, string? PreviewVersion);
+    private sealed record AppInfo(string Folder, string Language, string Component);
+    private sealed record RemoteInfo(bool Configured, string? Url, string? ProjectId, bool ApiKeySet, bool OwnerTokenSet,
+        string? Email = null, string? ProjectName = null, string? Message = null);
 
-    private sealed record RemoteInfo(bool Configured, string? Url, string? ProjectId, bool ApiKeySet, bool OwnerTokenSet);
+    private sealed record Info(string Version, string Runtime, string Platform, AppInfo? App, RemoteInfo Remote);
 
-    private sealed record Info(string Version, string Runtime, string Platform, string AppSdk, IReadOnlyList<string> AppSdkFiles, AppInfo? App, RemoteInfo Remote);
-
-    internal static int WriteHelp()
-    {
-        Console.WriteLine("""
+    private static int WriteHelp(bool json) => Program.Print("""
             ts info [folder] [--json]
 
-            Show the ts version, runtime, bundled app SDK digest, local app and preview
-            readiness, and remote environment configuration.
-            """);
-        return 0;
-    }
+            Show the ts version, runtime, detected app language, signed-in address and linked project.
+            """, json);
 
     internal static async Task<int> RunAsync(string[] args, CancellationToken ct)
     {
         if (args is [_, "help"] || args.Skip(1).Any(static arg => arg is "--help" or "-h"))
         {
-            return WriteHelp();
+            return WriteHelp(args.Contains("--json", StringComparer.Ordinal));
         }
 
         var json = args.Contains("--json", StringComparer.Ordinal);
@@ -47,98 +51,52 @@ internal static class InfoCommand
             CliInfo.Version,
             RuntimeInformation.FrameworkDescription,
             RuntimeInformation.RuntimeIdentifier,
-            CliInfo.Sdk,
-            CliInfo.SdkFiles,
             await AppAsync(directory, ct),
-            Remote());
+            await RemoteAsync(directory, json, ct));
 
         if (json)
         {
-            Console.WriteLine(JsonSerializer.Serialize(info, HostingJson.Options));
+            Console.WriteLine(JsonSerializer.Serialize(info, Program.CompactJson));
             return 0;
         }
 
         Console.WriteLine($"ts {info.Version}");
         Console.WriteLine($"Runtime  {info.Runtime} ({info.Platform})");
-        Console.WriteLine($"App SDK  {info.AppSdk[..12]}  {info.AppSdkFiles.Count} files");
-        if (info.App is { } app)
-        {
-            Console.WriteLine($"App  {app.Name}  {app.Folder}");
-            Console.WriteLine($"App SDK in TerraScale/  {app.Sdk}{(app.SdkChanges is { } changes ? $": {changes}. Run ts sdk update." : "")}");
-            Console.WriteLine($"Preview  {app.Preview}{(app.PreviewVersion is { } version ? $"  {version}" : "")}");
-        }
-        else
-        {
-            Console.WriteLine("App  none (no .csproj in this folder)");
-        }
+        Console.WriteLine(info.App is { } app ? $"App  {app.Language}  {app.Folder}" : "App  none detected");
 
-        if (info.Remote.Configured)
+        var remote = info.Remote;
+        if (remote.Configured)
         {
-            Console.WriteLine($"Remote  {info.Remote.Url}  project {info.Remote.ProjectId}  API key set{(info.Remote.OwnerTokenSet ? ", owner token set" : "")}");
-        }
-        else if (info.Remote.OwnerTokenSet && info.Remote.Url is not null)
-        {
-            Console.WriteLine($"Remote  {info.Remote.Url}  project {info.Remote.ProjectId}  owner token set (set TS_API_KEY for app/schema/branch commands)");
+            var identity = remote.Email ?? (remote.ApiKeySet ? "API key" : remote.OwnerTokenSet ? "owner token" : "signed in");
+            var project = string.IsNullOrEmpty(remote.ProjectName) ? remote.ProjectId : $"{remote.ProjectName} ({remote.ProjectId})";
+            Console.WriteLine($"Remote  {remote.Url}  project {project}  {identity}");
         }
         else
         {
-            var notes = (info.Remote.ApiKeySet, info.Remote.OwnerTokenSet) switch
-            {
-                (true, true) => " TS_API_KEY and TS_OWNER_TOKEN are set.",
-                (true, false) => " TS_API_KEY is set.",
-                (false, true) => " TS_OWNER_TOKEN is set.",
-                (false, false) => "",
-            };
-            Console.WriteLine($"Remote  not configured. Set TS_API_URL, TS_PROJECT_ID and TS_API_KEY (or TS_OWNER_TOKEN).{notes}");
+            Console.WriteLine($"Remote  {remote.Message}");
         }
         return 0;
     }
 
-    private static async Task<AppInfo?> AppAsync(string directory, CancellationToken ct)
-    {
-        if (!Directory.Exists(directory) || !Directory.EnumerateFiles(directory, "*.csproj").Any())
+    private static async Task<AppInfo?> AppAsync(string directory, CancellationToken ct) =>
+        await AppDetector.DetectAsync(directory, ct) switch
         {
-            return null;
-        }
-
-        string name;
-        try
-        {
-            name = await Program.ReadNameAsync(directory, allowDirectoryFallback: true, ct) ?? new DirectoryInfo(directory).Name;
-        }
-        catch (JsonException)
-        {
-            name = "(invalid terrascale.json)";
-        }
-
-        var sdk = await CliInfo.CheckSdkAsync(directory, ct);
-        var (preview, version) = await PreviewAsync(directory, sdk, ct);
-        return new AppInfo(directory, name,
-            sdk.Current ? "matches this ts" : "differs", sdk.Current ? null : sdk.Describe(), preview, version);
-    }
-
-    private static async Task<(string State, string? Version)> PreviewAsync(string directory, SdkStatus sdk, CancellationToken ct) =>
-        await BuildStore.ReadAsync(BuildStore.PreviewDirectory(directory), ct) switch
-        {
-            StampedComponent stamped => ((await BuildStore.VerifyPreviewAsync(directory, stamped.Stamp, sdk, ct)).Message, stamped.Stamp.Component),
-            MissingStamp => ("none, run ts dev", null),
-            HostingError error => (error.Message, null),
+            DetectedApp app => new AppInfo(app.Directory, app.Language, app.ComponentPath),
+            AmbiguousApp => null,
+            UnknownApp => null,
         };
 
-    private static RemoteInfo Remote()
+    private static async Task<RemoteInfo> RemoteAsync(string directory, bool json, CancellationToken ct)
     {
-        var keySet = Program.ReadEnv("TS_API_KEY", "TS_KEY", "TERRASCALE_API_KEY") is not null;
-        var ownerSet = Program.ReadEnv("TS_OWNER_TOKEN", "TERRASCALE_TOKEN") is not null;
-        if (Program.TryReadRemote(out var endpoint, out var projectId, out _))
+        var key = CliConnections.EnvironmentConnection();
+        var owner = CliConnections.EnvironmentConnection(owner: true);
+        var result = key ?? owner ?? await CliConnections.ResolveAsync(directory, Program.Interactive(json), ct);
+        return result switch
         {
-            return new RemoteInfo(true, endpoint.GetLeftPart(UriPartial.Path), projectId, keySet, ownerSet);
-        }
-
-        if (Program.TryReadRemote(out var ownerEndpoint, out var ownerProjectId, out _, owner: true))
-        {
-            return new RemoteInfo(false, ownerEndpoint.GetLeftPart(UriPartial.Path), ownerProjectId, keySet, ownerSet);
-        }
-
-        return new RemoteInfo(false, null, null, keySet, ownerSet);
+            CliAuthFailure failure => new RemoteInfo(false, null, null, false, false, Message: failure.Message),
+            CliConnection connection => new RemoteInfo(true, connection.Endpoint.AbsoluteUri, connection.ProjectId,
+                key is CliConnection, owner is CliConnection, connection.ProjectName == null ? null : await CliConnections.EmailAsync(connection, ct),
+                connection.ProjectName),
+        };
     }
 }

@@ -1,80 +1,87 @@
+using System.Diagnostics;
 using System.Globalization;
 using TerraScale;
+using TerraScale.Cli.Auth;
 using HostingOrigins = TerraScale.Hosting.AppOrigins;
 
 namespace TerraScale.Cli.Apps;
 
 internal static partial class AppCommand
 {
-    private const string HelpText = """
-        TerraScale ABI v2 apps (terrascale.app.json)
+    internal const string HelpText = """
+        TerraScale apps
 
-        ts app new <name> [--template ID] [--dir FOLDER]
-        ts app ci github [folder] [--template go|ts|rust|ID] [--output PATH]
-        ts app dev [folder] [--name APP] [--port PORT] [--no-watch] [--no-logs]
-        ts app deploy [folder] [--name APP] [--wasm FILE] [--no-build] [--create-databases] [--create-only] [--expected-version SHA] [--json]
-        ts app list [--json]
-        ts app status [app] [--name APP] [--json]
-        ts app rollback [app] [--name APP] [--version SHA] [--expected-version SHA] [--json]
-        ts app delete APP --yes [--json]
-        ts app routes [list] [app] [--name APP] [--json]
-        ts app secrets list [app] [--name APP] [--json]
-        ts app secrets get NAME [app] [--name APP] [--json]
-        ts app secrets set NAME [app] [--name APP] [--kind text|pem|pkcs12] [--file PATH | --stdin] [--password-file PATH | --password-stdin] [--json]
-        ts app secrets delete NAME [app] [--name APP] --yes [--json]
-        ts app logs [app] [--name APP] [-f|--follow] [--tenant ID] [--limit N] [--level debug|info|warn|error] [--kind request|guest] [--cursor CURSOR] [--json]
-        ts app preview [create] [folder] [--name APP] [--wasm FILE] [--no-build] [--db BIND=NAME] [--bucket BIND=NAME] [--expected-version SHA] [--json]
-        ts app preview list [app] [--name APP] [--json]
-        ts app preview get VERSION [app] [--name APP] [--json]
-        ts app preview delete VERSION [app] [--name APP] --yes [--json]
-        ts app promote VERSION [app] [--name APP] [--expected-version SHA] [--no-auto-rollback] [--json]
-        ts app pin TENANT VERSION [app] [--name APP] [--json]
-        ts app unpin TENANT [app] [--name APP] [--json]
-        ts app pins [app] [--tenant TENANT] [--cursor CURSOR] [--limit N] [--name APP] [--json]
-        ts app registry [--tenant TENANT] [--user-id ID] [--json]
-        ts app queues [list] [app] [--name APP] [--json]
-        ts app queues failed QUEUE [app] [--name APP] [--limit N] [--cursor CURSOR] [--payload] [--json]
-        ts app queues retry QUEUE (ID... | --all) [--name APP] [--json]
-        ts app assets deploy BUNDLE [folder] [--expected-version SHA] [--create-only] [--json]
-        ts app assets list [BUNDLE] [--version V] [--prefix P] [--limit N] [--json]
-        ts app assets rollback BUNDLE [--version V] [--expected-version SHA] [--json]
-        ts app traces [app] [--name APP] [--tenant ID] [--json]
-        ts app issues [list] [app] [--name APP] [--tenant ID] [--state open|resolved|ignored] [--limit N] [--json]
-        ts app issues show ID [app] [--name APP] [--json]
+        ts new <name> [--template ID] [--dir FOLDER] [--json]
+        ts ci github [folder] [--json]
+        ts dev [folder] [--name APP] [--port PORT] [--no-watch] [--no-logs] [--json]
+        ts build [folder] [--language ID] [--no-cache] [--json]
+        ts deploy [folder] [--name APP] [--wasm FILE] [--no-build] [--no-cache] [--language ID] [--no-check] [--create-databases] [--create-only] [--expected-version SHA] [--json]
+        ts list [--json]
+        ts status [app] [--name APP] [--json]
+        ts rollback [app] [--name APP] [--version SHA] [--expected-version SHA] [--json]
+        ts delete APP --yes [--json]
+        ts routes [list] [app] [--name APP] [--json]
+        ts secrets list [app] [--preview] [--name APP] [--json]
+        ts secrets get NAME [app] [--preview] [--name APP] [--json]
+        ts secrets set NAME [app] [--preview] [--name APP] [--kind text|pem|pkcs12] [--file PATH | --stdin] [--password-file PATH | --password-stdin] [--json]
+        ts secrets delete NAME [app] [--preview] [--name APP] --yes [--json]
+        ts logs [app] [--name APP] [-f|--follow] [--tenant ID] [--limit N] [--level debug|info|warn|error] [--kind request|guest] [--cursor CURSOR] [--json]
+        ts preview [create] [folder] [--key KEY] [--data empty|copy|live] [--refresh-data] [--name APP] [--wasm FILE] [--no-build] [--no-cache] [--language ID] [--db BIND=NAME] [--bucket BIND=NAME] [--expected-version SHA] [--json]
+        ts preview list [app] [--name APP] [--json]
+        ts preview get VERSION [app] [--name APP] [--json]
+        ts preview delete VERSION|--key KEY [app] [--name APP] --yes [--json]
+        ts promote VERSION [app] [--name APP] [--expected-version SHA] [--no-auto-rollback] [--json]
+        ts pin TENANT VERSION [app] [--name APP] [--json]
+        ts unpin TENANT [app] [--name APP] [--json]
+        ts pins [app] [--tenant TENANT] [--cursor CURSOR] [--limit N] [--name APP] [--json]
+        ts registry [--tenant TENANT] [--user-id ID] [--json]
+        ts queues [list] [app] [--name APP] [--json]
+        ts queues failed QUEUE [app] [--name APP] [--limit N] [--cursor CURSOR] [--payload] [--json]
+        ts queues retry QUEUE (ID... | --all) [--name APP] [--json]
+        ts assets deploy BUNDLE [folder] [--expected-version SHA] [--create-only] [--json]
+        ts assets list [BUNDLE] [--version V] [--prefix P] [--limit N] [--json]
+        ts assets rollback BUNDLE [--version V] [--expected-version SHA] [--json]
+        ts traces [app] [--name APP] [--tenant ID] [--json]
+        ts issues [list] [app] [--name APP] [--tenant ID] [--state open|resolved|ignored] [--limit N] [--json]
+        ts issues show ID [app] [--name APP] [--json]
 
         Local CLI settings (build command, watch globs, default port) live in
         terrascale.dev.json and are never uploaded. Set devBuild to override build
-        only for ts app dev. Without devBuild, ts app dev uses build.
+        only for ts dev. Without devBuild, ts dev uses build.
         On loopback, dev creates the main database and missing collections listed
         in collections. Deploy asks before creating missing resources. Use
         --create-databases for non-interactive setup.
         Secret values are read from
         --file, --stdin or a hidden terminal prompt, never from CLI arguments.
-        Remote commands use TS_API_URL, TS_PROJECT_ID and TS_API_KEY.
+        Run ts login or set TS_API_URL, TS_PROJECT_ID and TS_API_KEY.
         Exit codes: 0 ok, 1 error, 2 usage, 3 auth, 4 not found, 5 conflict, 6 limit, 7 unavailable, 130 canceled.
         """;
 
-    internal static int WriteHelp()
-    {
-        Console.WriteLine(HelpText);
-        return AppExitCodes.Ok;
-    }
-
     internal static async Task<int> RunAsync(string[] args, CancellationToken ct)
     {
-        if (args.Length < 2 || args[1] is "help" or "--help" or "-h")
+        var json = args.Contains("--json", StringComparer.Ordinal);
+        if (args.Length < 2 || args[1] is "help" or "--help" or "-h" or "--json")
         {
-            return WriteHelp();
+            return Program.Print(HelpText, json);
         }
 
         var sub = args[1];
-        if (sub != "new" && args.Skip(2).Any(static a => a is "--help" or "-h"))
+        var rest = args[2..];
+        if (sub is "new" or "build" && rest.Any(static a => a == "--name" || a.StartsWith("--name=", StringComparison.Ordinal)))
         {
-            return WriteHelp();
+            var hint = sub == "new" ? "Run ts new NAME --dir FOLDER." : "Set the app name in terrascale.app.json or use ts deploy --name APP.";
+            return AppCliOutput.WriteError(hint, json, "invalid_arguments", exitCode: AppExitCodes.Usage);
+        }
+        if (sub != "new" && rest.Any(static a => a is "--help" or "-h"))
+        {
+            var usage = HelpText.Split('\n').Where(line => line.StartsWith($"ts {sub} ", StringComparison.Ordinal));
+            var help = string.Join(Environment.NewLine, usage);
+            if (help.Length != 0)
+            {
+                return Program.Print(help, json);
+            }
         }
 
-        var rest = args.AsSpan(2).ToArray();
-        var json = rest.Contains("--json", StringComparer.Ordinal);
         try
         {
             return sub switch
@@ -82,6 +89,7 @@ internal static partial class AppCommand
                 "new" => await AppNewCommand.RunNewAsync(rest, ct).ConfigureAwait(false),
                 "ci" => await AppNewCommand.RunCiAsync(rest, ct).ConfigureAwait(false),
                 "dev" => await RunDevAsync(rest, ct).ConfigureAwait(false),
+                "build" => await RunBuildAsync(rest, json, ct),
                 "deploy" => await RunDeployAsync(rest, ct).ConfigureAwait(false),
                 "list" => await RunListAsync(rest, ct).ConfigureAwait(false),
                 "status" => await RunStatusAsync(rest, ct).ConfigureAwait(false),
@@ -100,7 +108,7 @@ internal static partial class AppCommand
                 "assets" => await RunAssetsAsync(rest, json, ct).ConfigureAwait(false),
                 "traces" => await RunTracesAsync(rest, json, ct).ConfigureAwait(false),
                 "issues" => await RunIssuesAsync(rest, json, ct).ConfigureAwait(false),
-                _ => AppCliOutput.WriteError($"Unknown app command '{sub}'. Run ts app help.", json, "unknown_command", exitCode: AppExitCodes.Usage),
+                _ => AppCliOutput.WriteError($"Unknown app command '{sub}'. Run ts help all.", json, "unknown_command", exitCode: AppExitCodes.Usage),
             };
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -109,11 +117,38 @@ internal static partial class AppCommand
         }
     }
 
+    private sealed class JsonLinesWriter(TextWriter target, string stream) : TextWriter
+    {
+        public override System.Text.Encoding Encoding => target.Encoding;
+
+        public override void WriteLine(string? value) =>
+            target.WriteLine(System.Text.Json.JsonSerializer.Serialize(new { stream, message = value }, Program.CompactJson));
+
+        public override void WriteLine() => WriteLine("");
+    }
+
+    private static async Task<int> RunJsonLinesAsync(Func<Task<int>> run)
+    {
+        var stdout = Console.Out;
+        var stderr = Console.Error;
+        try
+        {
+            Console.SetOut(new JsonLinesWriter(stdout, "stdout"));
+            Console.SetError(new JsonLinesWriter(stderr, "stderr"));
+            return await run();
+        }
+        finally
+        {
+            Console.SetOut(stdout);
+            Console.SetError(stderr);
+        }
+    }
+
     private static async Task<int> RunDevAsync(string[] args, CancellationToken ct)
     {
-        if (!TryParseArgs(args, ["no-watch", "no-logs"], ["name", "port"], out var positionals, out var options, out var err) || positionals.Count > 1)
+        if (!TryParseArgs(args, ["json", "no-watch", "no-logs"], ["name", "port"], out var positionals, out var options, out var err) || positionals.Count > 1)
         {
-            return AppCliOutput.WriteError(err ?? "Run ts app dev [folder] [--name APP] [--port PORT] [--no-watch] [--no-logs].", json: false, "invalid_arguments", exitCode: AppExitCodes.Usage);
+            return AppCliOutput.WriteError(err ?? "Run ts dev [folder] [--name APP] [--port PORT] [--no-watch] [--no-logs].", args.Contains("--json", StringComparer.Ordinal), "invalid_arguments", exitCode: AppExitCodes.Usage);
         }
 
         int? port = null;
@@ -121,28 +156,45 @@ internal static partial class AppCommand
         {
             if (!int.TryParse(rawPort, NumberStyles.None, CultureInfo.InvariantCulture, out var parsed) || parsed is < 1 or > 65535)
             {
-                return AppCliOutput.WriteError("Option --port must be between 1 and 65535.", json: false, "invalid_arguments", exitCode: AppExitCodes.Usage);
+                return AppCliOutput.WriteError("Option --port must be between 1 and 65535.", args.Contains("--json", StringComparer.Ordinal), "invalid_arguments", exitCode: AppExitCodes.Usage);
             }
 
             port = parsed;
         }
 
         var directory = positionals.Count == 1 ? positionals[0] : ".";
-        return await AppDevCommand.RunAsync(
+        Task<int> Run() => AppDevCommand.RunAsync(
             directory,
             options.GetValueOrDefault("--name"),
             port,
             watch: !options.ContainsKey("--no-watch"),
             noLogs: options.ContainsKey("--no-logs"),
-            ct).ConfigureAwait(false);
+            ct);
+        return options.ContainsKey("--json") ? await RunJsonLinesAsync(Run) : await Run();
+    }
+
+    private static async Task<int> RunBuildAsync(string[] args, bool json, CancellationToken ct)
+    {
+        var started = Stopwatch.GetTimestamp();
+        if (!TryParseArgs(args, ["json", "no-cache"], ["language"], out var folders, out var options, out var error) || folders.Count > 1)
+        {
+            return AppCliOutput.WriteError(error ?? "Run ts build [folder] [--language ID] [--no-cache] [--json].", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
+        }
+
+        var request = new AppDeployRequest(
+            folders.FirstOrDefault() ?? ".", null, null, null,
+            CreateOnly: false, NoBuild: false, StreamBuildOutput: !json, ShowProgress: !json,
+            NoCache: options.ContainsKey("--no-cache"), Language: options.GetValueOrDefault("--language"), Started: started);
+        return await AppDeployCommand.BuildAsync(request, json, ct);
     }
 
     private static async Task<int> RunDeployAsync(string[] args, CancellationToken ct)
     {
+        var started = Stopwatch.GetTimestamp();
         var json = args.Contains("--json", StringComparer.Ordinal);
-        if (!TryParseArgs(args, ["json", "no-build", "create-only", "create-databases"], ["name", "wasm", "expected-version"], out var positionals, out var options, out var err) || positionals.Count > 1)
+        if (!TryParseArgs(args, ["json", "no-build", "create-only", "create-databases", "no-cache", "no-check"], ["name", "wasm", "expected-version", "language"], out var positionals, out var options, out var err) || positionals.Count > 1)
         {
-            return AppCliOutput.WriteError(err ?? "Run ts app deploy [folder] [--name APP] [--wasm FILE] [--no-build] [--create-databases] [--create-only] [--expected-version SHA] [--json].", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
+            return AppCliOutput.WriteError(err ?? "Run ts deploy [folder] [--name APP] [--wasm FILE] [--no-build] [--no-cache] [--language ID] [--no-check] [--create-databases] [--create-only] [--expected-version SHA] [--json].", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
         }
 
         var expected = options.GetValueOrDefault("--expected-version");
@@ -157,7 +209,8 @@ internal static partial class AppCommand
             return AppCliOutput.WriteError("Option --expected-version must be a 64-character lowercase SHA-256.", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
         }
 
-        if (!TryConnect(json, out var client, out var projectId, out var endpoint, out var token, out var connectExit))
+        var (client, projectId, connection, connectExit) = await ConnectAsync(positionals.FirstOrDefault() ?? ".", json, ct);
+        if (client is null)
         {
             return connectExit;
         }
@@ -173,22 +226,15 @@ internal static partial class AppCommand
                 NoBuild: options.ContainsKey("--no-build"),
                 StreamBuildOutput: !json,
                 ShowProgress: !json,
-                Endpoint: endpoint,
-                Token: token);
-            var loaded = await AppProjectLoader.LoadAsync(req.Directory, req.WasmOverride is null, ct).ConfigureAwait(false);
-            if (loaded is TerraScale.Hosting.HostingError error)
-            {
-                return AppCliOutput.WriteHostingError(error, json);
-            }
-            if (loaded is LoadedAppProject project)
-            {
-                var setup = await AppDatabaseSetup.EnsureAsync(client, projectId, project,
-                    options.ContainsKey("--create-databases"), json, local: false, ct).ConfigureAwait(false);
-                if (setup != AppExitCodes.Ok)
-                {
-                    return setup;
-                }
-            }
+                Endpoint: connection!.Endpoint,
+                Token: connection.Token,
+                NoCache: options.ContainsKey("--no-cache"),
+                Language: options.GetValueOrDefault("--language"),
+                NoCheck: options.ContainsKey("--no-check"),
+                Client: connection.IsGitHub ? null : client,
+                GitHub: connection.IsGitHub,
+                CreateDatabases: options.ContainsKey("--create-databases"),
+                Started: started);
             using var deployment = client.WithRequestOptions(AppDeployCommand.ReleaseOptions);
             return await AppDeployCommand.ExecuteAsync(deployment.Apps, projectId, req, ct).ConfigureAwait(false) switch
             {
@@ -203,10 +249,11 @@ internal static partial class AppCommand
         var json = args.Contains("--json", StringComparer.Ordinal);
         if (!TryParseArgs(args, ["json"], [], out var positionals, out _, out var err) || positionals.Count > 0)
         {
-            return AppCliOutput.WriteError(err ?? "Run ts app list [--json].", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
+            return AppCliOutput.WriteError(err ?? "Run ts list [--json].", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
         }
 
-        if (!TryConnect(json, out var client, out var projectId, out var exit))
+        var (client, projectId, _, exit) = await ConnectAsync(".", json, ct);
+        if (client is null)
         {
             return exit;
         }
@@ -222,7 +269,7 @@ internal static partial class AppCommand
         var json = args.Contains("--json", StringComparer.Ordinal);
         if (!TryParseArgs(args, ["json"], ["name"], out var positionals, out var options, out var err) || positionals.Count > 1)
         {
-            return AppCliOutput.WriteError(err ?? "Run ts app status [app] [--name APP] [--json].", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
+            return AppCliOutput.WriteError(err ?? "Run ts status [app] [--name APP] [--json].", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
         }
 
         var appName = await ResolveAppNameAsync(positionals.FirstOrDefault(), options.GetValueOrDefault("--name"), json, ct).ConfigureAwait(false);
@@ -231,7 +278,8 @@ internal static partial class AppCommand
             return AppExitCodes.Usage;
         }
 
-        if (!TryConnect(json, out var client, out var projectId, out var exit))
+        var (client, projectId, _, exit) = await ConnectAsync(".", json, ct);
+        if (client is null)
         {
             return exit;
         }
@@ -247,7 +295,7 @@ internal static partial class AppCommand
         var json = args.Contains("--json", StringComparer.Ordinal);
         if (!TryParseArgs(args, ["json"], ["name", "version", "expected-version"], out var positionals, out var options, out var err) || positionals.Count > 1)
         {
-            return AppCliOutput.WriteError(err ?? "Run ts app rollback [app] [--name APP] [--version SHA] [--expected-version SHA] [--json].", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
+            return AppCliOutput.WriteError(err ?? "Run ts rollback [app] [--name APP] [--version SHA] [--expected-version SHA] [--json].", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
         }
 
         var version = options.GetValueOrDefault("--version");
@@ -255,7 +303,7 @@ internal static partial class AppCommand
         if ((version is not null && !HostingOrigins.IsValidVersion(version))
             || (expected is not null && !HostingOrigins.IsValidVersion(expected)))
         {
-            return AppCliOutput.WriteError("Use a full 64-character lowercase SHA-256 version from ts app status.", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
+            return AppCliOutput.WriteError("Use a full 64-character lowercase SHA-256 version from ts status.", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
         }
 
         var appName = await ResolveAppNameAsync(positionals.FirstOrDefault(), options.GetValueOrDefault("--name"), json, ct).ConfigureAwait(false);
@@ -264,7 +312,8 @@ internal static partial class AppCommand
             return AppExitCodes.Usage;
         }
 
-        if (!TryConnect(json, out var client, out var projectId, out var exit))
+        var (client, projectId, _, exit) = await ConnectAsync(".", json, ct);
+        if (client is null)
         {
             return exit;
         }
@@ -280,7 +329,7 @@ internal static partial class AppCommand
         var json = args.Contains("--json", StringComparer.Ordinal);
         if (!TryParseArgs(args, ["json", "yes"], ["name"], out var positionals, out var options, out var err) || positionals.Count > 1)
         {
-            return AppCliOutput.WriteError(err ?? "Run ts app delete APP --yes [--json].", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
+            return AppCliOutput.WriteError(err ?? "Run ts delete APP --yes [--json].", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
         }
 
         if (!options.ContainsKey("--yes"))
@@ -294,7 +343,8 @@ internal static partial class AppCommand
             return AppExitCodes.Usage;
         }
 
-        if (!TryConnect(json, out var client, out var projectId, out var exit))
+        var (client, projectId, _, exit) = await ConnectAsync(".", json, ct);
+        if (client is null)
         {
             return exit;
         }
@@ -311,7 +361,7 @@ internal static partial class AppCommand
         var slice = args.Length > 0 && args[0] == "list" ? args[1..] : args;
         if (!TryParseArgs(slice, ["json"], ["name"], out var positionals, out var options, out var err) || positionals.Count > 1)
         {
-            return AppCliOutput.WriteError(err ?? "Run ts app routes [list] [app] [--name APP] [--json].", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
+            return AppCliOutput.WriteError(err ?? "Run ts routes [list] [app] [--name APP] [--json].", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
         }
 
         var appName = await ResolveAppNameAsync(positionals.FirstOrDefault(), options.GetValueOrDefault("--name"), json, ct).ConfigureAwait(false);
@@ -320,7 +370,8 @@ internal static partial class AppCommand
             return AppExitCodes.Usage;
         }
 
-        if (!TryConnect(json, out var client, out var projectId, out var exit))
+        var (client, projectId, _, exit) = await ConnectAsync(".", json, ct);
+        if (client is null)
         {
             return exit;
         }
@@ -331,35 +382,23 @@ internal static partial class AppCommand
         }
     }
 
-    private static bool TryConnect(bool json, out TerraScaleClient client, out string projectId, out int exitCode) =>
-        TryConnect(json, out client, out projectId, out _, out _, out exitCode);
-
-    private static bool TryConnect(bool json, out TerraScaleClient client, out string projectId, out Uri endpoint, out string token, out int exitCode)
-    {
-        if (!Program.TryReadRemote(out endpoint, out projectId, out token))
+    private static async ValueTask<(TerraScaleClient? Client, string Project, CliConnection? Connection, int Exit)> ConnectAsync(
+        string directory, bool json, CancellationToken ct) =>
+        await CliConnections.ResolveAsync(directory, Program.Interactive(json), ct) switch
         {
-            client = null!;
-            exitCode = AppCliOutput.WriteError(
-                "Set TS_API_URL (HTTPS or loopback HTTP), TS_PROJECT_ID and TS_API_KEY.",
-                json,
-                "configuration",
-                exitCode: AppExitCodes.Auth);
-            return false;
-        }
-
-        client = new TerraScaleClient(new TerraScaleClientOptions
-        {
-            BaseUrl = endpoint,
-            Token = token,
-            MaxAttempts = 1,
-        });
-        exitCode = 0;
-        return true;
-    }
+            CliConnection connection => (new TerraScaleClient(new TerraScaleClientOptions
+            {
+                BaseUrl = connection.Endpoint,
+                Token = connection.Token,
+                MaxAttempts = 1,
+            }), connection.ProjectId, connection, AppExitCodes.Ok),
+            CliAuthFailure failure => (null, "", null, AppCliOutput.WriteError(failure.Message, json, failure.Code, exitCode: AppExitCodes.Auth)),
+        };
 
     private static async ValueTask<string?> ResolveAppNameAsync(string? positional, string? optionName, bool json, CancellationToken ct)
     {
-        var resolved = positional ?? optionName ?? await AppProjectLoader.TryReadManifestNameAsync(Directory.GetCurrentDirectory(), ct).ConfigureAwait(false);
+        var resolved = positional ?? optionName ?? await AppProjectLoader.TryReadManifestNameAsync(Directory.GetCurrentDirectory(), ct).ConfigureAwait(false)
+            ?? AppStatic.SavedName(Directory.GetCurrentDirectory());
         if (string.IsNullOrWhiteSpace(resolved))
         {
             AppCliOutput.WriteError($"No {AppProjectLoader.ManifestFileName} found. Pass an app name or --name APP.", json, "invalid_arguments", exitCode: AppExitCodes.Usage);
@@ -411,7 +450,13 @@ internal static partial class AppCommand
 
             if (!valued.Contains(key, StringComparer.Ordinal))
             {
-                error = $"Unknown option '{flag}'.";
+                error = flag switch
+                {
+                    "--preview" => "Run ts preview [folder] to publish a preview.",
+                    "--database" or "--read-only" => "Configure database bindings and permissions in terrascale.app.json.",
+                    "--rebuild" => "Use --no-cache to force a fresh build.",
+                    _ => $"Unknown option '{flag}'. Run ts help all.",
+                };
                 return false;
             }
 

@@ -10,11 +10,15 @@ internal sealed record AppDevConfig(
     IReadOnlyList<string> Watch,
     int? Port,
     IReadOnlyDictionary<string, string> SharedAssets,
-    IReadOnlyList<string> Collections)
+    IReadOnlyList<string> Collections,
+    IReadOnlyList<string> Secrets,
+    string? Language,
+    string? BuildDirectory,
+    string? PreviewData = null)
 {
     internal const string FileName = "terrascale.dev.json";
 
-    internal static AppDevConfig Empty { get; } = new(null, null, [], null, new Dictionary<string, string>(StringComparer.Ordinal), []);
+    internal static AppDevConfig Empty { get; } = new(null, null, [], null, new Dictionary<string, string>(StringComparer.Ordinal), [], [], null, null);
 }
 
 internal sealed record LoadedAppProject(
@@ -34,7 +38,7 @@ internal static class AppProjectLoader
     internal const string ManifestFileName = "terrascale.app.json";
 
     private static readonly FrozenSet<string> DevAllowedKeys = FrozenSet.Create(
-        StringComparer.Ordinal, "build", "devBuild", "watch", "port", "sharedAssets", "collections", "localCollection");
+        StringComparer.Ordinal, "build", "devBuild", "watch", "port", "sharedAssets", "collections", "localCollection", "language", "secrets", "buildDirectory", "previewData");
 
     private static readonly AppPlanLimits LocalValidationLimits = new(
         MaxApps: int.MaxValue,
@@ -54,7 +58,7 @@ internal static class AppProjectLoader
         var manifestPath = Path.Combine(root, ManifestFileName);
         if (!File.Exists(manifestPath))
         {
-            return HostingError.Invalid($"No {ManifestFileName} found in '{root}'. Create one or run ts app new.");
+            return HostingError.Invalid($"No {ManifestFileName} found in '{root}'. Create one or run ts new.");
         }
 
         JsonElement rawManifest;
@@ -151,7 +155,7 @@ internal static class AppProjectLoader
         {
             if (!DevAllowedKeys.Contains(prop.Name))
             {
-                return HostingError.Invalid($"{AppDevConfig.FileName}.{prop.Name} is not a recognized key. Allowed keys: build, devBuild, watch, port, sharedAssets, collections, localCollection.");
+                return HostingError.Invalid($"{AppDevConfig.FileName}.{prop.Name} is not a recognized key. Allowed keys: build, devBuild, watch, port, sharedAssets, collections, localCollection, language, secrets, buildDirectory, previewData.");
             }
 
             if (prop.Name is "build" or "devBuild" && prop.Value.ValueKind != JsonValueKind.Null
@@ -239,7 +243,51 @@ internal static class AppProjectLoader
             }
             collections.Add(collection.GetString()!);
         }
-        return new AppDevConfig(build, devBuild ?? build, watch, port, sharedAssets, collections);
+        var secrets = new List<string>();
+        if (root.TryGetProperty("secrets", out var required))
+        {
+            if (required.ValueKind != JsonValueKind.Array)
+            {
+                return HostingError.Invalid("secrets must be an array of secret names.");
+            }
+            foreach (var item in required.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.String || item.GetString() is not { Length: > 0 and <= 64 } name
+                    || char.IsAsciiDigit(name[0]) || !name.All(c => char.IsAsciiLetterUpper(c) || char.IsAsciiDigit(c) || c == '_'))
+                {
+                    return HostingError.Invalid("Use 1 to 64 uppercase letters, digits or underscores. Start with a letter or underscore.");
+                }
+                secrets.Add(name);
+            }
+        }
+        string? language = null;
+        if (root.TryGetProperty("language", out var choice))
+        {
+            if (choice.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(choice.GetString()))
+            {
+                return HostingError.Invalid("language must be a language id.");
+            }
+            language = choice.GetString();
+        }
+        string? buildDirectory = null;
+        if (root.TryGetProperty("buildDirectory", out var folder))
+        {
+            if (folder.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(folder.GetString()))
+            {
+                return HostingError.Invalid("buildDirectory must be an app folder.");
+            }
+            buildDirectory = folder.GetString();
+        }
+        string? previewData = null;
+        if (root.TryGetProperty("previewData", out var data))
+        {
+            if (data.ValueKind != JsonValueKind.String || data.GetString() is not ("empty" or "copy" or "live"))
+            {
+                return HostingError.Invalid("Set previewData to empty, copy or live in terrascale.dev.json.");
+            }
+            previewData = data.GetString();
+        }
+        return new AppDevConfig(build, devBuild ?? build, watch, port, sharedAssets, collections, secrets, language, buildDirectory, previewData);
     }
 
     internal static async ValueTask<string?> TryReadManifestNameAsync(string directory, CancellationToken ct)

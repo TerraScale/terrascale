@@ -1,0 +1,6 @@
+{
+  "build": "bash vendor/guest-blood/build.sh notes",
+  "watch": ["src/*.blood", "package.blood"],
+  "collections": ["notes"],
+  "port": 5080
+}

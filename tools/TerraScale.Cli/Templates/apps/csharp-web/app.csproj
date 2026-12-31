@@ -1,0 +1,7 @@
+<Project Sdk="NetWasm.Sdk/0.16.1">
+  <Import Project="vendor/guest-csharp/TerraScale.Guest/build/TerraScale.Guest.props" />
+  <ItemGroup>
+    <Compile Remove="vendor/**/*.cs" />
+    <ProjectReference Include="vendor/guest-csharp/TerraScale.Guest/TerraScale.Guest.csproj" />
+  </ItemGroup>
+</Project>

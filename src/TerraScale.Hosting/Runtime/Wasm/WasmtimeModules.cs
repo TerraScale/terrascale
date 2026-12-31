@@ -9,6 +9,7 @@ public sealed class WasmtimeModules : IDisposable
 
     private readonly WasmtimeEngine engine;
     private readonly bool ownsEngine;
+    private readonly Lazy<WasmtimeModules>? exceptionModules;
     private readonly WasmHostBridge hostBridge;
     private readonly WasmCompileCache compileCache;
     private readonly TimeProvider time;
@@ -54,7 +55,8 @@ public sealed class WasmtimeModules : IDisposable
         IEnumerable<IAppHostModule> hostModules,
         string dataDirectory,
         TimeProvider? time,
-        long maxCacheBytes)
+        long maxCacheBytes,
+        WasmCompileCache? sharedCache = null)
     {
         ArgumentNullException.ThrowIfNull(engine);
         ArgumentNullException.ThrowIfNull(hostModules);
@@ -83,7 +85,12 @@ public sealed class WasmtimeModules : IDisposable
 
             hostBridge = new WasmHostBridge(engine, map);
             var cacheDir = Path.GetFullPath(Path.Combine(dataDirectory, "wasmtime-cache"));
-            compileCache = new WasmCompileCache(cacheDir, this.time, maxCacheBytes);
+            compileCache = sharedCache ?? new WasmCompileCache(cacheDir, this.time, maxCacheBytes);
+            if (engine.Options.EnableExceptionProfile && !engine.Options.UsePoolingAllocator && !engine.UsesExceptions)
+            {
+                exceptionModules = new Lazy<WasmtimeModules>(() => new WasmtimeModules(
+                    new WasmtimeEngine(engine.Options, true), true, map.Values, dataDirectory, this.time, maxCacheBytes, compileCache));
+            }
         }
         catch
         {
@@ -125,6 +132,13 @@ public sealed class WasmtimeModules : IDisposable
         var transferred = false;
         try
         {
+            if (exceptionModules is not null && wasm is { Length: <= AppPlatformLimits.MaxModuleBytes }
+                && wasm.AsSpan().StartsWith(CoreWasmHeader)
+                && WasmExceptionTags.HasDefinedTag(wasm.AsSpan(CoreWasmHeader.Length)))
+            {
+                return exceptionModules.Value.Compile(wasm, limits);
+            }
+
             var result = CompileCore(wasm, limits);
             transferred = result is IAppModule;
             return result;
@@ -233,6 +247,11 @@ public sealed class WasmtimeModules : IDisposable
             {
                 return;
             }
+        }
+
+        if (exceptionModules is { IsValueCreated: true })
+        {
+            exceptionModules.Value.Dispose();
         }
 
         hostBridge.Dispose();

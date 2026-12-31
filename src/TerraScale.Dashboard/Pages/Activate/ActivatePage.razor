@@ -1,0 +1,30 @@
+<AuthLayout PageTitle="CLI sign-in · TerraScale" Heading="@(DeviceName is null ? "CLI sign-in" : "Sign in to the TerraScale CLI?")" Subtitle="@Message">
+    @if (DeviceName is not null)
+    {
+        <div class="ts-stack stack">
+            <p>Only approve a sign-in you started. Check that this code matches your terminal.</p>
+            <strong class="mono"><bdi>@Code</bdi></strong>
+            <div class="ts-kv-item"><span>Device</span><bdi>@DeviceName</bdi></div>
+            @if (Country is not null)
+            {
+                <div class="ts-kv-item"><span>Approximate country</span><bdi>@Country</bdi></div>
+            }
+            <p>This device can use your account as <bdi>@Email</bdi>, including managing projects, reading data and deploying apps. End access in Sessions.</p>
+            <form method="post" action="/activate" class="ts-stack-sm stack-sm">
+                <input type="hidden" name="code" value="@Code" />
+                <input type="hidden" name="csrf_token" value="@Csrf" />
+                <button class="ts-btn ts-btn-primary ts-btn-lg ts-btn-block" type="submit" name="decision" value="approve">Approve</button>
+                <button class="ts-btn ts-btn-secondary ts-btn-lg ts-btn-block" type="submit" name="decision" value="deny">Deny</button>
+            </form>
+        </div>
+    }
+</AuthLayout>
+
+@code {
+    [Parameter] public string Message { get; set; } = string.Empty;
+    [Parameter] public string? DeviceName { get; set; }
+    [Parameter] public string? Country { get; set; }
+    [Parameter] public string? Email { get; set; }
+    [Parameter] public string? Code { get; set; }
+    [Parameter] public string? Csrf { get; set; }
+}

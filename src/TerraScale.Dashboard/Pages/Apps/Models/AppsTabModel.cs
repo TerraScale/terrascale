@@ -326,62 +326,42 @@ public sealed record AppsTabModel(
         return app.Releases.FirstOrDefault(release => string.Equals(release.Version, app.Version, StringComparison.Ordinal));
     }
 
+    private static readonly (string Label, string Template)[] FirstAppLanguages =
+    [
+        ("Go", "go-web"),
+        ("TypeScript", "ts-web"),
+        ("Rust", "rust-api"),
+        ("Python", "python-web"),
+        ("Swift", "swift-web"),
+        ("Kotlin", "kotlin-web"),
+        ("Dart", "dart-web"),
+        ("Blood", "blood-web"),
+    ];
+
     public static DocsCodeTab[] FirstAppTabs(string projectId) =>
     [
-        new(
-            "Go",
+        .. FirstAppLanguages.Select(language => new DocsCodeTab(
+            language.Label,
             "bash",
             $"""
-            ts app new my-app --template go-web
+            curl -fsSL https://terrascale.tech/install | sh
+            ts new my-app --template {language.Template}
             cd my-app
-            ts app dev
-            TS_PROJECT_ID={projectId} ts app deploy
-            """),
-        new(
-            "TypeScript",
-            "bash",
-            $"""
-            ts app new my-app --template ts-web
-            cd my-app
-            ts app dev
-            TS_PROJECT_ID={projectId} ts app deploy
-            """),
-        new(
-            "Rust",
-            "bash",
-            $"""
-            ts app new my-app --template rust-api
-            cd my-app
-            ts app dev
-            TS_PROJECT_ID={projectId} ts app deploy
-            """),
+            ts login --project {projectId}
+            ts deploy
+            """)),
     ];
 
     public static DocsCodeTab[] LocalOnlyTabs() =>
     [
-        new(
-            "Go",
+        .. FirstAppLanguages.Select(static language => new DocsCodeTab(
+            language.Label,
             "bash",
-            """
-            ts app new my-app --template go-web
+            $"""
+            curl -fsSL https://terrascale.tech/install | sh
+            ts new my-app --template {language.Template}
             cd my-app
-            ts app dev
-            """),
-        new(
-            "TypeScript",
-            "bash",
-            """
-            ts app new my-app --template ts-web
-            cd my-app
-            ts app dev
-            """),
-        new(
-            "Rust",
-            "bash",
-            """
-            ts app new my-app --template rust-api
-            cd my-app
-            ts app dev
-            """),
+            ts dev
+            """)),
     ];
 }

@@ -9,6 +9,10 @@ namespace TerraScale.Hosting;
 
 public sealed class WasmtimeModule : IAppModule
 {
+    internal bool UsesExceptions => owner.Engine.UsesExceptions;
+
+    internal long PerMemoryLimit(long bytes) => UsesExceptions ? bytes / 2 : bytes;
+
     internal const long MaxTableElements = 100_000;
     internal const long MaxStoreInstances = 2;
     internal const long MaxStoreTables = 16;
@@ -91,7 +95,7 @@ public sealed class WasmtimeModule : IAppModule
                 var memoryBytes = (long)limits.MemoryMb * 1024L * 1024L;
                 WasmtimeNative.StoreLimiter(
                     rawStore,
-                    memoryBytes,
+                    PerMemoryLimit(memoryBytes),
                     MaxTableElements,
                     MaxStoreInstances,
                     MaxStoreTables,

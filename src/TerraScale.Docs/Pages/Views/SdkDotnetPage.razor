@@ -512,7 +512,8 @@
 <p>Use <code>queues.ForTenant(name)</code> or <code>db.Queues(tenant)</code> to keep each tenant's messages apart. A <DocsLink Href="/docs/apps-services#queues">hosted app</DocsLink> can enqueue into the same collection for these workers to process.</p>
 
 <DocsHeadingAnchor Level="2" Id="apps" Text="Deploy apps and invoke functions" />
-<p>Build a <DocsLink Href="/docs/apps#first-app">hosted app</DocsLink> locally with a project admin credential on a trusted machine. The SDK compresses the module for upload. Check <code>result.Status</code> before treating a guest invocation as successful:</p>
+<AppsStart />
+<p>Use <code>ts build</code> in the <DocsLink Href="/docs/apps#first-app">app folder</DocsLink> first. Pass that folder to the SDK to upload a release. Check the response status after invoking it.</p>
 <CodeSnippet Language="C#" Title="Deploy and invoke a Wasm app" Code="@SdkDotnetSnippets.Apps" Id="sdk-dotnet-apps" />
 <p><code>ListAsync</code> and <code>GetAsync</code> require read access; deploy, invoke, rollback and delete require admin access. Pass <code>new RollbackAppRequest(previousVersion, activeVersion)</code> to guard against concurrent deployments. <code>DeleteAsync</code> removes the app and its local data without deleting bound project databases.</p>
 

@@ -27,7 +27,7 @@ public sealed partial class DocumentEngine
                 runEnd++;
             }
 
-            if (runEnd - i < 2)
+            if (runEnd - i < 2 && operations is not ForkOperations)
             {
                 continue;
             }

@@ -35,6 +35,8 @@ public enum AppRollbackGuardMode
     Rollout,
 }
 
+public sealed record AppPreviewScope(string Id, string Secrets);
+
 public sealed record AppPreviewRecord(
     string Version,
     string ShortVersion,
@@ -42,7 +44,12 @@ public sealed record AppPreviewRecord(
     DateTimeOffset ExpiresAt,
     AppReleaseRecord Release,
     IReadOnlyDictionary<string, string>? DatabaseOverrides = null,
-    IReadOnlyDictionary<string, string>? BucketOverrides = null);
+    IReadOnlyDictionary<string, string>? BucketOverrides = null,
+    string? Key = null,
+    string Data = "live",
+    string Secrets = "preview");
+
+public sealed record PreviewDataSet(string Key, string Data, DateTimeOffset ExpiresAt, PreviewDataResponse Progress);
 
 public sealed record AppRolloutState(
     string BaselineVersion,
@@ -142,7 +149,8 @@ public sealed record AppRolloutRecord(
     AppRolloutState? Rollout,
     AppRollbackGuardState? RollbackGuard,
     DateTimeOffset UpdatedAt,
-    AppTenantPinsState? TenantPins = null)
+    AppTenantPinsState? TenantPins = null,
+    IReadOnlyList<PreviewDataSet>? Pending = null)
 {
     public string Version => Releases[0].Version;
     public bool NeedsRedeploy => Releases[0].NeedsRedeploy;
@@ -159,11 +167,16 @@ public sealed record CreateAppPreviewRequest(
     IReadOnlyList<AppAssetEntry>? Assets = null,
     IReadOnlyDictionary<string, string>? DatabaseOverrides = null,
     IReadOnlyDictionary<string, string>? BucketOverrides = null,
-    string? ExpectedVersion = null);
+    string? ExpectedVersion = null,
+    AppDeployInfo? Deploy = null,
+    string? Key = null,
+    string? Data = null,
+    IReadOnlyList<string>? RequiredSecrets = null);
 
 public sealed record PromoteAppPreviewRequest(
     string? ExpectedVersion = null,
-    AppAutoRollbackConfig? AutoRollback = null);
+    AppAutoRollbackConfig? AutoRollback = null,
+    string? Key = null);
 
 public sealed record DeletedAppPreviewResponse(string Version, string ShortVersion, bool Deleted);
 
@@ -189,7 +202,16 @@ public sealed record HostedPreviewInfo(
     long ModuleBytes,
     string? AssetIndexSha256,
     int AssetCount,
-    long AssetBytes);
+    long AssetBytes,
+    AppReleaseTimings? Timings = null,
+    string? Key = null,
+    string Data = "live",
+    string CopyState = "ready",
+    string Secrets = "preview");
+
+public sealed record PreviewDataRequest(string Key, JsonElement Manifest, string Data, bool Refresh = false);
+public sealed record PreviewDatabase(string Bind, string Source, string Name, long DocumentsCopied, long DocumentsTotal, string State);
+public sealed record PreviewDataResponse(string State, IReadOnlyList<PreviewDatabase> Databases, string? Error = null, string? Reason = null);
 
 public sealed record HostedPreviewList(IReadOnlyList<HostedPreviewInfo> Items);
 
@@ -200,7 +222,8 @@ public sealed record StartAppRolloutRequest(
     string? Module = null,
     IReadOnlyList<AppAssetEntry>? Assets = null,
     string? ExpectedVersion = null,
-    AppAutoRollbackConfig? AutoRollback = null);
+    AppAutoRollbackConfig? AutoRollback = null,
+    AppDeployInfo? Deploy = null);
 
 public sealed record UpdateAppRolloutRequest(
     int Percentage,
@@ -219,7 +242,8 @@ public sealed record DeployGuardedAppRequest(
     IReadOnlyList<AppAssetEntry>? Assets = null,
     string? ExpectedVersion = null,
     bool CreateOnly = false,
-    AppAutoRollbackConfig? AutoRollback = null);
+    AppAutoRollbackConfig? AutoRollback = null,
+    AppDeployInfo? Deploy = null);
 
 public sealed record ArmAutoRollbackRequest(
     string? ExpectedVersion = null,

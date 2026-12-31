@@ -1,4 +1,6 @@
 using TerraScale.Endpoints;
+using TerraScale.Server.Features.Hosting.GitHub;
+using TerraScale.Server.Features.Hosting.Secrets;
 using TerraScale.Hosting;
 using TerraScale.Server.Features.Databases;
 using TerraScale.Server.Features.Projects.Audit;
@@ -64,7 +66,7 @@ public sealed class ListAppPreviewsEndpoint(RequestAuth auth, AppRolloutService?
     }
 }
 
-public sealed class CreateAppPreviewEndpoint(RequestAuth auth, FleetKeyAccess fleet, AuditStore audit, AppRolloutService? rollouts = null)
+public sealed class CreateAppPreviewEndpoint(RequestAuth auth, FleetKeyAccess fleet, AuditStore audit, SystemStore system, AppRolloutService? rollouts = null)
     : Endpoint<CreateAppPreviewRequest, IResult>
 {
     public override void Configure()
@@ -73,7 +75,7 @@ public sealed class CreateAppPreviewEndpoint(RequestAuth auth, FleetKeyAccess fl
         AuthenticateInHandler();
         Tags("Apps");
         Summary("Create app preview");
-        Description("Creates an isolated preview URL for a release without activating it. Previews expire after 7 days unless promoted, never run crons or queues, and share live database bindings unless databaseOverrides and bucketOverrides are supplied.");
+        Description("Creates an isolated preview URL for a release without activating it. Choose empty, copy or live for databases. Buckets stay live unless overridden. Previews expire after seven days and never run crons or queues.");
         Produces<HostedPreviewInfo>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
@@ -95,18 +97,68 @@ public sealed class CreateAppPreviewEndpoint(RequestAuth auth, FleetKeyAccess fl
         {
             AccessDenied denied => AppEndpointSupport.Denied(denied),
             AuthorizedProjectAccess when await fleet.CheckAppUpgradeAsync(HttpContext) is { } blocked => blocked,
-            AuthorizedProjectAccess granted => await CreateAsync(rollouts, granted.Project.Id, request, cancellationToken).ConfigureAwait(false),
+            AuthorizedProjectAccess when (request.Key is not null || GitHubTrustStore.PreviewFor(HttpContext) is not null)
+                && fleet.CheckPreviewUpgrade(HttpContext) is { } upgrading => upgrading,
+            AuthorizedProjectAccess granted => await CreateAsync(rollouts, granted.Project, request, cancellationToken).ConfigureAwait(false),
         };
     }
 
     private async ValueTask<IResult> CreateAsync(
         AppRolloutService service,
-        string projectId,
+        ProjectInfo project,
         CreateAppPreviewRequest request,
         CancellationToken cancellationToken)
     {
+        var projectId = project.Id;
         var key = new AppKey(projectId, DatabaseAccess.RouteValue(HttpContext, "app"));
-        return await service.CreatePreviewAsync(key, request, cancellationToken).ConfigureAwait(false) switch
+        var policy = await auth.ResolveCallerAsync(HttpContext, cancellationToken) switch
+        {
+            AuthenticatedUser => "fallback",
+            AuthenticatedApiKey api when api.Scopes.HasFlag(ApiKeyScopes.AppsDeploy) => "fallback",
+            AuthenticatedApiKey or UnauthorizedCaller or null => "preview",
+        };
+        if (GitHubTrustStore.PreviewFor(HttpContext) is { } grant)
+        {
+            if (request.Key != grant.Key || request.DatabaseOverrides is not null || request.BucketOverrides is not null)
+            {
+                return RequestAuth.ErrorResult(403, "preview_key", "Use the assigned preview key without binding overrides.");
+            }
+            policy = grant.Secrets;
+            request = request with { Data = grant.Data };
+        }
+        var canCopy = request.Key is not null && request.Data is null or "copy" &&
+            await PreviewRights.CanCopyAsync(auth, HttpContext, project, cancellationToken);
+        if (await UnfinishedForkAsync(projectId, request.DatabaseOverrides, cancellationToken).ConfigureAwait(false) is { } refused)
+        {
+            return refused;
+        }
+
+        if (request.RequiredSecrets is { Count: > 0 } required)
+        {
+            if (required.Count > AppSecretLimits.MaxPerApp || required.Any(name => !AppSecretNames.IsValid(name)))
+            {
+                return AppEndpointSupport.Error(HostingError.Invalid("Check the required secret names."));
+            }
+            var secrets = HttpContext.RequestServices.GetRequiredService<AppSecretStore>();
+            var previewKey = key with { Preview = new AppPreviewScope("preflight", "preview") };
+            foreach (var name in required.Distinct(StringComparer.Ordinal))
+            {
+                var metadata = await secrets.GetMetadataAsync(policy == "production" ? key : previewKey, name, cancellationToken);
+                if (policy == "fallback" && metadata is HostingError { Status: 404 })
+                {
+                    metadata = await secrets.GetMetadataAsync(key, name, cancellationToken);
+                }
+                if (metadata is HostingError error)
+                {
+                    return error.Status == 404
+                        ? RequestAuth.ErrorResult(409, "missing_secret", policy == "preview"
+                            ? $"{name} has no preview value. Run ts secrets set {name} --preview."
+                            : $"Run ts secrets set {name}.")
+                        : AppEndpointSupport.Error(error);
+                }
+            }
+        }
+        return await service.CreatePreviewAsync(key, request, canCopy, policy, cancellationToken).ConfigureAwait(false) switch
         {
             HostedPreviewInfo info => await audit.RecordedAsync(
                 HttpContext,
@@ -117,7 +169,31 @@ public sealed class CreateAppPreviewEndpoint(RequestAuth auth, FleetKeyAccess fl
                 key.Name,
                 AuditStore.Details(("version", info.Version), ("short_version", info.ShortVersion))).ConfigureAwait(false),
             HostingError error => AppEndpointSupport.Error(error),
+            null => AppEndpointSupport.Error(HostingError.Storage()),
         };
+    }
+
+    private async ValueTask<IResult?> UnfinishedForkAsync(
+        string projectId,
+        IReadOnlyDictionary<string, string>? overrides,
+        CancellationToken cancellationToken)
+    {
+        foreach (var name in (overrides?.Values ?? []).Select(static value => value?.Trim() ?? "").Where(static name => name.StartsWith("fork_", StringComparison.Ordinal)))
+        {
+            var lookup = await system.GetDatabaseByNameAsync(projectId, name, cancellationToken).ConfigureAwait(false);
+            IResult? refused = lookup switch
+            {
+                DatabaseInfo db when !DatabaseReadiness.IsReady(db) => DatabaseReadiness.Conflict(),
+                SystemStorageError => AppEndpointSupport.Error(HostingError.Storage()),
+                DatabaseInfo or SystemNotFound => null,
+            };
+            if (refused is not null)
+            {
+                return refused;
+            }
+        }
+
+        return null;
     }
 }
 

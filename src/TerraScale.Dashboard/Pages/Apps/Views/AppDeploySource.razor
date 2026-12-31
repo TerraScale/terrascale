@@ -1,0 +1,17 @@
+@if (Timings?.Commit is { Length: > 0 } || Timings?.Branch is { Length: > 0 })
+{
+    <div class="ts-hint" style="max-width: 24ch; white-space: normal; overflow-wrap: anywhere">
+        @if (Timings.Commit is { Length: > 0 } commit)
+        {
+            <span class="mono" title="@commit">@commit[..Math.Min(7, commit.Length)]</span>
+        }
+        @if (Timings.Branch is { Length: > 0 } branch)
+        {
+            <bdi>@branch</bdi>
+        }
+    </div>
+}
+
+@code {
+    [Parameter] public AppReleaseTimings? Timings { get; set; }
+}

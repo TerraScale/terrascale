@@ -606,9 +606,8 @@ internal static partial class SdkDotnetSnippets
         """;
 
     public const string Apps = """
-        var component = await File.ReadAllBytesAsync("bin/practice-club.wasm");
-        var deployment = await client.Apps.DeployAsync(projectId, "practice-club", new DeployAppRequest(component));
-        if (deployment is HostedAppInfo app)
+        var deployment = await client.Apps.DeployAsync(projectId, "practice-club", "./practice-club");
+        if (deployment is HostedReleaseAppInfo app)
         {
             Console.WriteLine(app.Url);
             var request = new InvokeAppRequest("/api/goal", "7", app.Version);

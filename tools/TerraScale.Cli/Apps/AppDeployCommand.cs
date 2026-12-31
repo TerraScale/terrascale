@@ -24,7 +24,7 @@ internal sealed record AppDeploySummary(
     long ModuleBytes,
     int AssetCount,
     long AssetBytes,
-    AppDeployTimings Timings);
+    AppDeployTimings Timings, bool BuildCached = false);
 
 internal sealed record AppDeployFailure(string Message, string Code, int ExitCode, string? RequestId = null, bool BuildFailed = false);
 
@@ -42,7 +42,14 @@ internal sealed record AppDeployRequest(
     Uri? Endpoint = null,
     string? Token = null,
     bool Development = false,
-    AppKotlinCompiler? Compiler = null);
+    AppKotlinCompiler? Compiler = null,
+    bool NoCache = false,
+    bool NoCheck = false,
+    string? Language = null,
+    TerraScaleClient? Client = null,
+    bool CreateDatabases = false,
+    long Started = 0,
+    bool GitHub = false);
 
 internal sealed record PreparedAppUpload(
     LoadedAppProject Project,
@@ -61,7 +68,8 @@ internal sealed record PreparedAppUpload(
     long TotalStarted,
     string? OriginalModulePath = null,
     string? SymbolPath = null,
-    string? WorkDir = null) : IDisposable
+    string? WorkDir = null,
+    bool BuildCached = false) : IDisposable
 {
     public void Dispose()
     {
@@ -85,7 +93,7 @@ internal sealed record PreparedAppUpload(
 
 internal readonly union PreparedAppUploadResult(PreparedAppUpload, AppDeployFailure);
 
-internal static class AppDeployCommand
+internal static partial class AppDeployCommand
 {
     internal static readonly TerraScaleRequestOptions ReleaseOptions = new() { Timeout = TimeSpan.FromMinutes(3) };
 
@@ -93,61 +101,51 @@ internal static class AppDeployCommand
         AppsClient apps,
         string projectId,
         AppDeployRequest options,
+        CancellationToken ct,
+        IReadOnlyDictionary<string, string>? databaseOverrides = null,
+        IReadOnlyDictionary<string, string>? bucketOverrides = null)
+    {
+        var workDirectory = Path.Combine(Path.GetTempPath(), "terrascale-symbols", Guid.NewGuid().ToString("N"));
+        var ready = false;
+        try
+        {
+            var result = await PrepareAndUploadAsync(apps, projectId, options, workDirectory, databaseOverrides, bucketOverrides, ct);
+            ready = result is PreparedAppUpload;
+            return result;
+        }
+        finally
+        {
+            if (!ready && Directory.Exists(workDirectory))
+            {
+                Directory.Delete(workDirectory, recursive: true);
+            }
+        }
+    }
+
+    private static async ValueTask<PreparedAppUploadResult> PrepareAndUploadAsync(
+        AppsClient apps,
+        string projectId,
+        AppDeployRequest options,
+        string stripWorkDir,
+        IReadOnlyDictionary<string, string>? databaseOverrides,
+        IReadOnlyDictionary<string, string>? bucketOverrides,
         CancellationToken ct)
     {
-        var totalStarted = Stopwatch.GetTimestamp();
-        double buildMs = 0;
-
-        var preLoad = await AppProjectLoader.LoadAsync(options.Directory, requireComponent: options.WasmOverride is null, ct).ConfigureAwait(false);
-        var project = preLoad switch
+        var totalStarted = options.Started == 0 ? Stopwatch.GetTimestamp() : options.Started;
+        var result = await CompileAsync(options, Path.Combine(stripWorkDir, "build"), ct);
+        if (result is AppDeployFailure failure)
         {
-            LoadedAppProject loaded => loaded,
-            HostingError => (LoadedAppProject?)null,
+            return failure;
+        }
+        var build = result switch
+        {
+            AppDeployBuild value => value,
+            AppDeployFailure => throw new InvalidOperationException(),
         };
-        if (project is null)
-        {
-            var err = preLoad switch
-            {
-                HostingError e => e,
-                LoadedAppProject => HostingError.Invalid("Invalid project."),
-            };
-            return new AppDeployFailure(err.Message, err.Code, AppExitCodes.Usage);
-        }
-
-        var buildCommand = options.Development ? project.DevConfig.DevBuild : project.DevConfig.Build;
-        if (!options.NoBuild && !string.IsNullOrWhiteSpace(buildCommand))
-        {
-            if (options.ShowProgress)
-            {
-                Console.Error.WriteLine(AppAnsi.Dim($"compile  {buildCommand}", error: true));
-            }
-
-            var buildResult = options.Compiler is { } compiler && buildCommand == AppKotlinCompiler.Command
-                ? await compiler.BuildAsync(ct).ConfigureAwait(false)
-                : await AppBuildRunner.RunAsync(project.Directory, buildCommand, options.StreamBuildOutput, ct).ConfigureAwait(false);
-            buildMs = buildResult.Elapsed.TotalMilliseconds;
-            if (buildResult.ExitCode != 0)
-            {
-                var detail = string.IsNullOrWhiteSpace(buildResult.Output)
-                    ? $"Build command exited with code {buildResult.ExitCode}."
-                    : $"Build failed (exit {buildResult.ExitCode}):\n{buildResult.Output}";
-                return new AppDeployFailure(detail, "build_failed", AppExitCodes.Error, BuildFailed: true);
-            }
-        }
-
-        var validateStarted = Stopwatch.GetTimestamp();
-        var reloaded = await AppProjectLoader.LoadAsync(options.Directory, requireComponent: options.WasmOverride is null, ct).ConfigureAwait(false);
-        if (reloaded is HostingError reloadErr)
-        {
-            return new AppDeployFailure(reloadErr.Message, reloadErr.Code, AppExitCodes.Usage);
-        }
-
-        project = reloaded switch
-        {
-            LoadedAppProject p => p,
-            HostingError => project,
-        };
-
+        var project = build.Project;
+        var buildCommand = build.Command;
+        var buildMs = build.BuildMs;
+        var module = build.Module;
         var appName = options.AppNameOverride ?? project.Manifest.Name;
         if (!HostingOrigins.IsValidName(appName))
         {
@@ -157,31 +155,18 @@ internal static class AppDeployCommand
                 AppExitCodes.Usage);
         }
 
-        string modulePath;
-        try
+        if (options.GitHub && await AppDatabaseSetup.CheckGitHubAsync(apps, projectId, appName,
+            ManifestForUpload(project.RawManifest, appName), project.DevConfig, ct) is { } missingGitHub)
         {
-            modulePath = options.WasmOverride is not null
-                ? Path.GetFullPath(options.WasmOverride)
-                : AppProjectLoader.ResolveSafePath(project.Directory, project.ComponentRelativePath!);
+            return missingGitHub;
         }
-        catch (ArgumentException ex)
+        if (options.Client is { } client && await AppDatabaseSetup.CheckAsync(client, projectId, project, appName,
+            options.CreateDatabases, !options.ShowProgress, options.Development, databaseOverrides, ct, bucketOverrides) is { } missingResources)
         {
-            return new AppDeployFailure(ex.Message, "invalid_app", AppExitCodes.Usage);
+            return missingResources;
         }
-
-        var moduleCheck = await AppBuildRunner.ValidateModuleAsync(modulePath, ct).ConfigureAwait(false);
-        if (moduleCheck is HostingError moduleErr)
-        {
-            return new AppDeployFailure(moduleErr.Message, moduleErr.Code, AppExitCodes.Usage);
-        }
-
-        var module = moduleCheck switch
-        {
-            AppModuleArtifact artifact => artifact,
-            HostingError => throw new InvalidOperationException(),
-        };
+        var validateStarted = Stopwatch.GetTimestamp();
         var originalModulePath = module.FullPath;
-        var stripWorkDir = Path.Combine(Path.GetTempPath(), "terrascale-symbols", $"{appName}-{Guid.NewGuid():N}");
         string? symbolPath = null;
         var strippedOutput = AppSymbolsHook.ExtractAndStripWasm(originalModulePath, stripWorkDir);
         if (strippedOutput is not null)
@@ -211,10 +196,10 @@ internal static class AppDeployCommand
             AppWasmInspect.SuggestStripIfNeeded(originalModulePath, buildCommand, json: !options.ShowProgress);
         }
 
-        var validateMs = Stopwatch.GetElapsedTime(validateStarted).TotalMilliseconds;
+        var validateMs = build.ValidateMs + Stopwatch.GetElapsedTime(validateStarted).TotalMilliseconds;
 
         var assetsStarted = Stopwatch.GetTimestamp();
-        var assetsResult = await AppAssetWalker.WalkAsync(project.Directory, project.Manifest.Assets, ct).ConfigureAwait(false);
+        WalkAssetsResult assetsResult = build.StaticAssets is { } files ? files : await AppAssetWalker.WalkAsync(project.Directory, project.Manifest.Assets, ct, options.ShowProgress).ConfigureAwait(false);
         if (assetsResult is HostingError assetsErr)
         {
             return new AppDeployFailure(assetsErr.Message, assetsErr.Code, AppExitCodes.Usage);
@@ -258,30 +243,59 @@ internal static class AppDeployCommand
         var uploadStarted = Stopwatch.GetTimestamp();
         long bytesUploaded = 0;
         var uploadedCount = 0;
-        foreach (var digest in missing)
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        AppDeployFailure? uploadError = null;
+        var interactive = Program.Interactive(!options.ShowProgress);
+        if (options.ShowProgress)
         {
-            if (!blobSources.TryGetValue(digest, out var source))
+            Console.Error.WriteLine($"upload   {missing.Count}/{digests.Length} files");
+        }
+        try
+        {
+            await Parallel.ForEachAsync(missing, new ParallelOptions { MaxDegreeOfParallelism = 6, CancellationToken = stop.Token },
+                async (digest, token) =>
+                {
+                    var source = blobSources[digest];
+                    for (var attempt = 0; ; attempt++)
+                    {
+                        await using var stream = new FileStream(source.Path, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, useAsync: true);
+                        var outcome = await apps.UploadBlobAsync(projectId, appName, digest, stream, source.Bytes, source.Compress, null, token);
+                        if (outcome is not ApiFailure error)
+                        {
+                            Interlocked.Add(ref bytesUploaded, source.Bytes);
+                            var count = Interlocked.Increment(ref uploadedCount);
+                            if (interactive)
+                            {
+                                Console.Error.Write($"\rupload   {count}/{missing.Count}");
+                            }
+                            break;
+                        }
+                        if (!error.IsRetryable || attempt >= 2 || error.RetryAfterSeconds > 10)
+                        {
+                            if (Interlocked.CompareExchange(ref uploadError, FromApiFailure(error, "deploy"), null) is null)
+                            {
+                                await stop.CancelAsync();
+                            }
+                            break;
+                        }
+                        await Task.Delay(TimeSpan.FromMilliseconds(Math.Max(250 << attempt, (error.RetryAfterSeconds ?? 0) * 1000)), TimeProvider.System, token);
+                    }
+                });
+        }
+        catch (OperationCanceledException) when (uploadError is not null && !ct.IsCancellationRequested)
+        {
+            return uploadError;
+        }
+        finally
+        {
+            if (interactive && missing.Count > 0)
             {
-                continue;
+                Console.Error.WriteLine();
             }
-
-            await using var stream = new FileStream(source.Path, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, useAsync: true);
-            var uploadOutcome = await apps.UploadBlobAsync(
-                projectId,
-                appName,
-                digest,
-                stream,
-                decodedBytes: source.Bytes,
-                compress: source.Compress,
-                progress: null,
-                ct).ConfigureAwait(false);
-            if (uploadOutcome is ApiFailure uploadFail)
-            {
-                return FromApiFailure(uploadFail, "deploy");
-            }
-
-            uploadedCount++;
-            bytesUploaded += source.Bytes;
+        }
+        if (uploadError is not null)
+        {
+            return uploadError;
         }
 
         var uploadMs = Stopwatch.GetElapsedTime(uploadStarted).TotalMilliseconds;
@@ -300,9 +314,9 @@ internal static class AppDeployCommand
             checkMs,
             uploadMs,
             totalStarted,
-            originalModulePath,
+            build.SourcePath,
             symbolPath,
-            stripWorkDir);
+            stripWorkDir, build.Cached);
     }
 
     internal static async ValueTask<AppDeployResult> ExecuteAsync(
@@ -330,17 +344,36 @@ internal static class AppDeployCommand
         }
         catch (Exception ex) when (ex is HttpRequestException or IOException or OperationCanceledException && !ct.IsCancellationRequested)
         {
-            Console.Error.WriteLine(AppAnsi.Yellow($"warning: symbol upload failed ({ex.Message}); continuing deploy.", error: true));
+            if (options.ShowProgress)
+            {
+                Console.Error.WriteLine(AppAnsi.Yellow($"warning: symbol upload failed ({ex.Message}); continuing deploy.", error: true));
+            }
         }
 
+        var check = !options.NoCheck && !options.Development;
+        string? previous = null;
+        if (check && !options.CreateOnly)
+        {
+            var status = await apps.GetAsync(projectId, prepared.AppName, ct);
+            if (status is ApiFailure error && error is not NotFound)
+            {
+                return FromApiFailure(error, "status");
+            }
+            if (status is HostedReleaseAppInfo current)
+            {
+                previous = current.Version;
+            }
+        }
+        var deploy = await DeployInfoAsync(prepared, ct);
         var activateStarted = Stopwatch.GetTimestamp();
-        var manifestToUpload = StripComponentForUpload(prepared.Project.RawManifest);
+        var manifestToUpload = ManifestForUpload(prepared.Project.RawManifest, prepared.AppName);
         var releaseRequest = new CreateAppReleaseRequest(
             manifestToUpload,
             prepared.Module.Sha256,
             prepared.Assets.Count > 0 ? prepared.Assets : null,
-            options.ExpectedVersion,
-            options.CreateOnly);
+            options.ExpectedVersion ?? previous,
+            options.CreateOnly || (check && previous is null && options.ExpectedVersion is null),
+            deploy);
         var releaseOutcome = await apps.CreateReleaseAsync(projectId, prepared.AppName, releaseRequest, ct).ConfigureAwait(false);
         if (releaseOutcome is ApiFailure releaseFail)
         {
@@ -354,19 +387,29 @@ internal static class AppDeployCommand
         };
         var activateMs = Stopwatch.GetElapsedTime(activateStarted).TotalMilliseconds;
 
+        if (check && await CheckReleaseAsync(apps, deployed, options.ExpectedVersion ?? previous, ct) is { } problem)
+        {
+            var timing = new AppDeployTimings(prepared.BuildMs, prepared.ValidateMs, prepared.AssetsMs, prepared.CheckMs,
+                prepared.UploadMs, symbolsMs, activateMs, Stopwatch.GetElapsedTime(prepared.TotalStarted).TotalMilliseconds);
+            return problem with { Message = $"{problem.Message}\nURL      {deployed.Url}\nTiming   {FormatTimings(timing, prepared.Assets.Count)}" };
+        }
+
         if (options.Endpoint is not null && !string.IsNullOrEmpty(options.Token))
         {
             try
             {
                 var attached = await AppSymbolsHook.AttachPendingAsync(options.Endpoint, options.Token, projectId, prepared.AppName, deployed.Version, ct).ConfigureAwait(false);
-                if (!attached)
+                if (!attached && options.ShowProgress)
                 {
                     Console.Error.WriteLine(AppAnsi.Yellow("warning: symbols were not attached to this release.", error: true));
                 }
             }
             catch (Exception ex) when (ex is HttpRequestException or IOException or OperationCanceledException && !ct.IsCancellationRequested)
             {
-                Console.Error.WriteLine(AppAnsi.Yellow($"warning: attaching symbols failed ({ex.Message}); release is still live.", error: true));
+                if (options.ShowProgress)
+                {
+                    Console.Error.WriteLine(AppAnsi.Yellow($"warning: attaching symbols failed ({ex.Message}); release is still live.", error: true));
+                }
             }
         }
 
@@ -380,7 +423,7 @@ internal static class AppDeployCommand
             prepared.Module.Bytes,
             prepared.Assets.Count,
             prepared.AssetBytes,
-            new AppDeployTimings(prepared.BuildMs, prepared.ValidateMs, prepared.AssetsMs, prepared.CheckMs, prepared.UploadMs, symbolsMs, activateMs, totalMs));
+            new AppDeployTimings(prepared.BuildMs, prepared.ValidateMs, prepared.AssetsMs, prepared.CheckMs, prepared.UploadMs, symbolsMs, activateMs, totalMs), prepared.BuildCached);
     }
 
     internal static async Task<int> PreviewCreateAsync(
@@ -389,10 +432,13 @@ internal static class AppDeployCommand
         AppDeployRequest options,
         IReadOnlyDictionary<string, string>? databaseOverrides,
         IReadOnlyDictionary<string, string>? bucketOverrides,
+        string? key,
+        string? data,
+        bool refresh,
         bool json,
         CancellationToken ct)
     {
-        var preparedResult = await PrepareAndUploadAsync(apps, projectId, options, ct).ConfigureAwait(false);
+        var preparedResult = await PrepareAndUploadAsync(apps, projectId, options, ct, databaseOverrides ?? new Dictionary<string, string>(), bucketOverrides).ConfigureAwait(false);
         if (preparedResult is AppDeployFailure fail)
         {
             return AppCliOutput.WriteError(fail.Message, json, fail.Code, fail.RequestId, fail.ExitCode);
@@ -405,14 +451,26 @@ internal static class AppDeployCommand
         };
 
         var createStarted = Stopwatch.GetTimestamp();
-        var manifestToUpload = StripComponentForUpload(prepared.Project.RawManifest);
+        var manifestToUpload = ManifestForUpload(prepared.Project.RawManifest, prepared.AppName);
+        var choice = await PreparePreviewAsync(apps, projectId, prepared, manifestToUpload, key, data, refresh,
+            databaseOverrides is { Count: > 0 }, json, ct);
+        if (choice is AppDeployFailure failure)
+        {
+            return AppCliOutput.WriteError(failure.Message, json, failure.Code, failure.RequestId, failure.ExitCode);
+        }
+        var selected = choice switch
+        {
+            PreviewChoice value => value,
+            AppDeployFailure => throw new InvalidOperationException(),
+        };
+        var deploy = await DeployInfoAsync(prepared, ct);
         var req = new CreateAppPreviewRequest(
             manifestToUpload,
             prepared.Module.Sha256,
             prepared.Assets.Count > 0 ? prepared.Assets : null,
             databaseOverrides is { Count: > 0 } ? databaseOverrides : null,
             bucketOverrides is { Count: > 0 } ? bucketOverrides : null,
-            options.ExpectedVersion);
+            options.ExpectedVersion, deploy, selected.Key, selected.Data, prepared.Project.DevConfig.Secrets);
         var outcome = await apps.CreatePreviewAsync(projectId, prepared.AppName, req, ct).ConfigureAwait(false);
         if (outcome is ApiFailure apiFail)
         {
@@ -424,17 +482,23 @@ internal static class AppDeployCommand
             HostedPreviewInfo info => info,
             ApiFailure => throw new InvalidOperationException(),
         };
+        Console.Error.WriteLine("App user sign-in is unavailable in previews.");
+        if (preview.Data == "copy" && preview.Secrets is "production" or "fallback")
+        {
+            Console.Error.WriteLine("This preview has real customer data and production secrets. It can email or charge real customers.");
+        }
         var createMs = Stopwatch.GetElapsedTime(createStarted).TotalMilliseconds;
         var totalMs = Stopwatch.GetElapsedTime(prepared.TotalStarted).TotalMilliseconds;
         var timings = new AppDeployTimings(prepared.BuildMs, prepared.ValidateMs, prepared.AssetsMs, prepared.CheckMs, prepared.UploadMs, 0, createMs, totalMs);
 
         if (json)
         {
-            return AppCliOutput.WriteJson(new { preview, blobsTotal = prepared.BlobsTotal, blobsUploaded = prepared.BlobsUploaded, bytesUploaded = prepared.BytesUploaded, timingsMs = timings });
+            return AppCliOutput.WriteJson(new { preview, buildCached = prepared.BuildCached, blobsTotal = prepared.BlobsTotal, blobsUploaded = prepared.BlobsUploaded, bytesUploaded = prepared.BytesUploaded, timingsMs = timings });
         }
 
         Console.WriteLine($"{AppAnsi.Green("Preview")} {AppAnsi.Bold(preview.Name)}  {AppAnsi.Dim(preview.ShortVersion)}");
-        Console.WriteLine($"URL      {AppAnsi.Cyan(preview.Url)}");
+        Console.WriteLine($"Data     {preview.Data}  {preview.CopyState}");
+        Console.WriteLine($"Key      {preview.Key ?? "—"}");
         Console.WriteLine($"Expires  {preview.ExpiresAt:u}");
         if (!string.IsNullOrWhiteSpace(preview.BindingWarning))
         {
@@ -442,6 +506,7 @@ internal static class AppDeployCommand
         }
 
         Console.WriteLine($"Blobs    {prepared.BlobsUploaded}/{prepared.BlobsTotal} uploaded ({AppCliOutput.FormatBytes(prepared.BytesUploaded)})");
+        Console.WriteLine($"URL      {AppAnsi.Cyan(preview.Url)}");
         Console.WriteLine($"Timing   {AppAnsi.Dim(FormatTimings(timings, prepared.Assets.Count))}");
         return AppExitCodes.Ok;
     }
@@ -462,14 +527,15 @@ internal static class AppDeployCommand
                 moduleBytes = summary.ModuleBytes,
                 assetCount = summary.AssetCount,
                 assetBytes = summary.AssetBytes,
+                buildCached = summary.BuildCached,
                 timingsMs = summary.Timings,
             });
         }
 
         var t = summary.Timings;
         Console.WriteLine($"{AppAnsi.Green("Deployed")} {AppAnsi.Bold(summary.App.Name)}  {AppAnsi.Dim(AppCliOutput.ShortVersion(summary.App.Version))}");
-        Console.WriteLine($"URL      {AppAnsi.Cyan(summary.App.Url)}");
         Console.WriteLine($"Blobs    {summary.BlobsUploaded}/{summary.BlobsTotal} uploaded ({AppCliOutput.FormatBytes(summary.BytesUploaded)})  module {AppCliOutput.FormatBytes(summary.ModuleBytes)}  assets {summary.AssetCount} ({AppCliOutput.FormatBytes(summary.AssetBytes)})");
+        Console.WriteLine($"URL      {AppAnsi.Cyan(summary.App.Url)}");
         Console.WriteLine($"Timing   {AppAnsi.Dim(FormatTimings(t, summary.AssetCount))}");
         return AppExitCodes.Ok;
     }
@@ -500,14 +566,9 @@ internal static class AppDeployCommand
         return string.Join("  ", parts);
     }
 
-    private static JsonElement StripComponentForUpload(JsonElement manifest)
+    private static JsonElement ManifestForUpload(JsonElement manifest, string appName)
     {
         if (manifest.ValueKind != JsonValueKind.Object)
-        {
-            return manifest;
-        }
-
-        if (!manifest.TryGetProperty("component", out _))
         {
             return manifest;
         }
@@ -518,7 +579,11 @@ internal static class AppDeployCommand
             writer.WriteStartObject();
             foreach (var prop in manifest.EnumerateObject())
             {
-                if (!string.Equals(prop.Name, "component", StringComparison.Ordinal))
+                if (prop.NameEquals("name"))
+                {
+                    writer.WriteString("name", appName);
+                }
+                else if (!prop.NameEquals("component"))
                 {
                     prop.WriteTo(writer);
                 }
@@ -536,7 +601,7 @@ internal static class AppDeployCommand
         var message = !string.IsNullOrWhiteSpace(failure.Message) ? failure.Message : $"Server rejected {command}.";
         if (failure.OutcomeUnknown && failure.Code != "hosting_disabled")
         {
-            message = $"The change may have succeeded. Run ts app status before retrying. ({message})";
+            message = $"The change may have succeeded. Run ts status before retrying. ({message})";
         }
 
         return new AppDeployFailure(message, failure.Code, AppCliOutput.ExitCodeFor(failure), failure.RequestId);

@@ -223,7 +223,7 @@ public sealed partial class AppInstanceManager
             {
                 appAcc.ChargedBytes += bytes;
                 projAcc.ChargedBytes += bytes;
-                group.Metrics.AdjustMemoryBytes(bytes);
+                group.AdjustBudgetMetrics(bytes);
             }
         }
 
@@ -256,7 +256,7 @@ public sealed partial class AppInstanceManager
                 projAcc.ChargedBytes = Math.Max(0, projAcc.ChargedBytes - bytes);
             }
 
-            group.Metrics.AdjustMemoryBytes(-bytes);
+            group.AdjustBudgetMetrics(-bytes);
         }
 
         _budget.Release(group.Source.Key, bytes);

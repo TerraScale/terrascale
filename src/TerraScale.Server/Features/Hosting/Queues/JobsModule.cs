@@ -10,8 +10,9 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Hosting.Queues;
 
-public sealed class JobsModule(AppJobStore store, TimeProvider time, ReplicationCoordinator coordinator, HostingDatabase database, DocumentEngine engine) : IAppHostModule
+public sealed class JobsModule(AppJobStore store, TimeProvider time, ReplicationCoordinator coordinator, HostingDatabase database, DocumentEngine engine, AppLogStream logs) : IAppHostModule
 {
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<AppKey, DateTimeOffset> _notices = new();
     public string Name => "ts_jobs";
 
     public async ValueTask<HostCallResult> CallAsync(
@@ -26,6 +27,10 @@ public sealed class JobsModule(AppJobStore store, TimeProvider time, Replication
                 return HostFailure.Invalid("Request metadata must be a JSON object.");
             }
 
+            if (invocation.Key.Preview is not null && request.Op != "schedule")
+            {
+                return HostFailure.Missing("Job not found.");
+            }
             return request.Op switch
             {
                 "schedule" => await ScheduleAsync(invocation, request.Meta, cancellationToken).ConfigureAwait(false),
@@ -86,6 +91,24 @@ public sealed class JobsModule(AppJobStore store, TimeProvider time, Replication
             return tenantError!;
         }
 
+        if (invocation.Key.Preview is not null)
+        {
+            var now = time.GetUtcNow();
+            if (_notices.Count >= 1024)
+            {
+                foreach (var item in _notices.Where(item => item.Value < now))
+                {
+                    _notices.TryRemove(item.Key, out _);
+                }
+            }
+            if (_notices.TryAdd(invocation.Key, now + AppRolloutLimits.PreviewLifetime))
+            {
+                logs.RecordGuestLine(invocation.Key, AppLogLevel.Info, "Jobs do not run in previews.", null, invocation.Id, invocation.Version);
+            }
+            return new HostAnswer(JsonSerializer.SerializeToElement(
+                new { id = Guid.NewGuid().ToString("N"), dueAt = dueAt.ToString("O", CultureInfo.InvariantCulture), deduplicated = false },
+                ServerJson.Options));
+        }
         var slot = coordinator.BeginCommitScope();
         var scheduled = await store.ScheduleAsync(
             invocation.Key,

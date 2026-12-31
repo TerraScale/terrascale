@@ -28,6 +28,7 @@ RUN case "${TARGETARCH:-amd64}" in \
     && dotnet restore src/TerraScale.Server/TerraScale.Server.csproj -r "$rid" -p:SelfContained=true -p:PublishReadyToRunComposite=true \
     && dotnet restore src/TerraScale.Functions.Runner/TerraScale.Functions.Runner.csproj -r "$rid"
 COPY scripts/prepare-image.sh /prepare-image.sh
+COPY scripts/install.sh scripts/install.ps1 scripts/
 COPY src/ src/
 COPY sdk/dotnet/ sdk/dotnet/
 COPY sdk/functions/ts/src/ sdk/functions/ts/src/

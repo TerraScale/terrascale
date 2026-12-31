@@ -1,29 +1,27 @@
 package terrascale
 
-import (
-	"bytes"
-	"compress/gzip"
-)
-
-const (
-	MaxAppPackageBytes        = 1 << 20
-	MaxAppComponentBytes      = 4 * MaxAppPackageBytes
-	AppCompressThresholdBytes = 32768
-)
-
-var wasmMagic = []byte{0x00, 'a', 's', 'm'}
-
 type AppDatabase struct {
 	Name     string `json:"name"`
 	ID       string `json:"id"`
 	ReadOnly bool   `json:"readOnly"`
 }
 
+type AppReleaseTimings struct {
+	BuildMs     *int64  `json:"buildMs,omitempty"`
+	UploadMs    *int64  `json:"uploadMs,omitempty"`
+	ActivateMs  int64   `json:"activateMs"`
+	TotalMs     int64   `json:"totalMs"`
+	BuildCached *bool   `json:"buildCached,omitempty"`
+	Commit      *string `json:"commit,omitempty"`
+	Branch      *string `json:"branch,omitempty"`
+}
+
 type AppRelease struct {
-	Version   string       `json:"version"`
-	CreatedAt string       `json:"createdAt"`
-	Bytes     int          `json:"bytes"`
-	Database  *AppDatabase `json:"database,omitempty"`
+	Version   string             `json:"version"`
+	CreatedAt string             `json:"createdAt"`
+	Bytes     int                `json:"bytes"`
+	Database  *AppDatabase       `json:"database,omitempty"`
+	Timings   *AppReleaseTimings `json:"timings,omitempty"`
 }
 
 type HostedAppInfo struct {
@@ -37,49 +35,6 @@ type HostedAppInfo struct {
 
 type HostedAppList struct {
 	Items []HostedAppInfo `json:"items"`
-}
-
-type DeployAppRequest struct {
-	Component       []byte `json:"component"`
-	ExpectedVersion string `json:"expectedVersion,omitempty"`
-	Database        string `json:"database,omitempty"`
-	ReadOnly        bool   `json:"readOnly,omitempty"`
-	CreateOnly      bool   `json:"createOnly,omitempty"`
-}
-
-func (r DeployAppRequest) Compressed() DeployAppRequest {
-	n := len(r.Component)
-	if n <= AppCompressThresholdBytes || n > MaxAppComponentBytes || !bytes.HasPrefix(r.Component, wasmMagic) {
-		return r
-	}
-	level := gzip.BestSpeed
-	if n > 2*MaxAppPackageBytes {
-		level = gzip.DefaultCompression
-	}
-	packed := gzipAppComponent(r.Component, level)
-	if len(packed) > MaxAppPackageBytes {
-		packed = gzipAppComponent(r.Component, gzip.BestCompression)
-	}
-	if len(packed) > 0 && len(packed) < n {
-		r.Component = packed
-	}
-	return r
-}
-
-func gzipAppComponent(data []byte, level int) []byte {
-	var buf bytes.Buffer
-	zw, err := gzip.NewWriterLevel(&buf, level)
-	if err != nil {
-		return nil
-	}
-	if _, err := zw.Write(data); err != nil {
-		_ = zw.Close()
-		return nil
-	}
-	if err := zw.Close(); err != nil {
-		return nil
-	}
-	return buf.Bytes()
 }
 
 type RollbackAppRequest struct {

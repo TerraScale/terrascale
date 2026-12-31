@@ -91,6 +91,11 @@ public sealed partial class ProjectsClient
             static body => body,
             cancellationToken);
 
+    public Task<CreateDatabaseOutcome> ForkDatabaseAsync(string projectId, string source, ForkDatabaseRequest request, CancellationToken cancellationToken = default) =>
+        _transport.SendBodyAsync<ForkDatabaseRequest, DatabaseInfo, CreateDatabaseOutcome>(
+            HttpMethod.Post, $"{ProjectPath(projectId)}/databases/{SdkPath.Segment(source)}/fork", request,
+            SdkWireJsonContext.Default.ForkDatabaseRequest, SdkWireJsonContext.Default.DatabaseInfo, static body => body, cancellationToken);
+
     public Task<DeleteDatabaseOutcome> DeleteDatabaseAsync(string projectId, string database, CancellationToken cancellationToken = default) =>
         _transport.DeleteAsync<DeletedResponse, DeleteDatabaseOutcome>(
             $"{ProjectPath(projectId)}/databases/{SdkPath.Segment(database)}",

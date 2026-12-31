@@ -107,7 +107,14 @@ internal static class AppSecretsViewModel
                 Error: DashboardErrorMapper.Map(failure));
         }
 
-        var items = UnwrapSecrets(secretsOutcome);
+        var preview = await client.Apps.ListSecretsAsync(projectId, appName, new AppSecretOptions(true), cancellationToken);
+        if (preview is ApiFailure previewFailure)
+        {
+            return new AppSecretsViewModelData(projectId, appName, resolvedPageUrl, now, true, [],
+                Error: DashboardErrorMapper.Map(previewFailure));
+        }
+        var items = UnwrapSecrets(secretsOutcome).Concat(UnwrapSecrets(preview).Where(item => item.Preview))
+            .OrderBy(item => item.Name, StringComparer.Ordinal).ToArray();
         var actors = await ResolveActorsAsync(client, projectId, items, cancellationToken);
         return new AppSecretsViewModelData(
             projectId,
@@ -128,11 +135,11 @@ internal static class AppSecretsViewModel
     private static async ValueTask<IReadOnlyDictionary<string, AppSecretActor>> ResolveActorsAsync(
         TerraScaleClient client,
         string projectId,
-        IReadOnlyList<AppSecretMetadata> secrets,
+        AppSecretMetadata[] secrets,
         CancellationToken cancellationToken)
     {
         var map = new Dictionary<string, AppSecretActor>(StringComparer.Ordinal);
-        if (secrets.Count == 0)
+        if (secrets.Length == 0)
         {
             return map;
         }
@@ -192,8 +199,9 @@ internal static class AppSecretsViewModel
         var name = form["name"].Trim();
         var kind = form["kind"].Trim().ToLowerInvariant();
         var mode = form["mode"].Trim().ToLowerInvariant();
+        var preview = form["preview"] == "true";
         var dialogId = mode == "replace"
-            ? AppSecretsViewModelData.ReplaceDialogId(name)
+            ? AppSecretsViewModelData.ReplaceDialogId(preview ? "preview-" + name : name)
             : AppSecretsViewModelData.AddDialogId;
 
         if (app.Length == 0)
@@ -222,7 +230,7 @@ internal static class AppSecretsViewModel
                 }
 
                 var request = new PutAppSecretRequest(AppSecretsViewModelData.KindText, value);
-                return await SaveRequestAsync(client, projectId, app, name, request, mode, dialogId, cancellationToken);
+                return await SaveRequestAsync(client, projectId, app, name, request, mode, dialogId, preview, cancellationToken);
             }
             case AppSecretsViewModelData.KindPkcs12:
             {
@@ -253,7 +261,7 @@ internal static class AppSecretsViewModel
 
                     var encoded = Convert.ToBase64String(buffer);
                     var request = new PutAppSecretRequest(AppSecretsViewModelData.KindPkcs12, encoded, password);
-                    return await SaveRequestAsync(client, projectId, app, name, request, mode, dialogId, cancellationToken);
+                    return await SaveRequestAsync(client, projectId, app, name, request, mode, dialogId, preview, cancellationToken);
                 }
                 finally
                 {
@@ -301,7 +309,7 @@ internal static class AppSecretsViewModel
                 }
 
                 var request = new PutAppSecretRequest(AppSecretsViewModelData.KindPem, pemText);
-                return await SaveRequestAsync(client, projectId, app, name, request, mode, dialogId, cancellationToken);
+                return await SaveRequestAsync(client, projectId, app, name, request, mode, dialogId, preview, cancellationToken);
             }
             default:
                 return new ConsoleInvalid("Choose a secret kind", "Pick text, certificate file (.p12 / .pfx), or PEM.");
@@ -316,8 +324,9 @@ internal static class AppSecretsViewModel
         PutAppSecretRequest request,
         string mode,
         string dialogId,
+        bool preview,
         CancellationToken cancellationToken) =>
-        await client.Apps.SetSecretAsync(projectId, app, name, request, cancellationToken) switch
+        await client.Apps.SetSecretAsync(projectId, app, name, request, new AppSecretOptions(preview), cancellationToken) switch
         {
             AppSecretMetadata saved => new ConsoleApplied(
                 dialogId,
@@ -358,7 +367,7 @@ internal static class AppSecretsViewModel
                     : $"The name you typed does not match '{name}'. Nothing was deleted.");
         }
 
-        return await client.Apps.DeleteSecretAsync(projectId, app, name, cancellationToken) switch
+        return await client.Apps.DeleteSecretAsync(projectId, app, name, new AppSecretOptions(form["preview"] == "true"), cancellationToken) switch
         {
             AppSecretDeletedResponse deleted => new ConsoleApplied(
                 null,

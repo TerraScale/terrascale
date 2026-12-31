@@ -4,6 +4,8 @@ using Microsoft.Extensions.Logging;
 
 namespace TerraScale.Hosting;
 
+public delegate ValueTask CleanupPreviewData(AppRolloutRecord previous, AppRolloutRecord current, CancellationToken cancellationToken);
+
 public sealed partial class AppRolloutService(
     AppRolloutStore store,
     IAppBlobs blobs,
@@ -13,7 +15,8 @@ public sealed partial class AppRolloutService(
     TimeProvider time,
     ILogger<AppRolloutService> logger,
     AppModuleWarm? warm = null,
-    AppRolloutCache? cache = null)
+    AppRolloutCache? cache = null,
+    CleanupPreviewData? cleanupPreviewData = null)
 {
     private static readonly HostingError InvalidName = HostingError.Invalid(
         "Use 1–32 lowercase letters, digits or hyphens. Start with a letter and end with a letter or digit.");
@@ -239,7 +242,7 @@ public sealed partial class AppRolloutService(
         return new HostingError(400, "missing_blobs", $"Upload missing blobs before creating a release: {sample}{suffix}.");
     }
 
-    private HostedPreviewInfo DescribePreview(AppKey key, AppPreviewRecord preview)
+    private HostedPreviewInfo DescribePreview(AppKey key, AppPreviewRecord preview, IReadOnlyList<PreviewDataSet>? pending = null)
     {
         var summary = AppPreviewManifest.SummarizeBindings(
             preview.Release.Manifest,
@@ -250,8 +253,8 @@ public sealed partial class AppRolloutService(
             Name: key.Name,
             Version: preview.Version,
             ShortVersion: preview.ShortVersion,
-            Url: AppPreviewAddress.Url(origins, key, preview.Version),
-            Host: AppPreviewAddress.FormatHost(origins, key, preview.Version),
+            Url: AppPreviewAddress.Url(origins, key, preview.Key is null ? preview.Version : AppPreviewAddress.Selector(preview.Key)),
+            Host: AppPreviewAddress.FormatHost(origins, key, preview.Key is null ? preview.Version : AppPreviewAddress.Selector(preview.Key)),
             CreatedAt: preview.CreatedAt,
             ExpiresAt: preview.ExpiresAt,
             SharesLiveDatabases: summary.SharesLiveDatabases,
@@ -267,7 +270,9 @@ public sealed partial class AppRolloutService(
             ModuleBytes: preview.Release.ModuleBytes,
             AssetIndexSha256: preview.Release.AssetIndexSha256,
             AssetCount: preview.Release.AssetCount,
-            AssetBytes: preview.Release.AssetBytes);
+            AssetBytes: preview.Release.AssetBytes,
+            Timings: preview.Release.Timings, Key: preview.Key, Data: preview.Data,
+            CopyState: pending?.FirstOrDefault(p => p.Key == preview.Key)?.Progress.State ?? "ready", Secrets: preview.Secrets);
     }
 
     private static HostedRolloutInfo? DescribeRollout(AppRolloutRecord record)
@@ -351,7 +356,8 @@ public sealed partial class AppRolloutService(
                 item.AssetIndexSha256,
                 item.AssetCount,
                 item.AssetBytes,
-                item.NeedsRedeploy);
+                item.NeedsRedeploy,
+                item.Timings);
         }
 
         var previews = new List<HostedPreviewInfo>(record.Previews.Count);
@@ -359,7 +365,7 @@ public sealed partial class AppRolloutService(
         {
             if (record.Previews[i].ExpiresAt > now)
             {
-                previews.Add(DescribePreview(record.Key, record.Previews[i]));
+                previews.Add(DescribePreview(record.Key, record.Previews[i], record.Pending));
             }
         }
 

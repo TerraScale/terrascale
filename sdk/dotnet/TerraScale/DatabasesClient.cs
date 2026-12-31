@@ -1,5 +1,9 @@
 namespace TerraScale;
 
+public sealed record DatabaseFork(string Source, string? Label, string State, long DocumentsCopied, DateTimeOffset StartedAt, string? Error = null, long DocumentsTotal = 0);
+
+public sealed record ForkDatabaseRequest(string Data, string? Label = null);
+
 public sealed class DatabasesClient
 {
     internal const string RootPath = "databases";
@@ -40,6 +44,11 @@ public sealed class DatabasesClient
             static body => body,
             cancellationToken);
     }
+
+    public Task<CreateDatabaseOutcome> ForkAsync(string source, ForkDatabaseRequest request, CancellationToken cancellationToken = default) =>
+        _transport.SendBodyAsync<ForkDatabaseRequest, DatabaseInfo, CreateDatabaseOutcome>(
+            HttpMethod.Post, $"{DatabasePath(source)}/fork", request, SdkWireJsonContext.Default.ForkDatabaseRequest,
+            SdkWireJsonContext.Default.DatabaseInfo, static body => body, cancellationToken);
 
     public Task<GetDatabaseOutcome> GetAsync(string database, CancellationToken cancellationToken = default) =>
         _transport.GetAsync<DatabaseDetails, GetDatabaseOutcome>(DatabasePath(database), SdkWireJsonContext.Default.DatabaseDetails, static body => body, cancellationToken);

@@ -8,6 +8,10 @@ internal static unsafe partial class WasmtimeNative
 {
     private const string LibraryName = "wasmtime";
 
+    [LibraryImport(LibraryName, EntryPoint = "wasmtime_context_has_exception")]
+    [return: MarshalAs(UnmanagedType.I1)]
+    internal static partial bool ContextHasException(nint context);
+
     [LibraryImport(LibraryName, EntryPoint = "wasm_config_new")]
     internal static partial nint ConfigNew();
 

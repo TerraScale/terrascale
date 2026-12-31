@@ -22,7 +22,6 @@ internal sealed class AppInstanceGroup
         Source = source;
         Module = module;
         Metrics = metrics;
-        EstimatedInstanceBytes = Math.Max(64L * 1024, estimatedInstanceBytes);
         TryAcquireModuleOwner = tryAcquireModuleOwner;
         ReleaseModuleOwner = releaseModuleOwner;
         Config = source.Manifest.EffectiveInstances;
@@ -30,6 +29,8 @@ internal sealed class AppInstanceGroup
         IdleTimeout = TimeSpan.FromSeconds(Math.Max(1, Config.IdleSeconds));
         MaxAge = TimeSpan.FromSeconds(Math.Max(1, Config.MaxAgeSeconds));
         MemoryLimitBytes = (long)Math.Max(1, source.Manifest.Limits.MemoryMb) * 1024L * 1024L;
+        ReservedHeapBytes = module is WasmtimeModule { UsesExceptions: true } ? MemoryLimitBytes / 2 : 0;
+        EstimatedInstanceBytes = Math.Max(64L * 1024, estimatedInstanceBytes) + ReservedHeapBytes;
         MaxInstances = Math.Max(1, Config.Max);
         WarmTarget = Config.Mode == AppInstances.LongLived
             ? Math.Clamp(Config.Warm, 0, Math.Min(AppInstanceConfig.MaxWarm, MaxInstances))
@@ -48,6 +49,16 @@ internal sealed class AppInstanceGroup
     public AppInstanceConfig Config { get; }
 
     public bool TenancyRequired { get; }
+
+    public long ReservedHeapBytes { get; }
+
+    public void AdjustBudgetMetrics(long delta)
+    {
+        if (ReservedHeapBytes == 0)
+        {
+            Metrics.AdjustMemoryBytes(delta);
+        }
+    }
 
     public long EstimatedInstanceBytes { get; }
 

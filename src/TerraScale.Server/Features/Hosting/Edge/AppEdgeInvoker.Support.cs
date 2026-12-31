@@ -175,6 +175,11 @@ internal sealed partial class AppEdgeInvoker
         AppTrace? trace,
         string? invocationId = null)
     {
+        if (key.Preview is not null)
+        {
+            return;
+        }
+
         var cleanPath = StripQuery(routePath);
 
         if (_hostErrorSink is not null)
@@ -291,6 +296,11 @@ internal sealed partial class AppEdgeInvoker
         AppTraceSession? traceSession,
         HttpContext? http = null)
     {
+        if (key.Preview is not null)
+        {
+            return;
+        }
+
         var cleanPath = StripQuery(routePath);
 
         if (_traceRecorder is not null && traceSession is not null)
@@ -398,7 +408,7 @@ internal sealed partial class AppEdgeInvoker
         var durationMs = (int)Math.Clamp(duration.TotalMilliseconds, 0, int.MaxValue);
         _logs.RecordCall(key, method, path, status, durationMs, trigger, version, errorCode, tenantId);
 
-        if (_observers.Length == 0)
+        if (key.Preview is not null || _observers.Length == 0)
         {
             return;
         }

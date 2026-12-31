@@ -75,6 +75,10 @@ public sealed class DatabaseRegionProxyMiddleware(
             var lookup = dbTask.Result;
             if (lookup is DatabaseInfo cachedDb)
             {
+                if (DatabaseReadiness.Blocks(context, cachedDb))
+                {
+                    return DatabaseReadiness.Conflict().ExecuteAsync(context);
+                }
                 if (strong.IsChanging(cachedDb) && WaitsForChange(context, cachedDb))
                 {
                     return InvokeAfterChangeAsync(context, projectId, cachedDb, cancellationToken);
@@ -160,6 +164,11 @@ public sealed class DatabaseRegionProxyMiddleware(
             return;
         }
 
+        if (DatabaseReadiness.Blocks(context, db))
+        {
+            await DatabaseReadiness.Conflict().ExecuteAsync(context);
+            return;
+        }
         if (strong.IsChanging(db) && WaitsForChange(context, db))
         {
             await InvokeAfterChangeAsync(context, projectId, db, cancellationToken);

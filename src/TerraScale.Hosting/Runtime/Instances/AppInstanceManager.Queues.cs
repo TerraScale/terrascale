@@ -219,7 +219,8 @@ public sealed partial class AppInstanceManager
             projAcc.ChargedBytes = Math.Max(0, projAcc.ChargedBytes - charged);
         }
 
-        group.Metrics.AdjustMemoryBytes(-charged);
+        group.AdjustBudgetMetrics(-charged);
+        slot.ReportLinearMemory(0);
         return charged;
     }
 
@@ -420,11 +421,19 @@ public sealed partial class AppInstanceManager
     private static bool IsSlotExpired(InstanceSlot slot, DateTimeOffset now) =>
         now >= slot.ExpiresAt || (now - slot.LastUsedAt >= slot.Group.IdleTimeout && !(slot.Group.IsUnkeyedWarm && slot.Group.IdleLru.Count <= slot.Group.WarmTarget));
 
-    private static long ReadInstanceMemoryBytes(IAppInstance instance, long fallbackBytes)
+    private readonly record struct InstanceMemory(long LinearBytes, long ChargedBytes);
+
+    private static InstanceMemory ReadInstanceMemory(IAppInstance instance, long fallbackBytes)
     {
+        if (instance is WasmtimeInstance { ReservedHeapBytes: > 0 } guest)
+        {
+            var linear = guest.LinearMemoryBytes;
+            return new(linear, guest.ReservedHeapBytes + Math.Max(64L * 1024, linear));
+        }
+
         if (instance is IWasmInstanceMemoryControl wasm && wasm.LinearMemoryBytes is > 0 and var bytes)
         {
-            return bytes;
+            return new(bytes, bytes);
         }
 
         if (instance is IAppInstanceMemory mem)
@@ -432,11 +441,12 @@ public sealed partial class AppInstanceManager
             var reported = mem.MemoryBytes;
             if (reported > 0)
             {
-                return reported;
+                return new(reported, reported);
             }
         }
 
-        return Math.Max(64L * 1024, fallbackBytes);
+        var fallback = Math.Max(64L * 1024, fallbackBytes);
+        return new(fallback, fallback);
     }
 
     private static long ReadInstanceMemoryLimitBytes(IAppInstance instance, long fallbackLimitBytes)

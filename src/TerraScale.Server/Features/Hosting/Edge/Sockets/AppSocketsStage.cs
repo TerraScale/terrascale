@@ -96,7 +96,7 @@ internal sealed class AppSocketsStage(
             if (parsedDirective.Accepted is null)
             {
                 hub.Metrics.ConnectRefused();
-                if (parsedDirective.InvalidReason is { } reason)
+                if (request.Key.Preview is null && parsedDirective.InvalidReason is { } reason)
                 {
                     errorSink?.Capture(new ErrorCapture(
                         Key: request.Key,
@@ -126,7 +126,7 @@ internal sealed class AppSocketsStage(
             }
 
             var directive = parsedDirective.Accepted;
-            using var connection = new AppSocketConnection(request, invoker, rooms, hub, timeProvider, directive.State, errorSink);
+            using var connection = new AppSocketConnection(request, invoker, rooms, hub, timeProvider, directive.State, request.Key.Preview is null ? errorSink : null);
             if (!connection.TryJoinInitialRooms(directive.Rooms))
             {
                 hub.Metrics.ConnectRefused();

@@ -4,6 +4,8 @@ public sealed record SignInClient(string Browser, string System, string? Country
 {
     public const string Header = "X-TerraScale-Sign-In-Client";
     public const string Other = "Other";
+    public const string Cli = "CLI";
+    public const int MaxDeviceNameLength = 64;
 
     private const string UserAgentHeader = "User-Agent";
     private const string CountryHeader = "CF-IPCountry";
@@ -47,6 +49,14 @@ public sealed record SignInClient(string Browser, string System, string? Country
         text?.Split(Separator) is [var browser, var system, var country]
             ? new SignInClient(KnownName(browser, Browsers), KnownName(system, Systems), KnownCountry(country))
             : null;
+
+    public static SignInClient? DecodeStored(string? text) =>
+        text?.Split(Separator) is [Cli, var device, var country] && IsDeviceName(device)
+            ? new SignInClient(Cli, device, KnownCountry(country))
+            : Decode(text);
+
+    public static bool IsDeviceName(string? name) =>
+        name is { Length: > 0 and <= MaxDeviceNameLength } && !name.Contains(Separator) && !name.Any(char.IsControl);
 
     public string Encode() => string.Join(Separator, Browser, System, Country);
 

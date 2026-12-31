@@ -232,7 +232,7 @@ public sealed partial class SystemStore
         GetOptionalString(sessionDoc, SealedClientField) is { Length: > 0 } value
             ? crypto.DecryptSecret(value) switch
             {
-                string text => SignInClient.Decode(text.TrimEnd()),
+                string text => SignInClient.DecodeStored(text.TrimEnd()),
                 SecretDecryptFailed => null,
             }
             : null;

@@ -34,6 +34,10 @@ internal static class AppsViewModel
                 now,
                 sectionProviders,
                 cancellationToken);
+            if (shell.Body is AppSettingsModel { CanManage: true } settings)
+            {
+                shell = shell with { Body = settings with { Repositories = await Endpoints.GitHubTrustEndpoint.LoadAsync(scope, appName, cancellationToken) } };
+            }
             return shell.Error is not null ? shell : shell with
             {
                 Viewer = scope.User,

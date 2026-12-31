@@ -14,7 +14,10 @@ public enum GuestFault
 }
 
 public sealed record GuestOutput(byte[] Frame);
-public sealed record GuestFailure(GuestFault Fault, string Message);
+public sealed record GuestFailure(GuestFault Fault, string Message)
+{
+    internal bool UncaughtException { get; init; }
+}
 public readonly union GuestResult(GuestOutput, GuestFailure);
 
 public interface IAppInstance : IDisposable

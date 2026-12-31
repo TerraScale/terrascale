@@ -49,7 +49,16 @@ internal sealed class InstanceSlot(
 
     public long ChargedBytes { get; set; }
 
-    public long LastMemoryBytes { get; set; }
+    private long reportedLinearBytes;
+
+    public void ReportLinearMemory(long bytes)
+    {
+        if (Group.ReservedHeapBytes > 0)
+        {
+            Group.Metrics.AdjustMemoryBytes(bytes - reportedLinearBytes);
+            reportedLinearBytes = bytes;
+        }
+    }
 
     public LinkedListNode<InstanceSlot>? GlobalIdleNode { get; set; }
 

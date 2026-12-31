@@ -24,23 +24,6 @@ public sealed partial class AppsClient
             static body => body,
             cancellationToken);
 
-    public Task<DeployAppOutcome> DeployAsync(
-        string projectId,
-        string app,
-        DeployAppRequest request,
-        CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(request);
-        return _transport.SendBodyAsync<DeployAppRequest, HostedAppInfo, DeployAppOutcome>(
-            HttpMethod.Post,
-            $"{AppPath(projectId, app)}/deploy",
-            request.Compressed(),
-            SdkWireJsonContext.Default.DeployAppRequest,
-            SdkWireJsonContext.Default.HostedAppInfo,
-            static body => body,
-            cancellationToken);
-    }
-
     public Task<RollbackAppOutcome> RollbackAsync(
         string projectId,
         string app,

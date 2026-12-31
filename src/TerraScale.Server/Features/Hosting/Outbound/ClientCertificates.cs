@@ -113,7 +113,7 @@ public sealed class ClientCertificates : IDisposable
                 return HostFailure.Invalid("The secret must be a PKCS#12 client certificate.");
             }
 
-            var poolKey = new PoolKey(key.ProjectId, key.Name, secretName, secret.Version);
+            var poolKey = new PoolKey(key.ProjectId, key.Name, secret.Preview ? "preview/" + secretName : secretName, secret.Version);
             var now = timeProvider.GetUtcNow();
 
             if (TryAcquireExisting(poolKey, now, out var existingLease, out var expiredFailure))

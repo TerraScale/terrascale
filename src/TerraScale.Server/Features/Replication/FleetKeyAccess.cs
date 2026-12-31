@@ -5,7 +5,9 @@ public static class KeyAccessLevels
     public const int TenantLimits = 1;
     public const int AppReleases = 2;
     public const int QueueLabels = 3;
-    public const int Current = QueueLabels;
+    public const int DatabaseForks = 4;
+    public const int PreviewIsolation = 5;
+    public const int Current = PreviewIsolation;
 }
 
 public sealed class FleetKeyAccess(PeerDiscovery discovery, PeerHttpClient peers, ServerConfig config)
@@ -25,6 +27,16 @@ public sealed class FleetKeyAccess(PeerDiscovery discovery, PeerHttpClient peers
 
             return level;
         }
+    }
+
+    internal IResult? CheckPreviewUpgrade(HttpContext context)
+    {
+        if (Level >= KeyAccessLevels.PreviewIsolation)
+        {
+            return null;
+        }
+        context.Response.Headers.RetryAfter = "30";
+        return Infrastructure.RequestAuth.ErrorResult(503, "upgrade_in_progress", "Wait for all servers to finish upgrading before using previews.");
     }
 
     internal bool AppScopes => config.IsLocalDev || Level >= KeyAccessLevels.AppReleases;

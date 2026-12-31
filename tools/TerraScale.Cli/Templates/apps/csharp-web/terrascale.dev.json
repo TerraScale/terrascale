@@ -1,0 +1,6 @@
+{
+  "build": "dotnet publish app.csproj -c Release -o dist",
+  "watch": ["*.cs", "*.csproj"],
+  "collections": ["notes"],
+  "port": 5080
+}

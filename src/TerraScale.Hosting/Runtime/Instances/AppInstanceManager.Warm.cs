@@ -99,18 +99,17 @@ public sealed partial class AppInstanceManager
 
                     slot.Started = true;
                     slot.State = InstanceSlotState.Idle;
-                    slot.LastMemoryBytes = ReadInstanceMemoryBytes(instance, reservedBytes);
                 }
                 else
                 {
                     slot.Started = false;
                     slot.State = InstanceSlotState.Standby;
-                    slot.LastMemoryBytes = ReadInstanceMemoryBytes(instance, reservedBytes);
                 }
 
-                if (slot.LastMemoryBytes > reservedBytes)
+                var memory = ReadInstanceMemory(instance, reservedBytes);
+                if (memory.ChargedBytes > reservedBytes)
                 {
-                    if (!TryReserveBudgetForSlot(group, slot.LastMemoryBytes - reservedBytes, out var extra))
+                    if (!TryReserveBudgetForSlot(group, memory.ChargedBytes - reservedBytes, out var extra))
                     {
                         return;
                     }
@@ -124,6 +123,7 @@ public sealed partial class AppInstanceManager
                     if (_shuttingDown == 0 && !group.IsDraining && group.LiveCount <= group.MaxInstances)
                     {
                         group.ActiveSlots.Add(slot);
+                        slot.ReportLinearMemory(memory.LinearBytes);
                         if (isUnkeyed)
                         {
                             AddToIdleListsLocked(group, slot);

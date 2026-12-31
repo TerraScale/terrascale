@@ -284,6 +284,10 @@ public sealed partial class AppOutbound : IAppOutbound, IDisposable
 
     private HandlerEntry? AcquireCertEntry(AppKey key, string secretName, ClientCertificateLease lease)
     {
+        if (key.Preview is not null)
+        {
+            secretName += "/" + lease.Certificate.Thumbprint;
+        }
         var poolKey = new CertPoolKey(key, secretName, lease.SecretVersion);
         HandlerEntry? selected = null;
         var keepLease = false;

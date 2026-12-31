@@ -11,10 +11,16 @@ public sealed partial class AppRolloutService
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(key);
+        var started = time.GetTimestamp();
         ArgumentNullException.ThrowIfNull(request);
         if (!AppOrigins.IsValidName(key.Name))
         {
             return InvalidName;
+        }
+
+        if (AppDeployment.Validate(request.Deploy) is { } deployError)
+        {
+            return deployError;
         }
 
         if (request.CreateOnly && request.ExpectedVersion is not null)
@@ -88,16 +94,22 @@ public sealed partial class AppRolloutService
             HostingError => throw new UnreachableException(),
         };
 
+        if (current is not null && current.Version == prepared.Release.Version && !current.NeedsRedeploy)
+        {
+            return DescribeApp(current);
+        }
+
         var source = new AppModuleSource(key, prepared.Release.Version, prepared.Release.ModuleSha256!, prepared.Manifest);
         if (await RunWarmAndPreflightAsync(source, cancellationToken).ConfigureAwait(false) is HostingError preflightError)
         {
             return preflightError;
         }
 
+        var release = prepared.Release with { Timings = AppDeployment.Measure(time, started, request.Deploy) };
         var now = time.GetUtcNow();
         if (current is null)
         {
-            var inserted = await store.InsertNewAsync(key, [prepared.Release], rollbackGuard: null, cancellationToken).ConfigureAwait(false);
+            var inserted = await store.InsertNewAsync(key, [release], rollbackGuard: null, cancellationToken).ConfigureAwait(false);
             return inserted switch
             {
                 AppRolloutRecord record => PublishAndDescribeApp(record),
@@ -105,7 +117,7 @@ public sealed partial class AppRolloutService
             };
         }
 
-        var nextReleases = BuildPromotedReleases(current.Releases, prepared.Release);
+        var nextReleases = BuildPromotedReleases(current.Releases, release);
         var nextPreviews = UnexpiredPreviews(current.Previews, now, excludeVersion: prepared.Release.Version);
         AppRollbackGuardState? nextGuard = null;
         if (policy is not null && !string.Equals(prepared.Release.Version, current.Version, StringComparison.Ordinal))

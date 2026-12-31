@@ -51,7 +51,23 @@ public sealed record HostedPreviewInfo(
     long ModuleBytes,
     string? AssetIndexSha256,
     int AssetCount,
-    long AssetBytes);
+    long AssetBytes,
+    AppReleaseTimings? Timings = null,
+    string? Key = null,
+    string Data = "live",
+    string CopyState = "ready",
+    string Secrets = "preview");
+
+public sealed record AppRequirementsRequest(JsonElement Manifest, IReadOnlyList<string> Collections, IReadOnlyList<string> Secrets);
+public sealed record MissingAppResources(IReadOnlyList<string> Databases, IReadOnlyList<string> Collections, IReadOnlyList<string> Secrets);
+public readonly union AppRequirementsOutcome(MissingAppResources, ApiFailure) : ISdkOutcome<AppRequirementsOutcome>
+{
+    static AppRequirementsOutcome ISdkOutcome<AppRequirementsOutcome>.FromFailure(ApiFailure failure) => failure;
+}
+
+public sealed record PreviewDataRequest(string Key, JsonElement Manifest, string Data, bool Refresh = false);
+public sealed record PreviewDatabase(string Bind, string Source, string Name, long DocumentsCopied, long DocumentsTotal, string State);
+public sealed record PreviewDataResponse(string State, IReadOnlyList<PreviewDatabase> Databases, string? Error = null, string? Reason = null);
 
 public sealed record HostedPreviewList(IReadOnlyList<HostedPreviewInfo> Items);
 
@@ -61,11 +77,16 @@ public sealed record CreateAppPreviewRequest(
     IReadOnlyList<AppAssetEntry>? Assets = null,
     IReadOnlyDictionary<string, string>? DatabaseOverrides = null,
     IReadOnlyDictionary<string, string>? BucketOverrides = null,
-    string? ExpectedVersion = null);
+    string? ExpectedVersion = null,
+    AppDeployInfo? Deploy = null,
+    string? Key = null,
+    string? Data = null,
+    IReadOnlyList<string>? RequiredSecrets = null);
 
 public sealed record PromoteAppPreviewRequest(
     string? ExpectedVersion = null,
-    AppAutoRollbackConfig? AutoRollback = null);
+    AppAutoRollbackConfig? AutoRollback = null,
+    string? Key = null);
 
 public sealed record DeletedAppPreviewResponse(string Version, string ShortVersion, bool Deleted);
 
@@ -105,7 +126,8 @@ public sealed record StartAppRolloutRequest(
     string? Module = null,
     IReadOnlyList<AppAssetEntry>? Assets = null,
     string? ExpectedVersion = null,
-    AppAutoRollbackConfig? AutoRollback = null);
+    AppAutoRollbackConfig? AutoRollback = null,
+    AppDeployInfo? Deploy = null);
 
 public sealed record UpdateAppRolloutRequest(int Percentage, string? ExpectedCandidateVersion = null);
 
@@ -140,6 +162,11 @@ public sealed record HostedAutoRollbackStatus(
 public readonly union AppPreviewListOutcome(HostedPreviewList, ApiFailure) : ISdkOutcome<AppPreviewListOutcome>
 {
     static AppPreviewListOutcome ISdkOutcome<AppPreviewListOutcome>.FromFailure(ApiFailure failure) => failure;
+}
+
+public readonly union PreviewDataOutcome(PreviewDataResponse, ApiFailure) : ISdkOutcome<PreviewDataOutcome>
+{
+    static PreviewDataOutcome ISdkOutcome<PreviewDataOutcome>.FromFailure(ApiFailure failure) => failure;
 }
 
 public readonly union AppPreviewOutcome(HostedPreviewInfo, ApiFailure) : ISdkOutcome<AppPreviewOutcome>

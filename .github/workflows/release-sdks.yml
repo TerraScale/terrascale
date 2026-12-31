@@ -306,25 +306,17 @@ jobs:
           mkdir -p "$smoke"
           dotnet tool install --tool-path "$smoke/tool" TerraScale.Cli --version "$NUGET_VERSION" --add-source "$NUGET_OUT"
           ts="$smoke/tool/ts"
+          export TS_NO_UPDATE=1
           reported="$("$ts" --version)"
           if [ "${reported%%+*}" != "$NUGET_VERSION" ]; then
             echo "::error title=CLI smoke::ts --version reported $reported, expected $NUGET_VERSION."
             exit 1
           fi
-          "$ts" new "$smoke/demo"
-          if ! diff -r sdk/apps "$smoke/demo/TerraScale"; then
-            echo "::error title=CLI smoke::ts new did not scaffold every sdk/apps file unchanged."
-            exit 1
-          fi
-          (cd "$smoke/demo" && "$ts" build)
-          test -s "$smoke/demo/bin/demo.wasm"
-          reuse="$(cd "$smoke/demo" && "$ts" build 2>&1 >/dev/null)"
-          if ! grep -qF 'Reused the previous build' <<< "$reuse"; then
-            printf '%s\n' "$reuse"
-            echo "::error title=CLI smoke::a second ts build with unchanged sources did not reuse the build."
-            exit 1
-          fi
-          (cd "$smoke/demo" && "$ts" info --json) | jq -e --arg v "$reported" '.version == $v and .app.sdk == "matches this ts" and (.appSdkFiles | length) > 0' >/dev/null
+          export GOPROXY=off GOTOOLCHAIN=local
+          (cd "$smoke" && "$ts" new demo --template go-web --json) | jq -e '.template == "go-web" and .language == "go"' >/dev/null
+          (cd "$smoke/demo" && "$ts" build --json) | jq -e '.bytes > 0 and (.sha256 | length) == 64' >/dev/null
+          test -s "$smoke/demo/dist/app.wasm"
+          (cd "$smoke/demo" && "$ts" build --json) | jq -e '.buildCached == true' >/dev/null
           echo "Packed $(basename "$nupkg") ($size bytes) and smoke tested ts $reported"
 
       - name: Pack terrascale and smoke test the tarball

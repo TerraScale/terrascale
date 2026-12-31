@@ -8,8 +8,15 @@ public sealed partial class AppsClient
         string projectId,
         string app,
         CancellationToken cancellationToken = default) =>
+        ListSecretsAsync(projectId, app, new AppSecretOptions(), cancellationToken);
+
+    public Task<AppSecretListOutcome> ListSecretsAsync(
+        string projectId,
+        string app,
+        AppSecretOptions options,
+        CancellationToken cancellationToken = default) =>
         _transport.GetAsync<AppSecretListResponse, AppSecretListOutcome>(
-            $"{AppPath(projectId, app)}/secrets",
+            $"{AppPath(projectId, app)}/{(options.Preview ? "preview-secrets" : "secrets")}",
             SdkWireJsonContext.Default.AppSecretListResponse,
             static body => body,
             cancellationToken);
@@ -19,8 +26,16 @@ public sealed partial class AppsClient
         string app,
         string name,
         CancellationToken cancellationToken = default) =>
+        GetSecretAsync(projectId, app, name, new AppSecretOptions(), cancellationToken);
+
+    public Task<AppSecretOutcome> GetSecretAsync(
+        string projectId,
+        string app,
+        string name,
+        AppSecretOptions options,
+        CancellationToken cancellationToken = default) =>
         _transport.GetAsync<AppSecretMetadata, AppSecretOutcome>(
-            $"{AppPath(projectId, app)}/secrets/{SdkPath.Segment(name)}",
+            $"{AppPath(projectId, app)}/{(options.Preview ? "preview-secrets" : "secrets")}/{SdkPath.Segment(name)}",
             SdkWireJsonContext.Default.AppSecretMetadata,
             static body => body,
             cancellationToken);
@@ -30,12 +45,21 @@ public sealed partial class AppsClient
         string app,
         string name,
         PutAppSecretRequest request,
+        CancellationToken cancellationToken = default) =>
+        SetSecretAsync(projectId, app, name, request, new AppSecretOptions(), cancellationToken);
+
+    public Task<AppSecretOutcome> SetSecretAsync(
+        string projectId,
+        string app,
+        string name,
+        PutAppSecretRequest request,
+        AppSecretOptions options,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
         return _transport.SendBodyAsync<PutAppSecretRequest, AppSecretMetadata, AppSecretOutcome>(
             HttpMethod.Put,
-            $"{AppPath(projectId, app)}/secrets/{SdkPath.Segment(name)}",
+            $"{AppPath(projectId, app)}/{(options.Preview ? "preview-secrets" : "secrets")}/{SdkPath.Segment(name)}",
             request,
             SdkWireJsonContext.Default.PutAppSecretRequest,
             SdkWireJsonContext.Default.AppSecretMetadata,
@@ -48,8 +72,16 @@ public sealed partial class AppsClient
         string app,
         string name,
         CancellationToken cancellationToken = default) =>
+        DeleteSecretAsync(projectId, app, name, new AppSecretOptions(), cancellationToken);
+
+    public Task<DeleteAppSecretOutcome> DeleteSecretAsync(
+        string projectId,
+        string app,
+        string name,
+        AppSecretOptions options,
+        CancellationToken cancellationToken = default) =>
         _transport.DeleteAsync<AppSecretDeletedResponse, DeleteAppSecretOutcome>(
-            $"{AppPath(projectId, app)}/secrets/{SdkPath.Segment(name)}",
+            $"{AppPath(projectId, app)}/{(options.Preview ? "preview-secrets" : "secrets")}/{SdkPath.Segment(name)}",
             SdkWireJsonContext.Default.AppSecretDeletedResponse,
             static body => body,
             cancellationToken);

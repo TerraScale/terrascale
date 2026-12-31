@@ -467,6 +467,14 @@ internal sealed unsafe class WasmHostBridge : IDisposable
                 return 0;
             }
 
+            if (invocation.Key.Preview is not null && slot.Name is not
+                ("ts_db" or "ts_files" or "ts_log" or "ts_secrets" or "ts_crypto" or "ts_http_fetch" or "ts_jobs" or "ts_realtime"))
+            {
+                AppTraceTiming.Record(trace, slot.Name, op, traceStart, "forbidden");
+                SetResponse(state, argsAndResults, EncodeFailure(responseFormat, HostFailure.Forbidden(slot.Name == "ts_auth" ? "App user sign-in is unavailable in previews." : "This operation is unavailable in previews.")));
+                return 0;
+            }
+
             if (slot.Module is null)
             {
                 AppTraceTiming.Record(trace, slot.Name, op, traceStart, "unavailable");

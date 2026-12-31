@@ -135,6 +135,19 @@ internal static class RoomWireValidation
         return null;
     }
 
+    internal static string WireName(AppKey key) => key.Preview is { } scope
+        ? $"{key.Name}/{scope.Id}/{scope.Secrets}"
+        : key.Name;
+
+    internal static AppKey WireKey(string projectId, string app)
+    {
+        var parts = app.Split('/');
+        return parts.Length == 4 && parts[1].Length is > 0 and <= 64 && long.TryParse(parts[2], out _)
+            && parts[3] is "preview" or "fallback" or "production"
+            ? new AppKey(projectId, parts[0]) { Preview = new AppPreviewScope($"{parts[1]}/{parts[2]}", parts[3]) }
+            : new AppKey(projectId, app);
+    }
+
     public static IReadOnlyList<AppRoomList> GroupTopics(IReadOnlyList<RoomTopic> topics)
     {
         if (topics.Count == 0)
@@ -158,7 +171,7 @@ internal static class RoomWireValidation
         var result = new List<AppRoomList>(map.Count);
         foreach (var (key, rooms) in map)
         {
-            result.Add(new AppRoomList(key.ProjectId, key.Name, rooms));
+            result.Add(new AppRoomList(key.ProjectId, WireName(key), rooms));
         }
 
         return result;

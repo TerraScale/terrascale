@@ -260,7 +260,7 @@ public sealed partial class AppDataAccess : IDisposable
         "invalid_request" => StatusCodes.Status400BadRequest,
         "not_found" => StatusCodes.Status404NotFound,
         "forbidden" => StatusCodes.Status403Forbidden,
-        "conflict" or "wrong_region" => StatusCodes.Status409Conflict,
+        "conflict" or "wrong_region" or DatabaseReadiness.Code => StatusCodes.Status409Conflict,
         "precondition_failed" => StatusCodes.Status412PreconditionFailed,
         "quota_exceeded" => StatusCodes.Status402PaymentRequired,
         "limit_exceeded" => StatusCodes.Status422UnprocessableEntity,

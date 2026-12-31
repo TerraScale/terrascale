@@ -18,16 +18,30 @@ internal static class AppBuildRunner
         string workingDirectory,
         string command,
         bool streamOutput,
-        CancellationToken ct)
+        CancellationToken ct,
+        IReadOnlyDictionary<string, string>? environment = null)
     {
         var started = Stopwatch.GetTimestamp();
         var startInfo = OperatingSystem.IsWindows()
-            ? new ProcessStartInfo("cmd.exe", ["/d", "/s", "/c", command])
+            ? new ProcessStartInfo("cmd.exe")
             : new ProcessStartInfo("/bin/sh", ["-c", command]);
         startInfo.WorkingDirectory = workingDirectory;
         startInfo.RedirectStandardOutput = !streamOutput;
         startInfo.RedirectStandardError = !streamOutput;
         startInfo.UseShellExecute = false;
+
+        if (environment is not null)
+        {
+            startInfo.Environment.Clear();
+            foreach (var pair in environment)
+            {
+                startInfo.Environment[pair.Key] = pair.Value;
+            }
+        }
+        if (OperatingSystem.IsWindows())
+        {
+            startInfo.Arguments = $"/d /s /c \"{AppBuildWindows.Translate(workingDirectory, command, startInfo.Environment)}\"";
+        }
 
         using var process = new Process { StartInfo = startInfo };
         try

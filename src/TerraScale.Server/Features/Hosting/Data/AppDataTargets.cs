@@ -393,6 +393,10 @@ public sealed class AppDataTargets(
             return HostFailure.Forbidden("Access to this database is not allowed.");
         }
 
+        if (!DatabaseReadiness.IsReady(db))
+        {
+            return new HostFailure(DatabaseReadiness.Code, DatabaseReadiness.Message, true);
+        }
         if (db.IsStrong)
         {
             return HostFailure.Forbidden("Hosted apps cannot use a strongly or regionally consistent database yet.");

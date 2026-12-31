@@ -11,7 +11,7 @@ internal static class AppsMcpDefinitions
     private static readonly object Digest = new { type = "string", description = "Lowercase 64-character SHA-256 hex digest." };
     private static readonly object Confirm = new { type = "boolean", description = "Set to true to confirm this changing operation after reviewing the target." };
 
-    public const string SecretsCliHint = "Secret values are never returned through MCP, and no MCP tool can set, rotate, or delete secrets. Use: ts app secrets";
+    public const string SecretsCliHint = "Secret values are never returned through MCP, and no MCP tool can set, rotate, or delete secrets. Use: ts secrets";
 
     public static readonly object[] All =
     [
@@ -137,7 +137,7 @@ internal static class AppsMcpDefinitions
             required: ["app"]),
         Define(
             "apps_secrets_list",
-            "List app secret names and metadata only (kind, version, byte length, certificate expiry, update info). Secret values are never returned, and there is no MCP tool to set, rotate, or delete secrets; use `ts app secrets`. Requires Admin or apps:secrets.",
+            "List app secret names and metadata only (kind, version, byte length, certificate expiry, update info). Secret values are never returned, and there is no MCP tool to set, rotate, or delete secrets; use `ts secrets`. Requires Admin or apps:secrets.",
             new
             {
                 project_id = Project,

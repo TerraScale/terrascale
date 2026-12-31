@@ -300,12 +300,12 @@ public sealed partial class DocumentEngine
                         && (singleCollection || ReferenceEquals(nextOp.Collection, op.Collection) || string.Equals(nextOp.Collection, op.Collection, StringComparison.Ordinal))) { runEnd++; }
 
                     var runCount = runEnd - i;
-                    if (runCount >= 2)
+                    if (runCount >= 2 || operations is ForkOperations)
                     {
                         trace?.ReachRun(i);
                         var run = runs[i];
                         if (run.Failure is { } unprepared) { outcome = FailedInRun(trace, run.Failed, unprepared); return true; }
-                        if (ExecutePreparedBulkCreateRaw(db, state, compiled, run.Documents, runCount, results, pendingOps, utcNow, nowUtf8, trace, cancellationToken) is { } failedBatch)
+                        if (ExecutePreparedBulkCreateRaw(db, state, compiled, run.Documents, runCount, results, pendingOps, utcNow, nowUtf8, trace, cancellationToken, operations as ForkOperations) is { } failedBatch)
                         { outcome = failedBatch; return true; }
                         i = runEnd - 1; continue;
                     }
@@ -374,7 +374,7 @@ public sealed partial class DocumentEngine
         RawHandleState? state,
         string databaseKey,
         CompiledCollection compiled,
-        PreparedDocument[] prepared,
+        PreparedDocument[] prepared, ForkOperations? fork,
         TransactionResults results,
         List<PendingOp> pendingOps,
         TransactionTrace? trace,
@@ -383,13 +383,18 @@ public sealed partial class DocumentEngine
         var utcNow = NextWriteTimestamp(databaseKey, db);
         Span<byte> nowBuf = stackalloc byte[28];
         var nowUtf8 = nowBuf[..StoredDocumentJsonConverter.WriteUtcTimestampIsoZ(utcNow, nowBuf)];
-        return ExecutePreparedBulkCreateRaw(db, state, compiled, prepared, prepared.Length, results, pendingOps, utcNow, nowUtf8, trace, cancellationToken);
+        return ExecutePreparedBulkCreateRaw(db, state, compiled, prepared, prepared.Length, results, pendingOps, utcNow, nowUtf8, trace, cancellationToken, fork);
     }
 
     private TransactionOutcome? ExecutePreparedBulkCreateRaw(
         sqlite3 db, RawHandleState? state, CompiledCollection compiled, PreparedDocument[] preparedBatch, int count,
-        TransactionResults results, List<PendingOp> pendingOps, DateTimeOffset utcNow, ReadOnlySpan<byte> nowUtf8, TransactionTrace? trace, CancellationToken cancellationToken)
+        TransactionResults results, List<PendingOp> pendingOps, DateTimeOffset utcNow, ReadOnlySpan<byte> nowUtf8, TransactionTrace? trace, CancellationToken cancellationToken, ForkOperations? fork = null)
     {
+        if (fork is not null)
+        {
+            return InsertForkRows(db, state, compiled, preparedBatch, fork, results, pendingOps, utcNow, nowUtf8, cancellationToken);
+        }
+
         var snapshots = ArrayPool<(IReadOnlyDictionary<string, JsonElement> RawData, byte[] SnapshotUtf8)>.Shared.Rent(count);
         try
         {

@@ -19,4 +19,5 @@ if [[ -z "$installed" ]] || ! grep -q '^2\.3\.20-' "$(dirname "$(realpath "$inst
   fi
   export PATH="$cache/kotlinc/bin:$PATH"
 fi
+if command -v bun >/dev/null; then exec bun "$root/build.ts" "$@"; fi
 exec bash "$root/../guest-dart/scripts/run.sh" "$root/build.ts" "$@"

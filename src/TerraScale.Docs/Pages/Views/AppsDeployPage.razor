@@ -1,7 +1,10 @@
 <h1>Deploy &amp; operate apps</h1>
-<p>Upload content-addressed releases, serve static assets, map custom and wildcard domains, isolate tenants, roll back safely, inspect execution logs and automate CI deploys. This guide also covers app sign-in over OpenID Connect and one-time payments.</p>
+<AppsStart />
+
 <nav class="docs-task-links" aria-label="Guide tasks">
     <a href="#deploy">Deploy</a>
+    <a href="#languages">Languages</a>
+    <a href="#cli">CLI</a>
     <a href="#refresh">Refresh open pages</a>
     <a href="#assets">Assets</a>
     <a href="#routes">Routes &amp; domains</a>
@@ -14,7 +17,38 @@
     <a href="#payments">Payments</a>
 </nav>
 
-<DocsHeadingAnchor Level="2" Id="deploy" Text="Deploy releases" />
+<DocsHeadingAnchor Level="2" Id="deploy" Text="Your first deploy" />
+<p>Starting from scratch? Run <code>ts new hello-app --template go-web</code>, then <code>cd hello-app</code> and <code>ts deploy</code>. Use <code>ts dev</code> to try changes locally.</p>
+<p>For a static site, run <code>ts deploy</code> in the public folder containing <code>index.html</code>. You need no app code or manifest. Keep private files outside this folder. If your package has a build script, the CLI runs it and looks for the exported site in <code>dist</code>, <code>build</code>, <code>out</code> or <code>public</code>.</p>
+<ol>
+    <li>The CLI detects the language and downloads missing build tools when available. It builds on your computer or CI runner. On Linux and macOS it can reuse a cached template build when the inputs match. Use <code>ts deploy --no-cache</code> to rebuild.</li>
+    <li>Review any missing databases, collections and secrets. Follow the prompts to create resources or set missing values. In CI, set these up before deploying.</li>
+    <li>The CLI uploads only missing files. TerraScale validates the release and switches traffic to it.</li>
+    <li>The CLI requests <code>/</code> up to three times. A status below 500 passes. If all attempts fail, it tries to restore the previous release if one exists and the active version has not changed. Database writes stay in place.</li>
+</ol>
+<p>Read the build, upload, activation and total times in the terminal or open the app’s Releases tab in the console. The total includes setup. A cached build skips compilation.</p>
+<DocsHeadingAnchor Level="2" Id="cli" Text="Sign in and check your setup" />
+<p>Run <code>ts login</code> to sign in before deploying. The link expires in ten minutes. Approve only a request you started. The CLI saves a 30-day session and links the folder to your project. Review or revoke access in Sessions. Run <code>ts logout</code> to sign out.</p>
+<p>Run <code>ts doctor</code> in the app folder to check your PATH, session, project files, language and cache. Run <code>ts doctor --fix</code> to try automatic fixes.</p>
+<p>The installed CLI checks for and applies updates at most once every six hours in an interactive terminal. Set <code>TS_NO_UPDATE=1</code> to disable updates. CI and <code>--json</code> skip the check. For scripts and AI agents, use <code>ts deploy --json</code> or <code>ts doctor --json</code> and read the result from standard output.</p>
+<DocsHeadingAnchor Level="2" Id="languages" Text="Languages and downloads" />
+<p>These are approximate first downloads on Linux x64. The CLI reuses installed tools. C, C++ and Zig share one download. Go and Rust have Windows downloads, but their default build commands use Unix shell syntax. For WSL, install the Linux CLI inside Windows Subsystem for Linux.</p>
+<ApiParameterTable Caption="App build tools" Headers="@LanguageHeaders">
+    <tr><td>TypeScript</td><td>Available</td><td>38 MB</td><td>Native</td></tr>
+    <tr><td>Go</td><td>Available</td><td>71 MB</td><td>WSL</td></tr>
+    <tr><td>Rust</td><td>Available</td><td>206 MB</td><td>WSL</td></tr>
+    <tr><td>Python</td><td>Preview</td><td>29 MB</td><td>Native</td></tr>
+    <tr><td>C</td><td>Preview</td><td>54 MB</td><td>WSL</td></tr>
+    <tr><td>C++</td><td>Preview</td><td>54 MB</td><td>WSL</td></tr>
+    <tr><td>Zig</td><td>Preview</td><td>54 MB</td><td>WSL</td></tr>
+    <tr><td>C#</td><td>Preview</td><td>250 MB</td><td>Native</td></tr>
+    <tr><td>Dart</td><td>Preview</td><td>306 MB</td><td>WSL</td></tr>
+    <tr><td>Blood</td><td>Preview</td><td>312 MB</td><td>WSL</td></tr>
+    <tr><td>Kotlin</td><td>Preview</td><td>329 MB</td><td>WSL</td></tr>
+    <tr><td>Swift</td><td>Preview</td><td>1.1 GB</td><td>WSL</td></tr>
+</ApiParameterTable>
+<details>
+    <summary>Release API and concurrency checks</summary>
 <p>Release versions are deterministic lowercase SHA-256 digests computed over the canonical JSON of the module digest, manifest and sorted asset index. Deploys use a three-step blob protocol so unchanged modules and assets are never uploaded twice:</p>
 <ol>
     <li><code>POST /projects/{projectId}/apps/{app}/blobs/missing</code> checks which SHA-256 digests the server still needs.</li>
@@ -29,6 +63,7 @@
     </div>
 </div>
 <CodeSnippet Title="Deploy and inspect status with the CLI" Language="Shell" Code="@AppsDeploySnippets.DeployCli" Id="apps-deploy-cli" />
+</details>
 
 <DocsHeadingAnchor Level="2" Id="refresh" Text="Refresh open pages after a release" />
 <p>New web templates include the update script. To enable it in an existing app, insert the returned tag into the page HTML once.</p>
@@ -42,7 +77,7 @@
 <p>Configure <code>assets.directory</code> and a non-root <code>assets.path</code> (for example <code>/assets</code>) in <code>terrascale.app.json</code>. Assets are uploaded as content-addressed blobs and served directly by the edge before invoking WebAssembly. Releases support up to 10,000 files and 128 MiB total. Never put credentials or private files in the assets directory: anyone can download them.</p>
 
 <DocsHeadingAnchor Level="2" Id="routes" Text="Routes and custom domains" />
-<p>Declare routes in <code>terrascale.app.json</code> and bind custom hosts to your project with an owner session (<code>TS_OWNER_TOKEN</code>). API keys are not accepted for domain ownership routes.</p>
+<p>Declare routes in <code>terrascale.app.json</code> and bind custom hosts to your project with an owner session. API keys are not accepted for domain ownership routes.</p>
 <CodeSnippet Title="Add and verify a custom domain" Language="Shell" Code="@AppsDeploySnippets.DomainCli" Id="apps-domain-cli" />
 <p>Publish the returned <code>_terrascale-challenge</code> TXT record and run verification once DNS propagates. To route a custom domain directly to one tenant, link its <code>tenantId</code> with <code>PATCH /projects/{projectId}/app-domains/{id}</code> using an owner session (<code>TS_OWNER_TOKEN</code>). On self-hosted clusters, operators can also provide an atomic JSON file via <code>TS_APP_ROUTES_FILE</code> (reloaded every second when modified; invalid replacements keep the previous routes active).</p>
 <CodeSnippet Title="Example operator route file" Language="JSON" Code="@AppsDeploySnippets.RoutesJson" Id="apps-routes-json" />
@@ -67,8 +102,23 @@
     </div>
 </div>
 
-<DocsHeadingAnchor Level="2" Id="previews" Text="Previews, tenant pins and staged verification" />
-<p>Use <code>ts app dev</code> to run the app locally with hot rebuilds configured by <code>terrascale.dev.json</code> (<code>build</code>, <code>watch</code> and <code>port</code>). For remote verification without touching production traffic, deploy an isolated preview release (using a narrow <code>apps:preview</code> API key that cannot promote releases, run rollouts or read secrets), optionally override database or bucket bindings, then promote with automatic rollback enabled or pin one tenant to a specific version:</p>
+<DocsHeadingAnchor Level="2" Id="previews" Text="Previews" />
+<CodeSnippet Title="Create or update a preview" Language="Shell" Code="ts preview --key pr-12 --data empty" />
+<p>Share the printed address. Run the preview command again with the same key to keep the address and data and renew the expiry. Use 1–40 lowercase letters, digits or hyphens. Run <code>ts preview delete --key pr-12 --yes</code> to remove the preview and its forks.</p>
+<ul>
+    <li><code>empty</code> starts with the production schema and no documents.</li>
+    <li><code>copy</code> takes a separate <DocsLink Href="/docs/data-model#fork">database fork</DocsLink> with up to 2,000,000 documents per database. Changes stay in the fork. Add <code>--refresh-data</code> to replace preview data with a fresh snapshot.</li>
+    <li><code>live</code> reads and writes production databases. Use it only when you intend to change real data.</li>
+</ul>
+<p>Without <code>--data</code>, the CLI asks once and saves <code>previewData</code> in <code>terrascale.dev.json</code>. If there is no saved choice and no terminal, it uses <code>empty</code>.</p>
+<div class="ts-callout ts-callout-warn"><div class="ts-stack-xs">
+    <strong>Files are shared with production by default</strong>
+    <p>Choose another bucket with <code>--bucket uploads=staging</code> for a binding named <code>uploads</code>. App users cannot sign in on a preview.</p>
+</div></div>
+<p>Run <code>ts secrets set TOKEN --preview</code> to set a separate value. Check names with <code>ts secrets list</code>. Remove it with <code>ts secrets delete TOKEN --preview</code>. Signed-in users and deploy keys fall back to production values when a preview value is missing. Preview-only keys and GitHub’s default settings allow only preview values. Outgoing HTTP requests can still affect real services.</p>
+<p>Even with live data, previews cannot read, change, cancel or run production jobs. Scheduled jobs never run. The host disables cron, queues, realtime rooms, WebSockets, app-to-app calls and built-in payments. Production domains stay on the production app.</p>
+<DocsHeadingAnchor Level="3" Id="pins" Text="Promote a release or pin a tenant" />
+<p>Use a deploy key or an authorized account. Promotion uses the original database bindings. It does not merge preview data.</p>
 <CodeSnippet Title="Create previews, promote and pin tenants" Language="Shell" Code="@AppsDeploySnippets.PreviewPinCli" Id="apps-preview-pin-cli" />
 <p>Release selection checks preview host, tenant pin, gradual rollout, then active release. Pinned releases are preserved from cleanup.</p>
 
@@ -94,8 +144,12 @@
 <CodeSnippet Title="Inspect recent app logs" Language="Shell" Code="@AppsDeploySnippets.LogsCli" Id="apps-logs-cli" />
 
 <DocsHeadingAnchor Level="2" Id="ci" Text="Continuous deployment (CI)" />
-<p>Mint a dedicated API key scoped to <code>apps:deploy</code> only, store it in your CI secret store as <code>TS_APPS_DEPLOY_KEY</code>, and pass <code>--expected-version</code> or rely on content-addressed blob deduplication on every push. Run <code>ts app ci github</code> to generate a workflow with a separate <code>apps:preview</code> key for pull-request previews.</p>
-<CodeSnippet Title="GitHub Actions deploy step" Language="YAML" Code="@AppsDeploySnippets.CiWorkflow" Id="apps-ci-workflow" />
+<CodeSnippet Title="Connect a repository with a GitHub origin" Language="Shell" Code="ts ci github" />
+<p>Run this in the app folder as a project admin. Review, commit and push <code>.github/workflows/terrascale.yml</code>. GitHub Actions exchanges its OpenID Connect identity for a 15-minute token scoped to one app. You store no TerraScale key in GitHub.</p>
+<p>A push to the configured production branch deploys the app. A pull request from the same repository gets a preview link in a comment. New commits update that preview. Closing the pull request deletes it. The workflow skips pull requests from forks.</p>
+<p>Pull request code can read any data and secrets you give it. The GitHub trust starts with <code>previewData: "empty"</code> and <code>previewSecrets: "preview"</code>. A project admin can choose <code>copy</code> or <code>live</code> for data and <code>production</code> for secrets when configuring the trust at <code>POST /projects/{projectId}/github/trusts</code>. The server enforces those choices.</p>
+<DocsHeadingAnchor Level="3" Id="other-ci" Text="Other CI systems" />
+<p>Set <code>TS_PROJECT_ID</code> and a deploy key in <code>TS_API_KEY</code> in your CI secret store. Give the key only the <code>apps:deploy</code> scope. Run <code>ts deploy --json</code> in the app folder.</p>
 
 <DocsHeadingAnchor Level="2" Id="app-sign-in" Text="App sign-in with OpenID Connect" />
 <p>Every hosted app includes an isolated user directory separate from TerraScale dashboard accounts. The host handles <code>/_auth/register</code>, <code>/_auth/login</code> and <code>/_auth/logout</code>, never passes the session cookie to guest code, and supplies the signed-in caller in request metadata (and via <code>ts_auth.session</code>). Register a client to let your own servers sign people in with these accounts over <DocsLink Href="/docs/auth-and-billing#app-sign-in">OpenID Connect</DocsLink>.</p>
@@ -119,6 +173,7 @@
 </div>
 
 @code {
+    private static readonly string[] LanguageHeaders = ["Language", "State", "Download", "Windows"];
     private static readonly DocsCodeTab[] RefreshTabs =
     [
         new("Go", "Go", "ts.AutoUpdateScript(req)"),

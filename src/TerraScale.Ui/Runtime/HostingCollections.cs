@@ -12,6 +12,8 @@ public static class HostingCollections
     public const string AuthKeys = "hosted_auth_keys";
     public const string AuthLogouts = "hosted_auth_logouts";
     public const string AppSecrets = "hosted_app_secrets";
+    public const string PreviewSecrets = "hosted_preview_secrets";
+    public const string GitHubTrusts = "github_trusts";
     public const string AppJobs = "hosted_app_jobs";
     public const string AppTicks = "hosted_app_ticks";
     public const string AppDescriptions = "hosted_app_descriptions";
@@ -39,6 +41,8 @@ public static class HostingCollections
         AuthKeys,
         AuthLogouts,
         AppSecrets,
+        PreviewSecrets,
+        GitHubTrusts,
         AppJobs,
         AppTicks,
         AppDescriptions,

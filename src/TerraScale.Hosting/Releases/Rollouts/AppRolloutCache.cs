@@ -14,6 +14,9 @@ public sealed class AppRolloutCache : IDisposable
     private readonly IDisposable _restored;
     private readonly ConcurrentDictionary<string, CacheSlot> _entries = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, ProjectAppsSlot> _projectApps = new(StringComparer.Ordinal);
+    private readonly Lock _lookupGate = new();
+    private long _lookupWindow;
+    private int _lookupCount;
     private int _disposed;
 
     public AppRolloutCache(AppRolloutStore store, DocumentEngine engine, HostingDatabase database)
@@ -77,6 +80,9 @@ public sealed class AppRolloutCache : IDisposable
             slot.Value = prepared;
         }
     }
+
+    public async ValueTask<bool> HasAppAsync(string projectId, string app, CancellationToken ct) =>
+        await GetProjectAppNamesAsync(projectId, ct) is { } names && Array.IndexOf(names, app) >= 0;
 
     public async ValueTask<AppKey?> ResolveHashedAppAsync(
         string projectId,
@@ -152,12 +158,29 @@ public sealed class AppRolloutCache : IDisposable
 
     private async ValueTask<string[]?> GetProjectAppNamesAsync(string projectId, CancellationToken cancellationToken)
     {
-        var slot = _projectApps.GetOrAdd(projectId, static _ => new ProjectAppsSlot());
-        if (Volatile.Read(ref slot.Names) is { } cached)
+        if (_projectApps.TryGetValue(projectId, out var slot) && Volatile.Read(ref slot.Names) is { } cached)
         {
             return cached;
         }
 
+        lock (_lookupGate)
+        {
+            var now = TimeProvider.System.GetTimestamp();
+            if (TimeProvider.System.GetElapsedTime(_lookupWindow, now) >= TimeSpan.FromSeconds(1))
+            {
+                _lookupWindow = now;
+                _lookupCount = 0;
+            }
+            if (++_lookupCount > 32)
+            {
+                return null;
+            }
+            if (_projectApps.Count >= 4096)
+            {
+                _projectApps.Clear();
+            }
+            slot = _projectApps.GetOrAdd(projectId, static _ => new ProjectAppsSlot());
+        }
         var generation = Volatile.Read(ref slot.Generation);
         var listed = await _store.ListAsync(projectId, cancellationToken).ConfigureAwait(false);
         if (listed is not IReadOnlyList<AppRolloutRecord> records)
@@ -191,7 +214,7 @@ public sealed class AppRolloutCache : IDisposable
     {
         if (!string.IsNullOrEmpty(previewVersion))
         {
-            if (!AppPreviewAddress.IsValidShortOrFullVersion(previewVersion))
+            if (!AppPreviewAddress.IsSelector(previewVersion) && !AppPreviewAddress.IsValidShortOrFullVersion(previewVersion))
             {
                 return HostingError.Missing();
             }
@@ -200,7 +223,7 @@ public sealed class AppRolloutCache : IDisposable
             for (var i = 0; i < prepared.Previews.Length; i++)
             {
                 var item = prepared.Previews[i];
-                if (!AppPreviewAddress.MatchesVersion(item.Version, previewVersion))
+                if (item.Version != previewVersion && !AppPreviewAddress.MatchesVersion(item.Version, previewVersion))
                 {
                     continue;
                 }
@@ -258,8 +281,9 @@ public sealed class AppRolloutCache : IDisposable
         {
             var preview = record.Previews[i];
             var effectiveRelease = BuildEffectivePreviewRelease(preview);
-            var entry = new AppReleaseLookupEntry(record.Key, effectiveRelease, record.UpdatedAt);
-            previews[i] = new PreparedPreview(preview.Version, preview.ExpiresAt, entry);
+            var scope = new AppPreviewScope($"{preview.Key ?? preview.Version}/{preview.CreatedAt.UtcTicks}", preview.Secrets);
+            var entry = new AppReleaseLookupEntry(record.Key with { Preview = scope }, effectiveRelease, record.UpdatedAt);
+            previews[i] = new PreparedPreview(preview.Key is null ? preview.Version : AppPreviewAddress.Selector(preview.Key), preview.ExpiresAt, entry);
         }
 
         FrozenDictionary<string, AppReleaseLookupEntry>? tenantPinEntries = null;

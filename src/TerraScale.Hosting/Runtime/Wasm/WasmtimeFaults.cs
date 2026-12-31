@@ -198,6 +198,7 @@ internal static unsafe class WasmtimeFaults
         if (message.Contains("out of memory", StringComparison.OrdinalIgnoreCase)
             || message.Contains("memory minimum size", StringComparison.OrdinalIgnoreCase)
             || message.Contains("cannot grow memory", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("GC heap growth failed", StringComparison.OrdinalIgnoreCase)
             || message.Contains("exceeds limit", StringComparison.OrdinalIgnoreCase)
             || message.Contains("resource limit", StringComparison.OrdinalIgnoreCase))
         {

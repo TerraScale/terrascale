@@ -13,6 +13,11 @@ namespace TerraScale.Server.Features.Hosting.Secrets;
 public sealed partial class AppSecretStore : IAppSecrets, IDisposable
 {
     public const string Collection = "hosted_app_secrets";
+    public const string PreviewCollection = "hosted_preview_secrets";
+    private readonly AppLogStream? _logs;
+
+    private static string StoreName(AppKey key) => key.Preview is null ? Collection : PreviewCollection;
+    private static string ScopeName(AppKey key, string name) => key.Preview is null ? name : "preview/" + name;
     public static readonly TimeSpan DefaultCacheTtl = TimeSpan.FromSeconds(30);
     public const int DefaultMaxCacheEntries = 1024;
 
@@ -67,13 +72,15 @@ public sealed partial class AppSecretStore : IAppSecrets, IDisposable
         AppSecretCipher cipher,
         TimeProvider time,
         ILogger<AppSecretStore> logger,
-        AppSecretStoreOptions? options = null)
+        AppSecretStoreOptions? options = null,
+        AppLogStream? logs = null)
     {
         ArgumentNullException.ThrowIfNull(engine);
         ArgumentNullException.ThrowIfNull(database);
         ArgumentNullException.ThrowIfNull(cipher);
         ArgumentNullException.ThrowIfNull(time);
         ArgumentNullException.ThrowIfNull(logger);
+        _logs = logs;
         _engine = engine;
         _database = database;
         _cipher = cipher;
@@ -89,9 +96,12 @@ public sealed partial class AppSecretStore : IAppSecrets, IDisposable
         _sweep = time.CreateTimer(static state => ((AppSecretStore)state!).EvictExpired(), this, interval, interval);
     }
 
-    public static CreateCollectionRequest Definitions(FieldDefinition project) =>
+    public static CreateCollectionRequest Definitions(FieldDefinition project) => Definitions(project, Collection);
+    public static CreateCollectionRequest PreviewDefinitions(FieldDefinition project) => Definitions(project, PreviewCollection);
+
+    private static CreateCollectionRequest Definitions(FieldDefinition project, string collection) =>
         new(
-            Collection,
+            collection,
             CollectionMode.Schema,
             [
                 project,
@@ -107,8 +117,8 @@ public sealed partial class AppSecretStore : IAppSecrets, IDisposable
                 new FieldDefinition("updated_by", FieldType.Text, Required: true, MinLength: 1, MaxLength: AppSecretLimits.MaxUpdatedByLength),
             ],
             [
-                new IndexDefinition("hosted_app_secrets_project", ["project_id"]),
-                new IndexDefinition("hosted_app_secrets_app_name", ["app_id", "name"], Unique: true),
+                new IndexDefinition(collection + "_project", ["project_id"]),
+                new IndexDefinition(collection + "_app_name", ["app_id", "name"], Unique: true),
             ]);
 
     public static string SecretId(string projectId, string appId, string name)
@@ -149,20 +159,20 @@ public sealed partial class AppSecretStore : IAppSecrets, IDisposable
         try
         {
             var appId = key.Id;
-            var id = SecretId(key.ProjectId, appId, name);
+            var id = SecretId(key.ProjectId, appId, ScopeName(key, name));
             var kindText = AppSecretKinds.Format(input.Kind);
             var now = _time.GetUtcNow();
 
             for (var attempt = 0; attempt < MaxWriteAttempts; attempt++)
             {
-                var existing = await _engine.GetDocumentAsync(_database.DatabaseKey, Collection, id, cancellationToken: cancellationToken).ConfigureAwait(false);
+                var existing = await _engine.GetDocumentAsync(_database.DatabaseKey, StoreName(key), id, cancellationToken: cancellationToken).ConfigureAwait(false);
                 switch (existing)
                 {
                     case DocumentNotFound:
                     {
                         var counted = await _engine.CountDocumentsAsync(
                             _database.DatabaseKey,
-                            Collection,
+                            StoreName(key),
                             Eq("app_id", appId),
                             cancellationToken).ConfigureAwait(false);
                         switch (counted)
@@ -176,14 +186,14 @@ public sealed partial class AppSecretStore : IAppSecrets, IDisposable
                         }
 
                         const long version = 1;
-                        var sealedSecret = _cipher.Seal(plaintext, new AppSecretAad(key.ProjectId, appId, name, input.Kind, version));
+                        var sealedSecret = _cipher.Seal(plaintext, new AppSecretAad(key.ProjectId, appId, ScopeName(key, name), input.Kind, version));
                         var payload = BuildPayload(key.ProjectId, appId, name, kindText, version, sealedSecret, plaintext.Length, certNotAfter, now, updatedBy);
-                        var inserted = await _engine.InsertDocumentAsync(_database.DatabaseKey, Collection, payload, id, cancellationToken).ConfigureAwait(false);
+                        var inserted = await _engine.InsertDocumentAsync(_database.DatabaseKey, StoreName(key), payload, id, cancellationToken).ConfigureAwait(false);
                         switch (inserted)
                         {
                             case StoredDocument document:
                                 EvictByDocId(id);
-                                return ToMetadata(document);
+                                return ToMetadata(document, key.Preview is not null);
                             case UniqueConstraintFailure:
                                 continue;
                             case ForeignKeyFailure:
@@ -207,12 +217,12 @@ public sealed partial class AppSecretStore : IAppSecrets, IDisposable
                         }
 
                         var nextVersion = currentVersion + 1;
-                        var sealedSecret = _cipher.Seal(plaintext, new AppSecretAad(key.ProjectId, appId, name, input.Kind, nextVersion));
+                        var sealedSecret = _cipher.Seal(plaintext, new AppSecretAad(key.ProjectId, appId, ScopeName(key, name), input.Kind, nextVersion));
                         var payload = BuildPayload(key.ProjectId, appId, name, kindText, nextVersion, sealedSecret, plaintext.Length, certNotAfter, now, updatedBy);
                         var expectedUpdatedAt = current.UpdatedAt.ToString("O", CultureInfo.InvariantCulture);
                         var updated = await _engine.UpdateDocumentConditionalAsync(
                             _database.DatabaseKey,
-                            Collection,
+                            StoreName(key),
                             id,
                             payload,
                             partial: false,
@@ -222,7 +232,7 @@ public sealed partial class AppSecretStore : IAppSecrets, IDisposable
                         {
                             case StoredDocument document:
                                 EvictByDocId(id);
-                                return ToMetadata(document);
+                                return ToMetadata(document, key.Preview is not null);
                             case PreconditionFailed or UniqueConstraintFailure or DocumentNotFound:
                                 continue;
                             case ForeignKeyFailure:
@@ -266,7 +276,7 @@ public sealed partial class AppSecretStore : IAppSecrets, IDisposable
                 Cursor: cursor,
                 Select: MetadataFields,
                 IncludeTotal: false);
-            switch (await _engine.QueryAsync(_database.DatabaseKey, Collection, request, cancellationToken).ConfigureAwait(false))
+            switch (await _engine.QueryAsync(_database.DatabaseKey, StoreName(key), request, cancellationToken).ConfigureAwait(false))
             {
                 case QueryResponse page:
                     foreach (var document in page.Items)
@@ -276,7 +286,7 @@ public sealed partial class AppSecretStore : IAppSecrets, IDisposable
                             return HostingError.Storage();
                         }
 
-                        items.Add(meta);
+                        items.Add(meta with { Preview = key.Preview is not null });
                     }
 
                     cursor = page.Items.Count == ListPageSize ? page.NextCursor : null;
@@ -304,10 +314,10 @@ public sealed partial class AppSecretStore : IAppSecrets, IDisposable
         }
 
         var appId = key.Id;
-        var id = SecretId(key.ProjectId, appId, name);
-        return await _engine.GetDocumentAsync(_database.DatabaseKey, Collection, id, select: MetadataFields, cancellationToken: cancellationToken).ConfigureAwait(false) switch
+        var id = SecretId(key.ProjectId, appId, ScopeName(key, name));
+        return await _engine.GetDocumentAsync(_database.DatabaseKey, StoreName(key), id, select: MetadataFields, cancellationToken: cancellationToken).ConfigureAwait(false) switch
         {
-            StoredDocument document when MatchesOwner(document, key.ProjectId, appId, name) && ReadMetadata(document) is { } meta => meta,
+            StoredDocument document when MatchesOwner(document, key.ProjectId, appId, name) && ReadMetadata(document) is { } meta => meta with { Preview = key.Preview is not null },
             StoredDocument => HostingError.Storage(),
             DocumentNotFound => SecretMissing(),
             CollectionNotFound or EngineValidationFailure or StorageFailure => HostingError.Storage(),
@@ -328,10 +338,10 @@ public sealed partial class AppSecretStore : IAppSecrets, IDisposable
         }
 
         var appId = key.Id;
-        var id = SecretId(key.ProjectId, appId, name);
+        var id = SecretId(key.ProjectId, appId, ScopeName(key, name));
         for (var attempt = 0; attempt < MaxWriteAttempts; attempt++)
         {
-            var existing = await _engine.GetDocumentAsync(_database.DatabaseKey, Collection, id, select: OpenHeaderFields, cancellationToken: cancellationToken).ConfigureAwait(false);
+            var existing = await _engine.GetDocumentAsync(_database.DatabaseKey, StoreName(key), id, select: OpenHeaderFields, cancellationToken: cancellationToken).ConfigureAwait(false);
             switch (existing)
             {
                 case DocumentNotFound:
@@ -343,7 +353,7 @@ public sealed partial class AppSecretStore : IAppSecrets, IDisposable
                     }
 
                     var expectedUpdatedAt = current.UpdatedAt.ToString("O", CultureInfo.InvariantCulture);
-                    var deleted = await _engine.DeleteDocumentConditionalAsync(_database.DatabaseKey, Collection, id, expectedUpdatedAt, cancellationToken).ConfigureAwait(false);
+                    var deleted = await _engine.DeleteDocumentConditionalAsync(_database.DatabaseKey, StoreName(key), id, expectedUpdatedAt, cancellationToken).ConfigureAwait(false);
                     switch (deleted)
                     {
                         case DocumentDeleted:
@@ -369,6 +379,29 @@ public sealed partial class AppSecretStore : IAppSecrets, IDisposable
 
     public async ValueTask<AppSecretResult> OpenAsync(AppKey key, string name, CancellationToken cancellationToken)
     {
+        if (key.Preview is not { } scope)
+        {
+            return await OpenValueAsync(key, name, cancellationToken);
+        }
+        if (scope.Secrets == "production")
+        {
+            return await OpenValueAsync(key with { Preview = null }, name, cancellationToken);
+        }
+        var result = await OpenValueAsync(key, name, cancellationToken);
+        if (result is HostFailure { Code: "not_found" })
+        {
+            if (scope.Secrets == "fallback")
+            {
+                return await OpenValueAsync(key with { Preview = null }, name, cancellationToken);
+            }
+            _logs?.RecordGuestLine(key, AppLogLevel.Warn, $"{name} has no preview value. Run ts secrets set {name} --preview.",
+                null, scope.Id, string.Empty);
+        }
+        return result;
+    }
+
+    private async ValueTask<AppSecretResult> OpenValueAsync(AppKey key, string name, CancellationToken cancellationToken)
+    {
         ArgumentNullException.ThrowIfNull(key);
         if (cancellationToken.IsCancellationRequested)
         {
@@ -381,10 +414,10 @@ public sealed partial class AppSecretStore : IAppSecrets, IDisposable
         }
 
         var appId = key.Id;
-        var id = SecretId(key.ProjectId, appId, name);
+        var id = SecretId(key.ProjectId, appId, ScopeName(key, name));
         try
         {
-            var header = await _engine.GetDocumentAsync(_database.DatabaseKey, Collection, id, select: OpenHeaderFields, cancellationToken: cancellationToken).ConfigureAwait(false);
+            var header = await _engine.GetDocumentAsync(_database.DatabaseKey, StoreName(key), id, select: OpenHeaderFields, cancellationToken: cancellationToken).ConfigureAwait(false);
             switch (header)
             {
                 case DocumentNotFound:
@@ -402,7 +435,7 @@ public sealed partial class AppSecretStore : IAppSecrets, IDisposable
                     var cacheKey = new CacheKey(id, version);
                     if (TryGetCached(cacheKey, kind, out var cachedBytes))
                     {
-                        return new AppSecret(name, kind, version, cachedBytes);
+                        return new AppSecret(name, kind, version, cachedBytes) { Preview = key.Preview is not null };
                     }
 
                     break;
@@ -410,7 +443,7 @@ public sealed partial class AppSecretStore : IAppSecrets, IDisposable
                     return HostFailure.Unavailable("The secret store is unavailable.");
             }
 
-            var full = await _engine.GetDocumentAsync(_database.DatabaseKey, Collection, id, cancellationToken: cancellationToken).ConfigureAwait(false);
+            var full = await _engine.GetDocumentAsync(_database.DatabaseKey, StoreName(key), id, cancellationToken: cancellationToken).ConfigureAwait(false);
             switch (full)
             {
                 case DocumentNotFound:
@@ -431,17 +464,17 @@ public sealed partial class AppSecretStore : IAppSecrets, IDisposable
                     var cacheKey = new CacheKey(id, version);
                     if (TryGetCached(cacheKey, kind, out var cachedBytes))
                     {
-                        return new AppSecret(name, kind, version, cachedBytes);
+                        return new AppSecret(name, kind, version, cachedBytes) { Preview = key.Preview is not null };
                     }
 
-                    var aad = new AppSecretAad(key.ProjectId, appId, name, kind, version);
+                    var aad = new AppSecretAad(key.ProjectId, appId, ScopeName(key, name), kind, version);
                     var opened = _cipher.Open(new SealedAppSecret(keyId, ciphertext), aad);
                     switch (opened)
                     {
                         case byte[] plain:
                             var copy = plain.ToArray();
                             StoreCached(cacheKey, kind, plain);
-                            return new AppSecret(name, kind, version, copy);
+                            return new AppSecret(name, kind, version, copy) { Preview = key.Preview is not null };
                         case AppSecretDecryptFailed failed:
                             LogOpenFailed(_logger, key.ProjectId, key.Name, name, failed.Reason);
                             return HostFailure.Internal();

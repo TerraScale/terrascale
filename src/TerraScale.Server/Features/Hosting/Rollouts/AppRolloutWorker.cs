@@ -6,6 +6,7 @@ namespace TerraScale.Server.Features.Hosting.Rollouts;
 public sealed partial class AppRolloutWorker(
     AppAutoRollbackEvaluator evaluator,
     AppRolloutService service,
+    PreviewForkCleanup cleanup,
     PeerDiscovery discovery,
     ReplicationConfig replication,
     TimeProvider time,
@@ -34,6 +35,7 @@ public sealed partial class AppRolloutWorker(
                 {
                     _lastPrune = now;
                     await service.PruneAllExpiredPreviewsAsync(stoppingToken).ConfigureAwait(false);
+                    await cleanup.SweepAsync(stoppingToken);
                 }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)

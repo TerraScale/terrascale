@@ -152,6 +152,7 @@ internal static class AppHostRegistration
         }
 
         services.AddSingleton<HostingSchemaDefinition>(static _ => AppSecretStore.Definitions);
+        services.AddSingleton<HostingSchemaDefinition>(static _ => AppSecretStore.PreviewDefinitions);
         services.AddSingleton<HostingSchemaDefinition>(static _ => AppJobStore.Definitions);
         services.AddSingleton<HostingSchemaDefinition>(static _ => AppTickStore.Definitions);
         services.AddSingleton<HostingSchemaDefinition>(static _ => AppAlertRuleStore.Definitions);
@@ -173,6 +174,7 @@ internal static class AppHostRegistration
             var serverConfig = provider.GetRequiredService<ServerConfig>();
             return async (key, name, ct) => await store.GetDatabaseByNameAsync(key.ProjectId, name, ct) switch
             {
+                DatabaseInfo db when !DatabaseReadiness.IsReady(db) => new HostingError(409, DatabaseReadiness.Code, DatabaseReadiness.Message),
                 DatabaseInfo database when database.ProjectId == key.ProjectId && database.Name == name
                     && !database.IsPlatform && !PlatformIdentity.IsHiddenDatabase(key.ProjectId, name)
                     && !IsTenantDatabase(database) && !database.IsStrong
@@ -291,7 +293,12 @@ internal static class AppHostRegistration
         services.AddHostedService(static sp => sp.GetRequiredService<AppRoomRelay>());
         services.AddSingleton<RealtimeModule>();
 
-        services.AddSingleton(sp => new WasmtimeModules(sp.GetServices<IAppHostModule>(), config.DataDirectory, sp.GetRequiredService<TimeProvider>()));
+        services.AddSingleton(sp => new WasmtimeModules(sp.GetServices<IAppHostModule>(), config.DataDirectory, sp.GetRequiredService<TimeProvider>(),
+            new WasmtimeEngineOptions
+            {
+                EnableExceptionProfile = Environment.GetEnvironmentVariable(
+                    config.LocalServer is null ? "TS_APP_WASM_EXCEPTIONS" : "TERRASCALE_LOCAL_WASM_EXCEPTIONS") != "0"
+            }));
         services.AddSingleton<AppModuleCompile>(static sp => sp.GetRequiredService<WasmtimeModules>().Compile);
         services.AddSingleton<ResolvePaymentTenant>(static sp =>
         {

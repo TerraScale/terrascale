@@ -6,6 +6,65 @@
     {
         <AppLegacyNotice Id="app-settings-legacy-notice" AppName="@Model.App.Name" />
     }
+    @if (Model.CanManage)
+    {
+        var githubUrl = AppsRoutes.ActionUrl(Model.ProjectId, "github-trust");
+        <section class="ts-flat-section" aria-labelledby="app-github-title">
+            <h2 class="ts-flat-title" id="app-github-title">GitHub</h2>
+            <p>GitHub Actions can deploy the production branch and create previews for pull requests and other branches. Run the first workflow within seven days.</p>
+            @if (Model.Repositories is null)
+            {
+                <p>Could not load repositories. Refresh Settings and try again.</p>
+            }
+            else
+            {
+                @foreach (var trust in Model.Repositories)
+                {
+                    <form method="post" action="@githubUrl" class="ts-row" data-on:submit__prevent="@ConsoleActions.Submit(githubUrl)">
+                        <input type="hidden" name="app" value="@Model.App.Name" />
+                        <input type="hidden" name="section" value="settings" />
+                        <input type="hidden" name="trustId" value="@trust.Id" />
+                        <strong>@trust.Repository</strong>
+                        <code>@trust.ProductionBranch</code>
+                        <span>Preview data · @trust.PreviewData</span>
+                        <span>Secrets · @trust.PreviewSecrets</span>
+                        @if (trust.LastUsedAt is null)
+                        {
+                            <span>@(trust.CreatedAt.AddDays(7) <= Model.Now ? "Expired" : "Waiting for first workflow")</span>
+                        }
+                        <button type="submit" class="ts-btn ts-btn-secondary ts-btn-sm">Remove</button>
+                    </form>
+                }
+                <form method="post" action="@githubUrl" class="ts-row" style="gap: 12px; flex-wrap: wrap; align-items: flex-end" data-on:submit__prevent="@ConsoleActions.Submit(githubUrl)">
+                    <input type="hidden" name="app" value="@Model.App.Name" />
+                    <input type="hidden" name="section" value="settings" />
+                    <FormField Label="Repository" For="github-repository">
+                        <input class="ts-input input" id="github-repository" name="repository" placeholder="owner/name" maxlength="140" required />
+                    </FormField>
+                    <FormField Label="Production branch" For="github-branch">
+                        <input class="ts-input input" id="github-branch" name="productionBranch" value="main" maxlength="255" required />
+                    </FormField>
+                    <FormField Label="Preview data" For="github-data">
+                        <select class="ts-input" id="github-data" name="previewData" aria-describedby="github-data-warning">
+                            <option value="empty" selected>Empty databases with the same schema</option>
+                            <option value="copy">Copy production data</option>
+                            <option value="live">Use live production databases</option>
+                        </select>
+                    </FormField>
+                    <p id="github-data-warning">With a copy, everyone who can open a pull request in this repository can read production data. Live previews can also change production data.</p>
+                    <FormField Label="Preview secrets" For="github-secrets">
+                        <select class="ts-input" id="github-secrets" name="previewSecrets" aria-describedby="github-secrets-warning">
+                            <option value="preview" selected>Preview values only</option>
+                            <option value="production">Production values</option>
+                        </select>
+                    </FormField>
+                    <p id="github-secrets-warning"><strong>Production values</strong> Everyone who can open a pull request in this repository can read the app's production secrets.</p>
+                    <button type="submit" class="ts-btn ts-btn-secondary ts-btn-sm">Add repository</button>
+                </form>
+            }
+        </section>
+    }
+
 
     <section class="ts-flat-section" aria-labelledby="app-settings-info-title">
         <header class="ts-flat-head">

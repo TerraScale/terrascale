@@ -35,7 +35,7 @@ internal static class SchemaCommand
         fields, indexes and relationships, blocks destructive or incompatible changes for
         review, and defers databases that were never written until their first write. Re-run
         apply to retry failures; completed databases are skipped. Each run takes 1 to 25
-        databases. Add --json for scripts. Set TS_API_URL, TS_PROJECT_ID and TS_API_KEY.
+        databases. Add --json for scripts. Run ts login. In CI, set TS_API_URL, TS_PROJECT_ID and TS_API_KEY.
         """;
 
     internal static readonly JsonSerializerOptions FileJson = new(JsonSerializerDefaults.Web)
@@ -163,10 +163,12 @@ internal static class SchemaCommand
             return Program.Error("List 1 to 25 databases with --database NAME.", json);
         }
 
-        if (!Program.TryReadRemote(out var endpoint, out var projectId, out var token))
+        var (connection, exit) = await Program.RemoteAsync(json, ct);
+        if (connection is null)
         {
-            return Program.Error("Set TS_API_URL (HTTPS or loopback HTTP), TS_PROJECT_ID and TS_API_KEY for remote commands.", json, "configuration");
+            return exit;
         }
+        var (endpoint, projectId, token) = connection;
 
         using var client = new TerraScaleClient(endpoint, token);
         var tenancy = client.Tenancy(projectId);

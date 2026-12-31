@@ -398,7 +398,9 @@ public sealed partial class AppExecutor : IAsyncDisposable, IDisposable
     private HostingError LogAndMapFailure(AppInvocation invocation, string exportName, GuestFailure failure)
     {
         LogFault(invocation, exportName, failure);
-        return MapGuestFailure(failure.Fault);
+        return failure.UncaughtException
+            ? new HostingError(502, "app_failed", "The application threw an uncaught exception.")
+            : MapGuestFailure(failure.Fault);
     }
 
     private void LogFault(AppInvocation invocation, string exportName, GuestFailure failure)

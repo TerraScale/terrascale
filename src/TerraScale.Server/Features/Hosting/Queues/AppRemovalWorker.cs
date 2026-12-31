@@ -139,7 +139,7 @@ internal sealed partial class AppRemovalWorker(
             }
             foreach (var db in page.Items)
             {
-                if (db.IsPlatform || PlatformIdentity.IsHiddenDatabase(db.ProjectId, db.Name)
+                if (!DatabaseReadiness.IsReady(db) || db.IsPlatform || PlatformIdentity.IsHiddenDatabase(db.ProjectId, db.Name)
                     || !DatabaseRegions.AllowsRegion(db.Regions, config.Region)) { continue; }
                 var owner = await authority.OwnerAsync(db, ct).ConfigureAwait(false);
                 if (owner is null)

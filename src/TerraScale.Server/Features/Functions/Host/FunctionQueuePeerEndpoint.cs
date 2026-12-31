@@ -71,6 +71,11 @@ public sealed class FunctionQueueSendPeerEndpoint(PeerAuth peerAuth, HostService
             return Results.Json(new FunctionQueueSendResponse(null, false, 503, "Database not found on queue owner."), ServerJson.Options);
         }
 
+        if (!DatabaseReadiness.IsReady(database))
+        {
+            return DatabaseReadiness.Conflict();
+        }
+
         var engineKey = SystemStore.ResolveEngineKey(database.ProjectId, database.Name);
         using var scope = services.QueueAuthority.EnterScope(database.ProjectId, database.Id);
         var outcome = await services.Queues.ExecuteAsync(engineKey, new SendQueueCommand(req.Queue, [req.Message]), 0, cancellationToken);
@@ -112,6 +117,7 @@ public sealed class FunctionQueueSettlePeerEndpoint(PeerAuth peerAuth, HostServi
         }
 
         if (await services.CatchUp.FindDatabaseAsync(req.ProjectId, req.Database, cancellationToken) is not DatabaseInfo database
+            || !DatabaseReadiness.IsReady(database)
             || !await services.QueueAuthority.IsLocalAsync(database, cancellationToken))
         {
             return Results.Json(new FunctionQueueSettleResponse(false), ServerJson.Options);
@@ -162,6 +168,11 @@ public sealed class FunctionQueueTxPeerEndpoint(PeerAuth peerAuth, HostServices 
         if (found is not DatabaseInfo database)
         {
             return PeerAuth.ErrorResult(StatusCodes.Status503ServiceUnavailable, "queue_owner_unavailable", "Database not found on queue owner.");
+        }
+
+        if (!DatabaseReadiness.IsReady(database))
+        {
+            return DatabaseReadiness.Conflict();
         }
 
         var engineKey = SystemStore.ResolveEngineKey(database.ProjectId, database.Name);

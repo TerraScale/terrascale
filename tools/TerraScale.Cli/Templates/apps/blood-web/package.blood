@@ -1,0 +1,1 @@
+Package { name: "notes", deps: [Dep { name: "terrascale", source: .Workspace, allow_ffi: true }], ffi: Ffi { symbols: ["handle"] } }

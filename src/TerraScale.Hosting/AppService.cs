@@ -27,15 +27,6 @@ public sealed class AppService(AppReleaseStore releases, AppOrigins origins)
         };
     }
 
-    public ValueTask<HostedAppResult> DeployAsync(AppKey key, DeployAppRequest request, CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(key);
-        ArgumentNullException.ThrowIfNull(request);
-        _ = origins;
-        return ValueTask.FromResult<HostedAppResult>(
-            HostingError.Invalid("Component deployments have been replaced by WebAssembly module releases."));
-    }
-
     private HostedAppInfo Describe(AppReleaseAppRecord record)
     {
         var items = new AppRelease[record.Releases.Count];

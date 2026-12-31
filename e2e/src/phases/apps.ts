@@ -13,6 +13,7 @@ import type { Step } from "../runner.ts";
 import { PLATFORM_OWNER_EMAIL, resolveServerBinary, serverLimits, ServerProcess, startLimitMs } from "../server.ts";
 import { buildWasmFixture, deployWasmRelease, parseJsonReply, sendToApp, sha256Hex, withWasmMarker } from "../wasm-fixtures.ts";
 import { appAuthStep } from "./app-auth.ts";
+import { previewPromotion } from "./preview-promotion.ts";
 
 const name = "brew";
 
@@ -150,6 +151,7 @@ export async function appsPhase(ctx: Context, step: Step, starter = prepareStart
         await http.delete(appsGate, { token: owner.token }).catch(() => undefined);
       }
       equal(parseJsonReply(await sendToApp(http.baseUrl, origin, "GET", "/"), 200, "GET / under restored missing default")["version"], first, "missing default stays enabled");
+      await previewPromotion(http, token, projectId, origin, appManifest(name), sha256Hex(moduleBytes));
     } finally {
       expectStatus(await http.delete(app, { token }), 200, "delete starter");
     }

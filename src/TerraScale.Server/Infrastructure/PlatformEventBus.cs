@@ -34,7 +34,7 @@ public readonly record struct UsageThresholdEvent(
     DateTimeOffset OccurredAt,
     string[] TargetProjects);
 
-public readonly record struct DatabaseDeletedEvent(string ProjectId, string DatabaseName, DateTimeOffset OccurredAt);
+public readonly record struct DatabaseDeletedEvent(string ProjectId, string DatabaseName, DateTimeOffset OccurredAt, bool UnfinishedFork = false);
 
 public readonly record struct ProjectDeletedEvent(string ProjectId, DateTimeOffset OccurredAt);
 

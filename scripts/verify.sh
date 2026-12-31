@@ -70,7 +70,7 @@ step() {
 }
 
 roots=()
-for root in src sdk tools ts examples/Trainer/App e2e scripts .github Makefile Dockerfile .dockerignore; do
+for root in src sdk tools ts examples/Trainer e2e scripts .github Makefile Dockerfile .dockerignore; do
   if [[ -e "$root" ]]; then
     roots+=("$root")
   fi
@@ -184,7 +184,7 @@ echo "ok"
 
 max_lines=800
 source_roots=()
-for root in src sdk tools examples/Trainer/App; do
+for root in src sdk tools examples/Trainer; do
   if [[ -d "$root" ]]; then
     source_roots+=("$root")
   fi
@@ -551,10 +551,14 @@ check_dotnet_cli_package() (
     DOTNET_ROOT="$(dotnet --list-runtimes | sed -n 's|^Microsoft.NETCore.App [^ ]* \[\(.*\)/shared/Microsoft.NETCore.App\]$|\1|p' | tail -n 1)"
     export DOTNET_ROOT
   fi
-  "$pack_dir/bin/ts" new "$pack_dir/demo"
-  test -s "$pack_dir/demo/TerraScale/application.wit"
-  test -s "$pack_dir/demo/TerraScale/Storage.cs"
-  diff -r sdk/apps "$pack_dir/demo/TerraScale"
+  export TS_NO_UPDATE=1 GOPROXY=off GOTOOLCHAIN=local
+  if ! go env GOVERSION | grep -Eq '^go1\.(2[6-9]|[3-9][0-9])([.]|$)'; then
+    echo "Install Go 1.26 or newer for the offline CLI check." >&2
+    exit 1
+  fi
+  (cd "$pack_dir" && "$pack_dir/bin/ts" new demo --template go-web --json) | jq -e '.template == "go-web" and .language == "go"' >/dev/null
+  (cd "$pack_dir/demo" && "$pack_dir/bin/ts" build --json) | jq -e '.bytes > 0 and (.sha256 | length) == 64' >/dev/null
+  test -s "$pack_dir/demo/dist/app.wasm"
   "$pack_dir/bin/ts" domain help | grep -F "ts domain verify" >/dev/null
   echo "ok"
 )

@@ -38,7 +38,8 @@ public sealed class AppReleaseSelector(AppRolloutCache cache, AppOrigins origins
 
         if (parsed.AppName is { } directName)
         {
-            return new AppPreviewResolution(new AppKey(parsed.ProjectId, directName), parsed.ShortVersion);
+            return await cache.HasAppAsync(parsed.ProjectId, directName, cancellationToken)
+                ? new AppPreviewResolution(new AppKey(parsed.ProjectId, directName), parsed.ShortVersion) : null;
         }
 
         if (parsed.NamePrefix is { } prefix && parsed.NameHash is { } hash)

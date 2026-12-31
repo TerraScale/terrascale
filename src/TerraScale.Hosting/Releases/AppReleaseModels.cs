@@ -24,7 +24,8 @@ public sealed record AppReleaseRecord(
     string? AssetIndexSha256,
     int AssetCount,
     long AssetBytes,
-    bool NeedsRedeploy = false)
+    bool NeedsRedeploy = false,
+    AppReleaseTimings? Timings = null)
 {
     [JsonIgnore]
     internal JsonElement? LegacyRaw { get; init; }
@@ -48,10 +49,28 @@ public sealed record CreateAppReleaseRequest(
     string Module,
     IReadOnlyList<AppAssetEntry>? Assets = null,
     string? ExpectedVersion = null,
-    bool CreateOnly = false);
+    bool CreateOnly = false,
+    AppDeployInfo? Deploy = null);
 
 public sealed record MissingBlobsRequest(IReadOnlyList<string> Digests);
 public sealed record MissingBlobsResponse(IReadOnlyList<string> Missing);
+
+public sealed record AppDeployInfo(
+    long? BuildMs,
+    long? UploadMs,
+    long? ElapsedMs,
+    bool? BuildCached,
+    string? Commit,
+    string? Branch);
+
+public sealed record AppReleaseTimings(
+    long? BuildMs,
+    long? UploadMs,
+    long ActivateMs,
+    long TotalMs,
+    bool? BuildCached,
+    string? Commit,
+    string? Branch);
 
 public sealed record HostedReleaseInfo(
     string Version,
@@ -62,7 +81,8 @@ public sealed record HostedReleaseInfo(
     string? AssetIndexSha256,
     int AssetCount,
     long AssetBytes,
-    bool NeedsRedeploy);
+    bool NeedsRedeploy,
+    AppReleaseTimings? Timings = null);
 
 public sealed record HostedReleaseAppInfo(
     string ProjectId,

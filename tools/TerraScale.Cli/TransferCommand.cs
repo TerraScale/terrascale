@@ -22,7 +22,7 @@ internal static class TransferCommand
             ts transfer access ID
             ts transfer access ID KIND ITEM keep|revoke|revoke-later [--at YYYY-MM-DD]
 
-            start offers the project in TS_PROJECT_ID to another account. Nothing changes
+            start offers the linked project to another account. Nothing changes
             until the receiver accepts. The project then moves after a hold of 24 hours,
             or about a minute if you confirmed with a second factor and made no account
             change in the last 7 days. --role is what you keep after the move (default leave).
@@ -30,7 +30,7 @@ internal static class TransferCommand
             access lists the keys, sign-in clients, webhooks, members and invites a received
             project still has, and keeps or revokes keys created by the previous owner.
             """);
-        Console.WriteLine("Set TS_API_URL and TS_OWNER_TOKEN (a signed-in session). start also needs TS_PROJECT_ID. Add --json for compact output.");
+        Console.WriteLine("Run ts login. In CI, set TS_API_URL and TS_OWNER_TOKEN, plus TS_PROJECT_ID for start. Add --json for compact output.");
         return 0;
     }
 
@@ -87,10 +87,12 @@ internal static class TransferCommand
             }
         }
 
-        if (!TryReadSession(out var endpoint, out var token))
+        var (connection, exit) = await Program.RemoteAsync(json, ct, owner: true, optionalProject: action != "start");
+        if (connection is null)
         {
-            return Program.Error("Set TS_API_URL (HTTPS or loopback HTTP) and TS_OWNER_TOKEN.", json, "configuration");
+            return exit;
         }
+        var (endpoint, projectId, token) = connection;
 
         using var client = new TerraScaleClient(new TerraScaleClientOptions { BaseUrl = endpoint, Token = token, MaxAttempts = 1 });
         var projects = client.Projects;
@@ -105,7 +107,7 @@ internal static class TransferCommand
                 ("cancel", 1) when Allowed(options) => Print(await projects.CancelTransferAsync(positionals[0], ct), json, PrintEnded),
                 ("access", 1) when Allowed(options) => Print(await projects.ListInheritedAccessAsync(positionals[0], ct), json, PrintAccess),
                 ("access", 4) when Allowed(options, "--at") => await ReviewAccessAsync(projects, positionals, options, json, ct),
-                ("start", 0) when Allowed(options, "--to", "--confirm", "--role", "--note", "--code", "--password-stdin") => await StartAsync(projects, options, json, ct),
+                ("start", 0) when Allowed(options, "--to", "--confirm", "--role", "--note", "--code", "--password-stdin") => await StartAsync(projects, projectId, options, json, ct),
                 ("accept", 1) when Allowed(options, "--confirm", "--role", "--new-name", "--code", "--password-stdin") => await AcceptAsync(projects, positionals[0], options, json, ct),
                 (string, int) => Invalid(json),
             };
@@ -116,14 +118,8 @@ internal static class TransferCommand
         }
     }
 
-    private static async Task<int> StartAsync(ProjectsClient projects, Dictionary<string, string> options, bool json, CancellationToken ct)
+    private static async Task<int> StartAsync(ProjectsClient projects, string projectId, Dictionary<string, string> options, bool json, CancellationToken ct)
     {
-        var projectId = Program.ReadEnv("TS_PROJECT_ID", "TERRASCALE_PROJECT_ID");
-        if (projectId is null)
-        {
-            return Program.Error("Set TS_PROJECT_ID to the project you want to offer.", json, "configuration");
-        }
-
         if (!options.TryGetValue("--to", out var to) || !options.TryGetValue("--confirm", out var confirm))
         {
             return Program.Error("start needs --to EMAIL and --confirm with the project name. Run ts transfer help.", json, "invalid_arguments");
@@ -204,13 +200,13 @@ internal static class TransferCommand
 
     private static string? ReadPassword(Dictionary<string, string> options, bool json)
     {
-        if (options.ContainsKey("--password-stdin"))
+        if (options.ContainsKey("--password-stdin") && Console.IsInputRedirected)
         {
             var line = Console.In.ReadLine();
             return string.IsNullOrEmpty(line) ? null : line;
         }
 
-        if (Console.IsInputRedirected)
+        if (!Program.Interactive(json))
         {
             Program.Error("Pipe your password with --password-stdin when input is not a terminal.", json, "invalid_arguments");
             return null;
@@ -240,24 +236,6 @@ internal static class TransferCommand
         }
         Console.Error.WriteLine();
         return password.Length == 0 ? null : password.ToString();
-    }
-
-    private static bool TryReadSession(out Uri endpoint, out string token)
-    {
-        var rawUrl = Program.ReadEnv("TS_API_URL", "TS_URL", "TERRASCALE_URL");
-        token = Program.ReadEnv("TS_OWNER_TOKEN", "TERRASCALE_TOKEN") ?? "";
-        if (rawUrl is null
-            || !Uri.TryCreate(rawUrl, UriKind.Absolute, out var parsed)
-            || (parsed.Scheme != Uri.UriSchemeHttps && !(parsed.IsLoopback && parsed.Scheme == Uri.UriSchemeHttp))
-            || parsed.UserInfo.Length != 0 || parsed.Query.Length != 0 || parsed.Fragment.Length != 0
-            || token.Length == 0 || token.Any(char.IsControl))
-        {
-            endpoint = new Uri("https://localhost/");
-            return false;
-        }
-
-        endpoint = parsed;
-        return true;
     }
 
     private static int Print(ProjectTransferOutcome outcome, bool json, Action<ProjectTransferInfo> human) => outcome switch

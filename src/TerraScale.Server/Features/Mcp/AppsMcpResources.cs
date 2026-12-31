@@ -170,7 +170,7 @@ internal static class AppsMcpResources
         Optional on_start initializes the cache. on_stop has at most 2 seconds and is skipped after faults.
 
         9. SECRETS
-        Never upload or pass secret values through MCP. Use: ts app secrets set <app> <NAME>
+        Never upload or pass secret values through MCP. Use: ts secrets set <app> <NAME>
         """;
 
     private const string ManifestStarter = """

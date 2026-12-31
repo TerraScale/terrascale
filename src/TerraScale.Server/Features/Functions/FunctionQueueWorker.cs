@@ -217,7 +217,7 @@ public sealed partial class FunctionQueueWorker(
                         continue;
                     }
 
-                    if (await system.GetDatabaseByNameAsync(deployment.ProjectId, dbName, ct).ConfigureAwait(false) is not DatabaseInfo { IsStrong: false, Tenant: null } db)
+                    if (await system.GetDatabaseByNameAsync(deployment.ProjectId, dbName, ct).ConfigureAwait(false) is not DatabaseInfo { IsStrong: false, Tenant: null } db || !DatabaseReadiness.IsReady(db))
                     {
                         continue;
                     }

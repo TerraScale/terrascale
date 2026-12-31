@@ -1,0 +1,24 @@
+namespace notes
+
+@derive(std.Json)
+priv struct Note { pub title: str }
+
+pub fn handle(req: terrascale.Request) -> terrascale.Response needs { terrascale.Host } fails { terrascale.Error } {
+    let notes = terrascale.collection<Note>("notes")
+    if req.matches("POST", "/") {
+        let title = req.form_value("title")?
+        if title.is_empty() {
+            return terrascale.text(400, "Title required")
+        }
+        let _saved = notes.insert(Note { title: move title }, .None)?
+    } else if !req.matches("GET", "/") {
+        return terrascale.text(404, "Not found")
+    }
+    let page = notes.query().limit(50).run()?
+    let rows = ""
+    for item in page.items {
+        rows.push("<li>${terrascale.escape_html(item.data.title)}</li>")
+    }
+    let script = terrascale.auto_update_script(req, terrascale.AutoUpdateOptions {})
+    terrascale.html("<!doctype html><meta charset=utf-8><title>Notes</title>$script<h1>Notes</h1><form method=post><label>Title <input name=title required maxlength=120></label><button>Add note</button></form><ul>$rows</ul>")
+}

@@ -19,8 +19,8 @@ internal static class BranchCommand
         Create checks both databases and the schema before writing, then compares the result
         with SOURCE. If a step fails, it lists the completed steps and keeps TARGET for review;
         delete it in the console when you no longer need it. Diff only reads: + is only in
-        TARGET, - is only in SOURCE, ~ differs. Add --json for scripts. Set TS_API_URL,
-        TS_PROJECT_ID and TS_API_KEY; create needs an admin key.
+        TARGET, - is only in SOURCE, ~ differs. Add --json for scripts. Run ts login. Create needs admin access.
+        In CI, set TS_API_URL, TS_PROJECT_ID and TS_API_KEY.
         """;
 
     private const string DatabaseNotFound = "database_not_found";
@@ -115,10 +115,12 @@ internal static class BranchCommand
             return Program.Error("Choose a TARGET that differs from SOURCE.", json);
         }
 
-        if (!Program.TryReadRemote(out var endpoint, out var projectId, out var token))
+        var (connection, exit) = await Program.RemoteAsync(json, ct);
+        if (connection is null)
         {
-            return Program.Error("Set TS_API_URL (HTTPS or loopback HTTP), TS_PROJECT_ID and TS_API_KEY for remote commands.", json, "configuration");
+            return exit;
         }
+        var (endpoint, projectId, token) = connection;
 
         using var client = new TerraScaleClient(endpoint, token);
         try

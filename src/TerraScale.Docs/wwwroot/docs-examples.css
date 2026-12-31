@@ -480,6 +480,10 @@
     margin-bottom: 12px;
   }
 
+  #apps-install .code-block,
+  #apps-install code,
+  #apps-install-windows .code-block,
+  #apps-install-windows code,
   #apps-starter-prompt .code-block,
   #apps-starter-prompt code {
     white-space: pre-wrap;

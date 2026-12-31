@@ -337,6 +337,7 @@ public sealed class SchemaRolloutJobs(
             var lookup = await systemStore.GetDatabaseByNameAsync(job.ProjectId, item.Database, cancellationToken);
             SaveSchemaJobOutcome outcome = lookup switch
             {
+                DatabaseInfo database when !DatabaseReadiness.IsReady(database) => await jobs.SaveItemAsync(job, item.DatabaseId, item.Database, SchemaRolloutStates.Blocked, DatabaseReadiness.Message, cancellationToken),
                 DatabaseInfo database when string.Equals(database.Id, item.DatabaseId, StringComparison.Ordinal) => Keep(targets, database),
                 DatabaseInfo => await jobs.SaveItemAsync(job, item.DatabaseId, item.Database, SchemaRolloutStates.Blocked, "The database was replaced after this job started.", cancellationToken),
                 SystemNotFound => await jobs.SaveItemAsync(job, item.DatabaseId, item.Database, SchemaRolloutStates.Blocked, "The database no longer exists.", cancellationToken),

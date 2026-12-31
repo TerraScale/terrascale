@@ -40,7 +40,8 @@ internal sealed class AppEdgeHostingFeature : IAppHostingFeature
             releaseStore: sp.GetService<AppReleaseStore>(),
             tenants: sp.GetService<TerraScale.Server.Features.Hosting.Identity.AppTenants>(),
             engine: sp.GetService<TerraScale.Engine.DocumentEngine>(),
-            database: sp.GetService<HostingDatabase>()));
+            database: sp.GetService<HostingDatabase>(),
+            previewSelector: sp.GetService<Rollouts.AppReleaseSelector>()));
     }
 }
 
@@ -311,9 +312,14 @@ internal sealed class AppEdgeMiddleware
                 user = null;
             }
 
+            if (isPreview && releaseEntry.Key.Preview is null)
+            {
+                await AppEdgeResponse.WriteErrorAsync(context, HostingError.Missing(), _publicUrlIsHttps, ct);
+                return;
+            }
             var edgeRequest = new AppEdgeRequest(
                 context,
-                match.Key,
+                isPreview ? releaseEntry.Key : match.Key,
                 match.Host,
                 match.Mount,
                 match.Path,
@@ -340,7 +346,7 @@ internal sealed class AppEdgeMiddleware
             }, (context, match, _publicUrlIsHttps, user is not null, _bookmarks, _region));
 
             var browserTelemetryEnabled = manifest.Observability is { Browser: true } or { Analytics: true };
-            if (browserTelemetryEnabled && AppEdgeHeaders.IsObservabilityPath(match.Path))
+            if (!isPreview && browserTelemetryEnabled && AppEdgeHeaders.IsObservabilityPath(match.Path))
             {
                 for (var i = 0; i < _stages.Length; i++)
                 {
@@ -375,7 +381,7 @@ internal sealed class AppEdgeMiddleware
 
             for (var i = 0; i < _stages.Length; i++)
             {
-                if (_stages[i].Order < 5)
+                if (_stages[i].Order < 5 || (isPreview && _stages[i] is not (Rollouts.AppPreviewEdgeStage or Assets.AppAssetStage or SharedAssets.SharedAssetStage or Uploads.AppEdgeUploads or Sockets.AppSocketsStage)))
                 {
                     continue;
                 }
@@ -416,6 +422,12 @@ internal sealed class AppEdgeMiddleware
             var call = new AppCall("handle", meta, requestBody);
             var result = await _invoker.InvokeAsync(edgeRequest, AppTrigger.Http, call, ct).ConfigureAwait(false);
 
+            if (isPreview && result is AppCallOutput previewOutput && AppEdgeResponse.HasDirective(previewOutput.Meta, out _, out var kind)
+                && kind is not ("proxy" or "live"))
+            {
+                await AppEdgeResponse.WriteErrorAsync(context, HostingError.Missing(), _publicUrlIsHttps, ct);
+                return;
+            }
             if (!isPreview
                 && cacheableMethod
                 && _responseCache is not null

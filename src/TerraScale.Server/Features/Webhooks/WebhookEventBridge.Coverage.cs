@@ -123,6 +123,21 @@ public sealed partial class WebhookEventBridge
         DateTimeOffset window,
         CancellationToken cancellationToken)
     {
+        long copiedThrough = 0;
+        if (database.StartsWith("fork_", StringComparison.Ordinal))
+        {
+            var found = await systemStore.GetDatabaseByNameAsync(projectId, database, cancellationToken);
+            if (found is not DatabaseInfo db || !DatabaseReadiness.IsReady(db))
+            {
+                return false;
+            }
+
+            if (db.ForkNode == origin)
+            {
+                copiedThrough = db.ForkHlc;
+            }
+        }
+
         for (var page = 0; page < MaxCoverPagesPerPass; page++)
         {
             if (await CoverStartAsync(databaseKey, origin, window, cancellationToken) is not { } start)
@@ -159,7 +174,7 @@ public sealed partial class WebhookEventBridge
             var deliveries = new List<NewWebhookDelivery>();
             foreach (var entry in entries)
             {
-                if (AdmitFrom(entry, origin, floor) is { } occurredAt && MapProjectEntry(database, entry) is { } mapped)
+                if (entry.Hlc > copiedThrough && AdmitFrom(entry, origin, floor) is { } occurredAt && MapProjectEntry(database, entry) is { } mapped)
                 {
                     AddOpLogDeliveries(deliveries, project.OpLogHooks, projectId, entry, mapped, occurredAt);
                 }

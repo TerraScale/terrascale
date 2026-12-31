@@ -209,7 +209,7 @@ public sealed partial class WebhookEventBridge(
             BackupDeletedEvent removed => MayDeliver(removed.ProjectId, WebhookEventTypes.BackupDeleted),
             BillingUpdatedEvent => true,
             UsageThresholdEvent usage => usage.TargetProjects.Any(target => MayDeliver(target, WebhookEventTypes.UsageThreshold)),
-            DatabaseDeletedEvent deleted => MayDeliver(deleted.ProjectId, WebhookEventTypes.DatabaseDeleted),
+            DatabaseDeletedEvent deleted => !deleted.UnfinishedFork && MayDeliver(deleted.ProjectId, WebhookEventTypes.DatabaseDeleted),
             ProjectDeletedEvent project => Forget(project.ProjectId),
         };
         if (route)

@@ -26,6 +26,7 @@ public sealed partial class AppRolloutService
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(key);
+        var started = time.GetTimestamp();
         ArgumentNullException.ThrowIfNull(request);
         if (!AppOrigins.IsValidName(key.Name))
         {
@@ -40,6 +41,11 @@ public sealed partial class AppRolloutService
         if (request.ExpectedVersion is not null && !AppOrigins.IsValidVersion(request.ExpectedVersion))
         {
             return HostingError.Invalid("Expected version must be a lowercase SHA-256 digest.");
+        }
+
+        if (AppDeployment.Validate(request.Deploy) is { } deployError)
+        {
+            return deployError;
         }
 
         var hasVersion = !string.IsNullOrEmpty(request.Version);
@@ -146,7 +152,7 @@ public sealed partial class AppRolloutService
                 return preflightError;
             }
 
-            candidate = prepared.Release;
+            candidate = prepared.Release with { Timings = AppDeployment.Measure(time, started, request.Deploy) };
         }
 
         if (string.Equals(candidate.Version, current.Version, StringComparison.Ordinal))

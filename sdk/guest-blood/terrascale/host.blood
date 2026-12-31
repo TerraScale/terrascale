@@ -93,12 +93,12 @@ pub fn call_host_raw(service:str, meta:std.json.Value, body:[u8]) -> Frame needs
  let start=now()
  let reply=try {invoke(service,meta,body)?} catch {
   Error{code,message,retryable} => {
-   let recorded=span("db.failure",start,true)?
+   let _recorded=span("db.failure",start,true)?
    fail Error{code:move code,message:move message,retryable}
   }
  }
  let op=string(meta,"op")
- let recorded=span("db.$op",start,false)?
+ let _recorded=span("db.$op",start,false)?
  move reply
 }
 fn invoke(service:str, meta:std.json.Value, body:[u8]) -> Frame needs { Host } fails { Error } {

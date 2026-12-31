@@ -58,6 +58,7 @@ public sealed partial class RequestAuth
         var lookup = await systemStore.GetDatabaseByNameAsync(project.Id, databaseName, cancellationToken);
         return lookup switch
         {
+            DatabaseInfo db when !DatabaseReadiness.IsReady(db) => new AccessDenied(409, new ApiError(DatabaseReadiness.Code, DatabaseReadiness.Message, requestId)),
             DatabaseInfo { Tenant: null } => await ProjectDatabaseDenialAsync(context, databaseName, cancellationToken) is { } refused ? refused : new OrdinaryDatabaseScope(),
             DatabaseInfo database => await AuthorizeTenantDatabaseAsync(context, project, database, cancellationToken) switch
             {

@@ -124,7 +124,25 @@ public sealed partial class AppRolloutStore
             }
         }
 
-        return new AppRolloutRecord(key, releases, previews, rollout, guard, document.UpdatedAt, tenantPins);
+        try
+        {
+            if (document.Data.TryGetValue(KeyedField, out var keyed) && keyed.ValueKind != JsonValueKind.Null)
+            {
+                var items = keyed.Deserialize<AppPreviewRecord[]>(HostingJson.Options);
+                if (items is null || items.Any(p => !AppPreviewAddress.ValidKey(p.Key) || p.Release?.Version != p.Version))
+                {
+                    return null;
+                }
+                previews = [.. previews, .. items];
+            }
+            var pending = document.Data.TryGetValue(PendingField, out var data) && data.ValueKind != JsonValueKind.Null
+                ? data.Deserialize<PreviewDataSet[]>(HostingJson.Options) : null;
+            return new AppRolloutRecord(key, releases, previews, rollout, guard, document.UpdatedAt, tenantPins, pending);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
     }
 
     private static AppTenantPinsState? ReadTenantPins(JsonElement el)
@@ -238,7 +256,9 @@ public sealed partial class AppRolloutStore
                 return null;
             }
 
-            list.Add(new AppPreviewRecord(version, shortVer, createdAt, expiresAt, release, dbOverrides, bucketOverrides));
+            var secrets = item.TryGetProperty("secrets", out var policy) && policy.ValueKind == JsonValueKind.String
+                && policy.GetString() is "fallback" or "production" ? policy.GetString()! : "preview";
+            list.Add(new AppPreviewRecord(version, shortVer, createdAt, expiresAt, release, dbOverrides, bucketOverrides, Secrets: secrets));
         }
 
         return [.. list];
@@ -385,7 +405,8 @@ public sealed partial class AppRolloutStore
             assetIndexSha,
             assetCount,
             assetBytes,
-            NeedsRedeploy: false);
+            NeedsRedeploy: false,
+            Timings: AppDeployment.Read(item));
     }
 
     private static bool TryReadTimestamp(JsonElement el, out DateTimeOffset timestamp)

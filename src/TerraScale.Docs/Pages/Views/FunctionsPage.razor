@@ -31,6 +31,7 @@
 <DocsHeadingAnchor Level="2" Id="quickstart" Text="CLI quickstart" />
 <p>Use the <code>ts functions</code> commands to scaffold, test locally, manage encrypted secrets, deploy versions, and tail logs. Run <code>ts functions help</code> for every flag.</p>
 <CodeSnippet Title="Scaffold, run locally, set secrets, deploy and tail logs" Language="Shell" Code="@FunctionsSnippets.CliWorkflow" Id="functions-cli-workflow" />
+<p>In CI, set <code>TS_PROJECT_ID</code> and <code>TS_API_KEY</code> in the runner’s secret store. Set <code>TS_API_URL</code> for a self-hosted server.</p>
 <p>Offline <code>ts functions dev</code> reloads your entry file on every request and supports <code>ctx.log</code>, <code>ctx.secrets.get</code> (from process env), <code>ctx.fetch</code>, and <code>ctx.UserError</code>. Calls to <code>ctx.db</code>, <code>ctx.files</code>, <code>ctx.queue</code>, and <code>ctx.functions.call</code> require a real server (<code>make local</code> or your hosted project).</p>
 
 <DocsHeadingAnchor Level="2" Id="handler-context" Text="Handler context" />

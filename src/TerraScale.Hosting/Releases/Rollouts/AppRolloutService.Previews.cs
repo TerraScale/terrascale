@@ -62,10 +62,18 @@ public sealed partial class AppRolloutService
     public async ValueTask<HostedPreviewResult> CreatePreviewAsync(
         AppKey key,
         CreateAppPreviewRequest request,
+        bool canCopy,
+        string secretPolicy,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(key);
+        var started = time.GetTimestamp();
         ArgumentNullException.ThrowIfNull(request);
+        if (AppDeployment.Validate(request.Deploy) is { } deployError)
+        {
+            return deployError;
+        }
+
         if (!AppOrigins.IsValidName(key.Name))
         {
             return InvalidName;
@@ -106,6 +114,55 @@ public sealed partial class AppRolloutService
             HostingError => throw new UnreachableException(),
         };
 
+        var now = time.GetUtcNow();
+        var existing = current.Previews.FirstOrDefault(p => request.Key is not null && p.Key == request.Key && p.ExpiresAt > now);
+        var pending = current.Pending?.FirstOrDefault(p => p.Key == request.Key && p.ExpiresAt > now);
+        var data = request.Data ?? pending?.Data ?? existing?.Data ?? "live";
+        if (data is not ("empty" or "copy" or "live") || (request.Key is not null && !AppPreviewAddress.ValidKey(request.Key)))
+        {
+            return HostingError.Invalid("Choose empty, copy or live and a key of 1 to 40 lowercase letters, digits or hyphens.");
+        }
+        if (data == "copy" && !canCopy)
+        {
+            return new HostingError(403, "copy_denied", "Use a project admin credential to copy production data.");
+        }
+        if (data != "live")
+        {
+            if (request.Key is null || request.DatabaseOverrides is { Count: > 0 } || prepared.Manifest.Databases.Values.Any(d => d.Tenant))
+            {
+                return HostingError.Invalid("Use a preview key and regular database bindings without overrides.");
+            }
+            IReadOnlyDictionary<string, string>? bindings;
+            if (pending is not null)
+            {
+                if (pending.Data != data || pending.Progress.State != "ready" ||
+                    pending.Progress.Databases.Any(db => !prepared.Manifest.Databases.TryGetValue(db.Bind, out var binding) || binding.Name != db.Source))
+                {
+                    return CopyNotReady;
+                }
+                bindings = pending.Progress.Databases.ToDictionary(db => db.Bind, db => db.Name, StringComparer.Ordinal);
+            }
+            else
+            {
+                bindings = existing?.Data == data ? existing.DatabaseOverrides : null;
+                if (existing?.Release.Manifest is not { } manifest || existing.Data != data ||
+                    !SameSources(manifest, prepared.Manifest))
+                {
+                    return CopyNotReady;
+                }
+            }
+            if (prepared.Manifest.Databases.Count != (bindings?.Count ?? 0)
+                || prepared.Manifest.Databases.Keys.Any(bind => bindings?.ContainsKey(bind) != true))
+            {
+                return CopyNotReady;
+            }
+            request = request with { DatabaseOverrides = bindings };
+        }
+        else if (request.Key is not null && request.DatabaseOverrides is { Count: > 0 })
+        {
+            return HostingError.Invalid("Use --db only for a preview without a key.");
+        }
+
         if (AppPreviewManifest.ValidateOverrides(prepared.Manifest, request.DatabaseOverrides, request.BucketOverrides) is { } overrideError)
         {
             return overrideError;
@@ -139,19 +196,24 @@ public sealed partial class AppRolloutService
             HostingError => throw new UnreachableException(),
         };
 
-        var source = new AppModuleSource(key, prepared.Release.Version, prepared.Release.ModuleSha256!, effectiveManifest);
+        var scope = new AppPreviewScope($"{request.Key ?? prepared.Release.Version}/{now.UtcTicks}", secretPolicy);
+        var source = new AppModuleSource(key with { Preview = scope }, prepared.Release.Version, prepared.Release.ModuleSha256!, effectiveManifest);
         if (await RunWarmAndPreflightAsync(source, cancellationToken).ConfigureAwait(false) is HostingError preflightError)
         {
             return preflightError;
         }
 
-        var now = time.GetUtcNow();
         var shortVersion = AppPreviewAddress.ShortVersion(prepared.Release.Version);
-        var nextPreviews = UnexpiredPreviews(current.Previews, now, excludeVersion: prepared.Release.Version);
+        var nextPreviews = UnexpiredPreviews(current.Previews, now);
+        nextPreviews.RemoveAll(p => request.Key is null
+            ? p.Key is null && p.Version == prepared.Release.Version
+            : p.Key == request.Key);
 
         for (var i = 0; i < nextPreviews.Count; i++)
         {
-            if (string.Equals(nextPreviews[i].ShortVersion, shortVersion, StringComparison.Ordinal))
+            if (request.Key is null
+                ? nextPreviews[i].Key is null && nextPreviews[i].ShortVersion == shortVersion
+                : nextPreviews[i].Key is { } other && AppPreviewAddress.Selector(other) == AppPreviewAddress.Selector(request.Key))
             {
                 return new HostingError(409, "preview_short_version_conflict", "Another active preview shares the same 8-character short version.");
             }
@@ -169,9 +231,9 @@ public sealed partial class AppRolloutService
             ShortVersion: shortVersion,
             CreatedAt: now,
             ExpiresAt: now + AppRolloutLimits.PreviewLifetime,
-            Release: prepared.Release,
+            Release: prepared.Release with { Timings = AppDeployment.Measure(time, started, request.Deploy) },
             DatabaseOverrides: dbOverrides,
-            BucketOverrides: bucketOverrides);
+            BucketOverrides: bucketOverrides, Key: request.Key, Data: data, Secrets: secretPolicy);
         nextPreviews.Insert(0, preview);
 
         var saved = await store.SaveConditionalAsync(
@@ -184,10 +246,14 @@ public sealed partial class AppRolloutService
             updateRollout: false,
             rollbackGuard: null,
             updateRollbackGuard: false,
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken, pending: current.Pending?.Where(p => p.Key != request.Key).ToArray()).ConfigureAwait(false);
         if (saved is AppRolloutRecord savedRecord)
         {
             PublishIfCached(savedRecord);
+            if (cleanupPreviewData is not null)
+            {
+                await cleanupPreviewData(current, savedRecord, cancellationToken).ConfigureAwait(false);
+            }
             return DescribePreview(key, preview);
         }
 
@@ -206,6 +272,7 @@ public sealed partial class AppRolloutService
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(key);
+        var started = time.GetTimestamp();
         if (!AppOrigins.IsValidName(key.Name))
         {
             return InvalidName;
@@ -254,7 +321,10 @@ public sealed partial class AppRolloutService
             return HostingError.Conflict();
         }
 
-        var preview = FindPreview(current.Previews, versionOrShort, out var ambiguous);
+        var candidates = request?.Key is { } selectedKey
+            ? current.Previews.Where(p => p.Key == selectedKey).ToArray()
+            : current.Previews;
+        var preview = FindPreview(candidates, versionOrShort, out var ambiguous);
         if (ambiguous)
         {
             return HostingError.Invalid("Short version matches multiple previews. Supply the full 64-character SHA-256 version.");
@@ -277,8 +347,10 @@ public sealed partial class AppRolloutService
             return verifyError;
         }
 
-        var nextReleases = BuildPromotedReleases(current.Releases, preview.Release);
-        var nextPreviews = UnexpiredPreviews(current.Previews, now, excludeVersion: preview.Version);
+        var promoted = preview.Release with { Timings = AppDeployment.Promote(time, started, preview.Release.Timings) };
+        var nextReleases = BuildPromotedReleases(current.Releases, promoted);
+        var nextPreviews = UnexpiredPreviews(current.Previews, now);
+        nextPreviews.Remove(preview);
         AppRollbackGuardState? nextGuard = null;
         if (policy is not null && !string.Equals(preview.Version, current.Version, StringComparison.Ordinal))
         {
@@ -295,10 +367,14 @@ public sealed partial class AppRolloutService
             updateRollout: true,
             rollbackGuard: nextGuard,
             updateRollbackGuard: true,
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken, pending: current.Pending?.Where(p => p.Key != preview.Key).ToArray()).ConfigureAwait(false);
         if (saved is AppRolloutRecord savedRecord)
         {
             PublishIfCached(savedRecord);
+            if (cleanupPreviewData is not null)
+            {
+                await cleanupPreviewData(current, savedRecord, cancellationToken).ConfigureAwait(false);
+            }
             return DescribeApp(savedRecord);
         }
 
@@ -349,7 +425,8 @@ public sealed partial class AppRolloutService
         }
 
         var now = time.GetUtcNow();
-        var nextPreviews = UnexpiredPreviews(current.Previews, now, excludeVersion: preview.Version);
+        var nextPreviews = UnexpiredPreviews(current.Previews, now);
+        nextPreviews.Remove(preview);
         var saved = await store.SaveConditionalAsync(
             key,
             current.UpdatedAt,
@@ -360,10 +437,14 @@ public sealed partial class AppRolloutService
             updateRollout: false,
             rollbackGuard: null,
             updateRollbackGuard: false,
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken, pending: current.Pending?.Where(p => p.Key != preview.Key).ToArray()).ConfigureAwait(false);
         if (saved is AppRolloutRecord savedRecord)
         {
             PublishIfCached(savedRecord);
+            if (cleanupPreviewData is not null)
+            {
+                await cleanupPreviewData(current, savedRecord, cancellationToken).ConfigureAwait(false);
+            }
             return new DeletedAppPreviewResponse(preview.Version, preview.ShortVersion, true);
         }
 
@@ -374,11 +455,59 @@ public sealed partial class AppRolloutService
         };
     }
 
+    private static readonly HostingError CopyNotReady = new(409, "database_copying", "Prepare the preview databases and wait for them to finish.");
+
+    private static bool SameSources(System.Text.Json.JsonElement raw, AppManifest manifest)
+    {
+        var sources = AppPreviewManifest.SummarizeBindings(raw, null, null).EffectiveDatabases;
+        return sources.Count == manifest.Databases.Count &&
+            manifest.Databases.All(pair => sources.TryGetValue(pair.Key, out var name) && name == pair.Value.Name);
+    }
+
+    public async ValueTask<DeletedAppPreviewResult> DeletePreviewByKeyAsync(AppKey key, string previewKey, CancellationToken ct)
+    {
+        if (!AppPreviewAddress.ValidKey(previewKey) || !AppOrigins.IsValidName(key.Name))
+        {
+            return HostingError.Invalid("Choose a valid app name and preview key.");
+        }
+        var loaded = await store.GetAsync(key, ct);
+        if (loaded is HostingError error)
+        {
+            return error.Status == 404 ? new DeletedAppPreviewResponse("", "", false) : error;
+        }
+        var current = loaded switch
+        {
+            AppRolloutRecord record => record,
+            HostingError => throw new UnreachableException(),
+        };
+        var preview = current.Previews.FirstOrDefault(p => p.Key == previewKey);
+        if (preview is null && current.Pending?.Any(p => p.Key == previewKey) != true)
+        {
+            return new DeletedAppPreviewResponse("", "", false);
+        }
+        var saved = await store.SaveConditionalAsync(key, current.UpdatedAt, null,
+            current.Previews.Where(p => p.Key != previewKey).ToArray(), true, null, false, null, false, ct,
+            pending: current.Pending?.Where(p => p.Key != previewKey).ToArray());
+        if (saved is AppRolloutRecord updated)
+        {
+            PublishIfCached(updated);
+            if (cleanupPreviewData is not null)
+            {
+                await cleanupPreviewData(current, updated, ct).ConfigureAwait(false);
+            }
+        }
+        return saved switch
+        {
+            AppRolloutRecord => new DeletedAppPreviewResponse(preview?.Version ?? "", preview?.ShortVersion ?? "", true),
+            HostingError failed => failed,
+        };
+    }
+
     public async ValueTask<int> PruneExpiredPreviewsAsync(AppKey key, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(key);
         var loaded = await store.GetAsync(key, cancellationToken).ConfigureAwait(false);
-        if (loaded is not AppRolloutRecord current || current.Previews.Count == 0)
+        if (loaded is not AppRolloutRecord current)
         {
             return 0;
         }
@@ -386,7 +515,7 @@ public sealed partial class AppRolloutService
         var now = time.GetUtcNow();
         var kept = UnexpiredPreviews(current.Previews, now);
         var removed = current.Previews.Count - kept.Count;
-        if (removed == 0)
+        if (removed == 0 && current.Pending?.Any(p => p.ExpiresAt <= now) != true)
         {
             return 0;
         }
@@ -401,10 +530,14 @@ public sealed partial class AppRolloutService
             updateRollout: false,
             rollbackGuard: null,
             updateRollbackGuard: false,
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken, pending: current.Pending?.Where(p => p.ExpiresAt > now).ToArray()).ConfigureAwait(false);
         if (saved is AppRolloutRecord savedRecord)
         {
             PublishIfCached(savedRecord);
+            if (cleanupPreviewData is not null)
+            {
+                await cleanupPreviewData(current, savedRecord, cancellationToken).ConfigureAwait(false);
+            }
             LogPrunedPreviews(logger, removed, key.ProjectId, key.Name);
             return removed;
         }
@@ -430,7 +563,7 @@ public sealed partial class AppRolloutService
             }
 
             var record = records[i];
-            var hasExpired = false;
+            var hasExpired = record.Pending?.Any(p => p.ExpiresAt <= now) == true;
             for (var j = 0; j < record.Previews.Count; j++)
             {
                 if (record.Previews[j].ExpiresAt <= now)
@@ -457,7 +590,7 @@ public sealed partial class AppRolloutService
         {
             if (record.Previews[i].ExpiresAt > now)
             {
-                items.Add(DescribePreview(record.Key, record.Previews[i]));
+                items.Add(DescribePreview(record.Key, record.Previews[i], record.Pending));
             }
         }
 

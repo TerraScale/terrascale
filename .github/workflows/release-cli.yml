@@ -1,0 +1,78 @@
+name: Release CLI
+on:
+  push:
+    tags: ['cli-v*']
+permissions:
+  contents: read
+concurrency:
+  group: release-cli
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    environment: cli-release
+    timeout-minutes: 120
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate release inputs
+        env:
+          TS_CLI_PUBLIC_KEY: ${{ vars.TS_CLI_PUBLIC_KEY }}
+          TS_CLI_SIGNING_KEY: ${{ secrets.TS_CLI_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor HEAD origin/main
+          [[ "$GITHUB_REF_NAME" =~ ^cli-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          : "${TS_CLI_PUBLIC_KEY:?Missing TS_CLI_PUBLIC_KEY}"
+          : "${TS_CLI_SIGNING_KEY:?Missing TS_CLI_SIGNING_KEY}"
+          version=$(sed -n 's/.*Include="Wasmtime" Version="\([^"]*\)".*/\1/p' Directory.Packages.props)
+          echo "WASMTIME_VERSION=$version" >> "$GITHUB_ENV"
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          global-json-file: global.json
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: bytecodealliance/wasmtime
+          ref: v${{ env.WASMTIME_VERSION }}
+          path: wasmtime-source
+          submodules: recursive
+          persist-credentials: false
+      - name: Build the musl WebAssembly runtime
+        working-directory: wasmtime-source
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+          rustup target add x86_64-unknown-linux-musl
+          export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=musl-gcc
+          export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C target-feature=-crt-static"
+          cargo build --locked --release -p wasmtime-c-api --target x86_64-unknown-linux-musl
+          echo "TS_CLI_MUSL_WASMTIME=$PWD/target/x86_64-unknown-linux-musl/release/libwasmtime.so" >> "$GITHUB_ENV"
+      - name: Build and sign
+        env:
+          TS_CLI_PUBLIC_KEY: ${{ vars.TS_CLI_PUBLIC_KEY }}
+          TS_CLI_SIGNING_KEY: ${{ secrets.TS_CLI_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          TS_CLI_SIGNING_KEY_FILE=$(mktemp)
+          export TS_CLI_SIGNING_KEY_FILE
+          trap 'rm -f -- "$TS_CLI_SIGNING_KEY_FILE"' EXIT
+          printf '%s\n' "$TS_CLI_SIGNING_KEY" > "$TS_CLI_SIGNING_KEY_FILE"
+          unset TS_CLI_SIGNING_KEY
+          scripts/build-cli.sh "${GITHUB_REF_NAME#cli-v}"
+          artifacts/cli/ts-linux-x64 --version
+      - name: Publish signed downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release create "$GITHUB_REF_NAME" artifacts/cli/* --verify-tag --latest=false --title "ts ${GITHUB_REF_NAME#cli-v}"
+          if gh release view cli-latest >/dev/null 2>&1; then
+            gh release upload cli-latest artifacts/cli/*.manifest --clobber
+          else
+            gh release create cli-latest artifacts/cli/*.manifest --target "$GITHUB_SHA" --latest=false --title "Latest ts CLI"
+          fi

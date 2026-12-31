@@ -51,6 +51,7 @@ public sealed class RegionalSchemaRunner(
             var lookup = await systemStore.GetDatabaseByNameAsync(job.ProjectId, target.Name, ct);
             var reason = lookup switch
             {
+                DatabaseInfo db when !DatabaseReadiness.IsReady(db) => new SchemaRolloutItem(target.Name, SchemaRolloutStates.Blocked, [], DatabaseReadiness.Message),
                 DatabaseInfo db when !DatabaseRegions.AllowsRegion(db.Regions, config.Region) => Failed(target.Name),
                 DatabaseInfo db when db.Id == target.Id && db.CreatedAt == target.CreatedAt && Matches(db.Tenant, selector) => null,
                 DatabaseInfo or SystemNotFound => new SchemaRolloutItem(target.Name, SchemaRolloutStates.Blocked, [], "Database or schema binding changed."),

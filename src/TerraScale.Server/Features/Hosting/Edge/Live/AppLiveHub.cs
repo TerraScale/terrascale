@@ -189,7 +189,7 @@ public sealed class AppLiveHub : IDisposable
     {
         var shareKey = new AppLiveShareKey(
             request.Key.ProjectId,
-            request.Key.Name,
+            request.Key.Preview is { } preview ? $"{request.Key.Name}/{preview.Id}" : request.Key.Name,
             request.Tenant?.Id ?? string.Empty,
             spec.RenderExport,
             spec.Share!);
@@ -260,7 +260,7 @@ public sealed class AppLiveHub : IDisposable
                 _limiter,
                 _options,
                 _admission.Stopping);
-            candidate.Runner.Errors = ErrorsFor(request.Manifest);
+            candidate.Runner.Errors = request.Key.Preview is null ? ErrorsFor(request.Manifest) : null;
 
             var attached = candidate.Runner.Attach(targets, spec.Room, spec.GuestRoom);
             switch (attached)
