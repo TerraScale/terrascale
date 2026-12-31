@@ -570,6 +570,7 @@ async function runDatabaseLifecycle(root: string, nodes: ClusterNode[], step: St
     for (const each of nodes) {
       await eventually(`records on ${each.spec.name}`, 60_000, () => {
         const left = {
+          conflictedDeletes: countInSystem(each, "SELECT COUNT(*) AS n FROM _ts_dead_letters WHERE reason_code = 'db_newer_ops'"),
           pending: countInSystem(each, "SELECT COUNT(*) AS n FROM _ts_pending_db_deletes"),
           markers: countInSystem(each, "SELECT COUNT(*) AS n FROM _ts_db_tombstones"),
           deletes: countInSystem(each, "SELECT COUNT(*) AS n FROM _ts_oplog WHERE (collection = 'databases' AND kind = 'doc_delete') OR kind = 'db_delete'"),

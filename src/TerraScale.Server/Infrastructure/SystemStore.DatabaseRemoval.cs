@@ -63,8 +63,10 @@ public sealed partial class SystemStore
     internal async ValueTask<bool> DiscardLeftoverAsync(string projectId, string name, CancellationToken cancellationToken)
     {
         using var lease = await AcquireDatabaseLifecycleGateAsync(projectId, name, cancellationToken);
+        var key = ProjectDbKey(projectId, name);
         return await GetDatabaseByNameSlowAsync(projectId, name, cancellationToken) is SystemNotFound
-            && await engine.DiscardLocalCopyAsync(ProjectDbKey(projectId, name), static () => true, cancellationToken) is LocalCopyDiscarded;
+            && (!engine.DatabaseExists(key) || await engine.DiscardLocalCopyAsync(key, static () => true, cancellationToken) is LocalCopyDiscarded)
+            && await engine.ResolveDiscardedDeleteAsync(key, cancellationToken) is null;
     }
 
     private DatabaseDeleteOutcome AnnounceDatabaseRemoval(DatabaseInfo info)

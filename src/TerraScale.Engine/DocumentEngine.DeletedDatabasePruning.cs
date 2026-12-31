@@ -24,6 +24,10 @@ public sealed partial class DocumentEngine
         WHERE o.collection = '{OpLogKinds.DatabaseDeleteCollection}' AND o.kind = '{OpLogKinds.DatabaseDelete}'
           AND o.seq <= @horizon AND o.created_at < @cutoff
           AND NOT EXISTS (SELECT 1 FROM _ts_pending_db_deletes p WHERE p.database_key = json_extract(o.payload, '$.databaseKey'))
+          AND NOT EXISTS (
+              SELECT 1 FROM _ts_dead_letters d
+              WHERE d.letter_id = '{DeadLetterReasons.DatabaseNewerOps}:' || json_extract(o.payload, '$.databaseKey')
+                AND d.reason_code = '{DeadLetterReasons.DatabaseNewerOps}' AND d.hlc = o.hlc)
         ORDER BY o.seq ASC LIMIT @limit;
         """;
 

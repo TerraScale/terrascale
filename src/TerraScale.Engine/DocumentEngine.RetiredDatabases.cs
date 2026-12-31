@@ -279,12 +279,46 @@ public sealed partial class DocumentEngine
             var rows = await SqliteAdapter.QueryAsync(
                 conn,
                 transaction: null,
-                "SELECT database_key FROM _ts_db_tombstones WHERE deleted_at < @before;",
-                [("@before", QueryCompiler.FormatTimestamp(deletedBefore))],
-                static reader => reader.GetString(0),
+                """
+                SELECT t.database_key, EXISTS (
+                    SELECT 1 FROM _ts_dead_letters d
+                    WHERE d.letter_id = @prefix || t.database_key AND d.reason_code = @code AND d.hlc <= t.hlc)
+                FROM _ts_db_tombstones t WHERE t.deleted_at < @before;
+                """,
+                [("@before", QueryCompiler.FormatTimestamp(deletedBefore)), ("@prefix", DeadLetterReasons.DatabaseNewerOps + ":"), ("@code", DeadLetterReasons.DatabaseNewerOps)],
+                static reader => (Key: reader.GetString(0), Unresolved: reader.GetBoolean(1)),
                 cancellationToken).ConfigureAwait(false);
-            return rows is IReadOnlyList<string> keys ? [.. keys.Where(key => !_pendingRemoteDeletes.ContainsKey(key) && DatabaseExists(key))] : [];
+            return rows is IReadOnlyList<(string Key, bool Unresolved)> keys
+                ? [.. keys.Where(row => !_pendingRemoteDeletes.ContainsKey(row.Key) && (row.Unresolved || DatabaseExists(row.Key))).Select(row => row.Key)]
+                : [];
         }
+    }
+
+    public async ValueTask<StorageFailure?> ResolveDiscardedDeleteAsync(string databaseKey, CancellationToken cancellationToken)
+    {
+        if (!Identifiers.IsValidDatabaseKey(databaseKey) || IsPlatformDatabaseKey(databaseKey))
+        {
+            return new StorageFailure(InvalidDatabaseKey(databaseKey).Detail);
+        }
+
+        await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        if (DatabaseExists(databaseKey) || _pendingRemoteDeletes.ContainsKey(databaseKey))
+        {
+            return StorageFailure.Busy("The database has not finished retiring.");
+        }
+
+        return await WithSystemConnectionAsync(
+            async conn => MapReplicationWriteFailure(await SqliteAdapter.ExecuteAsync(
+                conn,
+                transaction: null,
+                """
+                DELETE FROM _ts_dead_letters
+                WHERE letter_id = @id AND reason_code = @code AND kind = @kind
+                  AND hlc <= (SELECT hlc FROM _ts_db_tombstones WHERE database_key = @key);
+                """,
+                [("@id", $"{DeadLetterReasons.DatabaseNewerOps}:{databaseKey}"), ("@code", DeadLetterReasons.DatabaseNewerOps), ("@kind", OpLogKinds.DatabaseDelete), ("@key", databaseKey)],
+                cancellationToken).ConfigureAwait(false)),
+            cancellationToken).ConfigureAwait(false);
     }
 
     public async ValueTask<StorageFailure?> SettleOwnDeleteAsync(string databaseKey, CancellationToken cancellationToken = default)
