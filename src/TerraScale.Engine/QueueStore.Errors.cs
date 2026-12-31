@@ -4,11 +4,7 @@ namespace TerraScale.Engine;
 
 internal readonly partial struct QueueStore
 {
-    private const string BrowseNewestDeadSql = """
-        SELECT seq,id,body,lane,attempt,created,due,lease,dead,last_error,dead_reason,attempt_limit,tenant FROM _ts_jobs
-        WHERE queue=?1 AND (dead=1 OR (lease IS NOT NULL AND attempt>=COALESCE(attempt_limit,?3) AND due<=?2))
-        ORDER BY due DESC,seq DESC LIMIT ?4
-        """;
+    private const string BrowseNewestDeadSql = $"{ExplicitDeadRows} UNION ALL {ExpiredDeadRows} ORDER BY due DESC,seq DESC LIMIT ?4";
 
     internal QueueOutcome ReadNewestDeadLetters(string queue, int limit)
     {

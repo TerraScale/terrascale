@@ -47,15 +47,22 @@ internal readonly partial struct QueueStore
         ORDER BY due,seq LIMIT ?4
         """;
 
-    private const string BrowseDeadSql = """
+    private const string ExplicitDeadRows = """
         SELECT seq,id,body,lane,attempt,created,due,lease,dead,last_error,dead_reason,attempt_limit,tenant FROM _ts_jobs
-        WHERE queue=?1 AND (dead=1 OR (lease IS NOT NULL AND attempt>=COALESCE(attempt_limit,?3) AND due<=?2))
-        ORDER BY due,seq LIMIT ?4
+        WHERE queue=?1 AND dead=1
         """;
 
-    private const string BrowseDeadPagedSql = """
+    private const string ExpiredDeadRows = """
         SELECT seq,id,body,lane,attempt,created,due,lease,dead,last_error,dead_reason,attempt_limit,tenant FROM _ts_jobs
-        WHERE queue=?1 AND (dead=1 OR (lease IS NOT NULL AND attempt>=COALESCE(attempt_limit,?3) AND due<=?2)) AND (due>?5 OR (due=?5 AND seq>?6))
+        WHERE queue=?1 AND dead=0 AND lease IS NOT NULL AND due<=?2 AND attempt>=COALESCE(attempt_limit,?3)
+        """;
+
+    private const string BrowseDeadSql = $"{ExplicitDeadRows} UNION ALL {ExpiredDeadRows} ORDER BY due,seq LIMIT ?4";
+
+    private const string BrowseDeadPagedSql = $"""
+        {ExplicitDeadRows} AND (due,seq)>(?5,?6)
+        UNION ALL
+        {ExpiredDeadRows} AND (due,seq)>(?5,?6)
         ORDER BY due,seq LIMIT ?4
         """;
 
