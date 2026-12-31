@@ -13,7 +13,7 @@ public sealed partial class StrongAuthority
 
     private static readonly TimeSpan ChangeWait = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan CatalogWait = TimeSpan.FromSeconds(5);
-    private static readonly TimeSpan FinishRunning = TimeSpan.FromMilliseconds(100);
+    private static readonly TimeSpan FinishRunning = TimeSpan.FromMilliseconds(300);
     private static readonly TimeSpan ChangePoll = TimeSpan.FromMilliseconds(20);
     private static readonly TimeSpan ChangeSettlesIn = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan ChangeSilentFor = TimeSpan.FromSeconds(20);
@@ -170,8 +170,12 @@ public sealed partial class StrongAuthority
                 continue;
             }
 
-            if ((_engine.DatabaseExists(engineKey) && await _replication.TrackLogLifeAsync(copy.Node, engineKey, copy.LogLife, cancellationToken).ConfigureAwait(false) is null)
-                || !await _replication.SyncQueueFromPeerAsync(copy.Node, engineKey, copy.LastSeq, request.RestoreEpoch, cancellationToken).ConfigureAwait(false))
+            if (await CopyApartAsync($"level\n{copy.Node}\n{engineKey}", token => LevelWithAsync(engineKey, copy, request.RestoreEpoch, token)).ConfigureAwait(false) is not { } copied)
+            {
+                return new StrongPeerAnswer(false, StrongReasons.Copying);
+            }
+
+            if (!copied.Ok || await LevelWithAsync(engineKey, copy, request.RestoreEpoch, cancellationToken).ConfigureAwait(false) is { Ok: false })
             {
                 return new StrongPeerAnswer(false, StrongReasons.NotSynced);
             }
@@ -198,6 +202,10 @@ public sealed partial class StrongAuthority
             return new StrongPeerAnswer(false, StrongReasons.Refused);
         }
     }
+
+    private async Task<StrongPeerAnswer> LevelWithAsync(string engineKey, StrongCopy copy, long restoreEpoch, CancellationToken cancellationToken) =>
+        new((!_engine.DatabaseExists(engineKey) || await _replication.TrackLogLifeAsync(copy.Node, engineKey, copy.LogLife, cancellationToken).ConfigureAwait(false) is not null)
+            && await _replication.SyncQueueFromPeerAsync(copy.Node, engineKey, copy.LastSeq, restoreEpoch, cancellationToken).ConfigureAwait(false));
 
     internal async ValueTask<StrongPeerAnswer> AcceptFinishAsync(StrongChangeRequest request, CancellationToken cancellationToken)
     {

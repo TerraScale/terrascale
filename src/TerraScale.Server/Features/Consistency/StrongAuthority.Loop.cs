@@ -198,6 +198,7 @@ public sealed partial class StrongAuthority
 
     private async ValueTask TickOwnerAsync(StrongDatabase state, CancellationToken cancellationToken)
     {
+        WatchCopy(state);
         if (state.HasBackup && (_replication.Retirement.Sealed || state.CannotStage))
         {
             await HandOffAsync(state, cancellationToken).ConfigureAwait(false);

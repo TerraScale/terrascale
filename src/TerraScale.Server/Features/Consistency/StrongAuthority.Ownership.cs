@@ -94,14 +94,14 @@ public sealed partial class StrongAuthority
                 if (!_engine.DatabaseExists(state.EngineKey)
                     && await _replication.CheckMayMakeFileAsync(state.EngineKey, cancellationToken).ConfigureAwait(false) is { } refused)
                 {
-                    LogTakeOverFailed(_logger, state.EngineKey, refused.Detail);
+                    LogTakeOverFailed(_logger, state.EngineKey, state.Mode, refused.Detail);
                     return null;
                 }
 
                 if (!_engine.DatabaseExists(state.EngineKey)
                     && await _engine.CreateEmptyDatabaseAsync(state.EngineKey, cancellationToken).ConfigureAwait(false) is StorageFailure failed)
                 {
-                    LogTakeOverFailed(_logger, state.EngineKey, failed.Detail);
+                    LogTakeOverFailed(_logger, state.EngineKey, state.Mode, failed.Detail);
                     return null;
                 }
             }
@@ -235,7 +235,7 @@ public sealed partial class StrongAuthority
                 state.Revision = other.Revision;
             }
 
-            LogTakeOverFailed(_logger, state.EngineKey, "another server changed the owner first, or the ownership store did not answer");
+            LogTakeOverFailed(_logger, state.EngineKey, state.Mode, "another server changed the owner first, or the ownership store did not answer");
             return false;
         }
 
@@ -266,7 +266,7 @@ public sealed partial class StrongAuthority
             if (log.Entry != current && log.Next != current && !IsUnfinishedJoin(log.Entry, current) && !IsJoinFromFormer(log.Entry, current)
                 && !(isFormer && log.Entry?.Term == current.FormerTerm && await HoldsAsync(state, log, current.FormerNeeds).ConfigureAwait(false)))
             {
-                LogTakeOverFailed(_logger, state.EngineKey, $"this server's copy belongs to term {log.Entry?.Term ?? 0}, not {current.Term}");
+                LogTakeOverFailed(_logger, state.EngineKey, state.Mode, $"this server's copy belongs to term {log.Entry?.Term ?? 0}, not {current.Term}");
                 return null;
             }
 
@@ -279,7 +279,7 @@ public sealed partial class StrongAuthority
             {
                 if (log.LastIndex < release.Index)
                 {
-                    LogTakeOverFailed(_logger, state.EngineKey, $"this server holds index {log.LastIndex}, and the owner committed {release.Index}");
+                    LogTakeOverFailed(_logger, state.EngineKey, state.Mode, $"this server holds index {log.LastIndex}, and the owner committed {release.Index}");
                     return null;
                 }
 
@@ -343,7 +343,7 @@ public sealed partial class StrongAuthority
             var log = LogOf(state);
             if (log.Entry != entry && log.Next != entry && !IsJoinFromFormer(log.Entry, entry))
             {
-                LogTakeOverFailed(_logger, state.EngineKey, "this server has no copy for the current term");
+                LogTakeOverFailed(_logger, state.EngineKey, state.Mode, "this server has no copy for the current term");
                 return false;
             }
 
@@ -364,7 +364,7 @@ public sealed partial class StrongAuthority
             {
                 if (await ApplyAsync(state, record).ConfigureAwait(false) is { } problem)
                 {
-                    LogTakeOverFailed(_logger, state.EngineKey, problem);
+                    LogTakeOverFailed(_logger, state.EngineKey, state.Mode, problem);
                     return false;
                 }
             }
@@ -432,7 +432,7 @@ public sealed partial class StrongAuthority
         state.SeeksSince = _time.GetTimestamp();
         Volatile.Write(ref state.SeeksCopy, state.Entry?.Backup is null);
         state.Serving = true;
-        LogServing(_logger, state.EngineKey, state.Entry?.Term ?? 0, state.Entry?.Backup ?? "none");
+        LogServing(_logger, state.EngineKey, state.Mode, state.Entry?.Term ?? 0, state.Entry?.Backup ?? "none");
     }
 
     private async ValueTask<bool> RecruitAsync(StrongDatabase state, Func<PeerDescriptor, bool> accepts, CancellationToken cancellationToken)
@@ -478,6 +478,12 @@ public sealed partial class StrongAuthority
 
     private async ValueTask<bool> PrepareBackupAsync(StrongDatabase state, PeerDescriptor peer, CancellationToken cancellationToken)
     {
+        if (!await ReadsAllOfAsync(state, peer).ConfigureAwait(false))
+        {
+            state.NoCopyReason = $"this server still reads the changes of {peer.Node}";
+            return false;
+        }
+
         var reread = false;
         if (await _engine.ReadLogLifeAsync(state.EngineKey, cancellationToken: cancellationToken).ConfigureAwait(false) is not long life)
         {
@@ -506,7 +512,7 @@ public sealed partial class StrongAuthority
             if (answer is not { Reason: StrongReasons.CursorAhead } ahead
                 || await _engine.SkipOpLogSequenceAsync(state.EngineKey, 0, ahead.Cursor, cancellationToken).ConfigureAwait(false) is not null)
             {
-                LogNoBackup(_logger, state.EngineKey, $"{peer.Node}: {answer?.Reason ?? "no answer"}");
+                state.NoCopyReason = $"{peer.Node}: {answer?.Reason ?? "no answer"}";
                 return false;
             }
 
@@ -578,7 +584,7 @@ public sealed partial class StrongAuthority
                 state.BackupSuspect = false;
                 state.BehindSince = 0;
                 Volatile.Write(ref state.AdoptingSince, 0);
-                LogServing(_logger, state.EngineKey, next.Term, peer.Node);
+                LogServing(_logger, state.EngineKey, state.Mode, next.Term, peer.Node);
                 return true;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

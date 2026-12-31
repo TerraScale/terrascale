@@ -19,6 +19,7 @@ internal sealed class StrongDatabase(string key, string engineKey, string projec
     public string DatabaseId { get; } = databaseId;
     public string Name { get; } = name;
     public string? Region { get; } = region;
+    public string Mode { get; } = region is null ? DatabaseConsistency.Strong : DatabaseConsistency.Regional;
     public long Epoch { get; } = epoch;
     public bool DeliversQueues { get; set; } = deliversQueues;
 
@@ -49,6 +50,9 @@ internal sealed class StrongDatabase(string key, string engineKey, string projec
 
     public bool SeeksCopy;
     public long SeeksSince;
+    public long NoCopySince;
+    public long NoCopyLoggedAt;
+    public string NoCopyReason = string.Empty;
     public bool Leased;
     public bool Proven;
     public int Ticking;

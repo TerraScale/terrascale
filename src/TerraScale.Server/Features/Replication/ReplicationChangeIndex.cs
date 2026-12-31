@@ -145,7 +145,7 @@ public sealed partial class ReplicationChangeIndex : IDisposable
                 }
             }
 
-            var sameCursors = SameCursors(entry.Cursors, cursors);
+            var sameCursors = entry.RereadAt > readAt || SameCursors(entry.Cursors, cursors);
             var sameOrigins = AdoptOrigins(entry, cold ? null : origins, cold || entry.RestoreEpoch != restoreEpoch || entry.Removed);
             if (entry.Held && !entry.Removed && entry.LastSeq == lastSeq && entry.MaxHlc == maxHlc
                 && entry.RestoreEpoch == restoreEpoch && entry.Cold == cold && sameCursors && sameOrigins)
@@ -187,6 +187,25 @@ public sealed partial class ReplicationChangeIndex : IDisposable
 
             entry.Cursors ??= new Dictionary<string, long>(StringComparer.Ordinal);
             entry.Cursors[node] = seq;
+        }
+
+        MarkDirty(entry);
+    }
+
+    public void NoteReread(string databaseKey, string node)
+    {
+        if (!_rows.TryGetValue(databaseKey, out var entry))
+        {
+            return;
+        }
+
+        lock (entry.Gate)
+        {
+            entry.RereadAt = Interlocked.Increment(ref _changes);
+            if (entry.Cursors?.Remove(node) != true)
+            {
+                return;
+            }
         }
 
         MarkDirty(entry);
@@ -568,6 +587,7 @@ public sealed partial class ReplicationChangeIndex : IDisposable
         public long Generation;
         public long ChangedAt;
         public long ReplacedAt;
+        public long RereadAt;
         public long CreatedAt;
         public bool Cold;
         public bool Held;

@@ -85,6 +85,12 @@ public sealed partial class ReplicationCoordinator
                 return true;
             }
         }
+
+        return await HoldsLogThroughAsync(databaseKey, originNode, minSeq, restoreEpoch, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async ValueTask<bool> HoldsLogThroughAsync(string databaseKey, string originNode, long minSeq, long restoreEpoch, CancellationToken cancellationToken)
+    {
         var local = await _engine.GetHeldReplicationSummaryAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         if (local is not DatabaseReplicationSummary summary || summary.RestoreEpoch != restoreEpoch)
         {
@@ -112,7 +118,8 @@ public sealed partial class ReplicationCoordinator
         await using var lease = await _pullGates.AcquireAsync($"{fromNode}\n{databaseKey}", cancellationToken).ConfigureAwait(false);
         return await _engine.TrackLogLifeAsync(databaseKey, fromNode, life, cancellationToken).ConfigureAwait(false) switch
         {
-            bool again => again,
+            true => ReadAgain(databaseKey, fromNode),
+            false => false,
             StorageFailure => null,
         };
     }
@@ -120,7 +127,14 @@ public sealed partial class ReplicationCoordinator
     public async ValueTask<bool> RereadPeerAsync(string fromNode, string databaseKey, CancellationToken cancellationToken)
     {
         await using var lease = await _pullGates.AcquireAsync($"{fromNode}\n{databaseKey}", cancellationToken).ConfigureAwait(false);
-        return await _engine.RereadPeerAsync(databaseKey, fromNode, cancellationToken).ConfigureAwait(false) is null;
+        return await _engine.RereadPeerAsync(databaseKey, fromNode, cancellationToken).ConfigureAwait(false) is null && ReadAgain(databaseKey, fromNode);
+    }
+
+    private bool ReadAgain(string databaseKey, string fromNode)
+    {
+        _index.NoteReread(databaseKey, fromNode);
+        RequestCatchUp(databaseKey);
+        return true;
     }
 
     public async ValueTask ReadLogAsync(string fromNode, string databaseKey, CancellationToken cancellationToken)
@@ -135,7 +149,7 @@ public sealed partial class ReplicationCoordinator
 
     public async ValueTask<bool> SyncQueueFromPeerAsync(string fromNode, string databaseKey, long minSeq, long restoreEpoch, CancellationToken cancellationToken)
     {
-        if (await HasQueueSeqAsync(databaseKey, fromNode, minSeq, restoreEpoch, cancellationToken).ConfigureAwait(false))
+        if (await HoldsLogThroughAsync(databaseKey, fromNode, minSeq, restoreEpoch, cancellationToken).ConfigureAwait(false))
         {
             return true;
         }
@@ -148,7 +162,7 @@ public sealed partial class ReplicationCoordinator
         {
             return false;
         }
-        return await HasQueueSeqAsync(databaseKey, fromNode, minSeq, restoreEpoch, cancellationToken).ConfigureAwait(false);
+        return await HoldsLogThroughAsync(databaseKey, fromNode, minSeq, restoreEpoch, cancellationToken).ConfigureAwait(false);
     }
 
     public async ValueTask<bool> PullQueueGapsFromPeerAsync(string fromNode, string databaseKey, CancellationToken cancellationToken)

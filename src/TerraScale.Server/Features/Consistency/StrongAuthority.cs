@@ -347,7 +347,7 @@ public sealed partial class StrongAuthority : IStrongCommits, IServerInitializer
         state.Serving = false;
         state.Leased = false;
         state.Proven = false;
-        LogSteppedDown(_logger, state.EngineKey, state.Entry?.Term ?? 0, reason);
+        LogSteppedDown(_logger, state.EngineKey, state.Mode, state.Entry?.Term ?? 0, reason);
     }
 
     private void BeginStop()
@@ -369,23 +369,20 @@ public sealed partial class StrongAuthority : IStrongCommits, IServerInitializer
         return separator > 2 && separator < databaseKey.Length - 1 ? (databaseKey[2..separator], databaseKey[(separator + 1)..]) : null;
     }
 
-    [LoggerMessage(7601, LogLevel.Information, "Strong database {DatabaseKey} is served here at term {Term} with backup {Backup}")]
-    private static partial void LogServing(ILogger logger, string databaseKey, long term, string backup);
+    [LoggerMessage(7601, LogLevel.Information, "Database {DatabaseKey} ({Mode}) is served here at term {Term} with backup {Backup}")]
+    private static partial void LogServing(ILogger logger, string databaseKey, string mode, long term, string backup);
 
-    [LoggerMessage(7602, LogLevel.Warning, "Strong database {DatabaseKey} stopped being served here at term {Term}: {Reason}")]
-    private static partial void LogSteppedDown(ILogger logger, string databaseKey, long term, string reason);
+    [LoggerMessage(7602, LogLevel.Warning, "Database {DatabaseKey} ({Mode}) stopped being served here at term {Term}: {Reason}")]
+    private static partial void LogSteppedDown(ILogger logger, string databaseKey, string mode, long term, string reason);
 
-    [LoggerMessage(7603, LogLevel.Warning, "Strong database {DatabaseKey} could not be taken over: {Reason}")]
-    private static partial void LogTakeOverFailed(ILogger logger, string databaseKey, string reason);
+    [LoggerMessage(7603, LogLevel.Warning, "Database {DatabaseKey} ({Mode}) could not be taken over: {Reason}")]
+    private static partial void LogTakeOverFailed(ILogger logger, string databaseKey, string mode, string reason);
 
     [LoggerMessage(7604, LogLevel.Warning, "Strong consistency storage failed during {Step}: {Reason}")]
     private static partial void LogStoreFault(ILogger logger, string step, string reason);
 
-    [LoggerMessage(7605, LogLevel.Warning, "Some strong databases were not handed to another server before this one stopped")]
+    [LoggerMessage(7605, LogLevel.Warning, "Some regional or strong databases were not handed to another server before this one stopped")]
     private static partial void LogHandoffUnfinished(ILogger logger);
-
-    [LoggerMessage(7606, LogLevel.Warning, "Strong database {DatabaseKey} has no backup server; writes wait for one: {Reason}")]
-    private static partial void LogNoBackup(ILogger logger, string databaseKey, string reason);
 
     [LoggerMessage(7607, LogLevel.Error, "Strong consistency maintenance failed for {DatabaseKey}")]
     private static partial void LogTickFailed(ILogger logger, string databaseKey, Exception exception);

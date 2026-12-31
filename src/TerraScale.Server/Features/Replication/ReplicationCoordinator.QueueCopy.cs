@@ -6,7 +6,14 @@ namespace TerraScale.Server.Features.Replication;
 
 public sealed partial class ReplicationCoordinator
 {
-    private readonly ConcurrentDictionary<string, string> _queueCopyFailures = new(StringComparer.Ordinal);
+    private static readonly TimeSpan MaxQueueCopyDelay = TimeSpan.FromMinutes(1);
+    private static readonly TimeSpan QueueCopyLogEvery = TimeSpan.FromMinutes(10);
+
+    private readonly ConcurrentDictionary<string, QueueCopyFailure> _queueCopyFailures = new(StringComparer.Ordinal);
+
+    private sealed record QueueCopyFailure(string Reason, int Attempts, DateTimeOffset NotBefore, DateTimeOffset LoggedAt);
+
+    private static string QueueCopyKey(PeerDescriptor peer, string databaseKey) => $"{peer.Node}\n{databaseKey}";
 
     private async ValueTask<PullStep?> CopyQueuesAsync(
         PeerDescriptor peer,
@@ -19,6 +26,11 @@ public sealed partial class ReplicationCoordinator
         if (known is long through && through >= response.QueueCompactedThrough)
         {
             return null;
+        }
+
+        if (_queueCopyFailures.TryGetValue(QueueCopyKey(peer, databaseKey), out var failure) && _timeProvider.GetUtcNow() < failure.NotBefore)
+        {
+            return PullStep.Stopped(since);
         }
 
         var path = Path.Combine(_config.TempDirectory, $"{databaseKey}.{Ulid.NewUlid(_timeProvider.GetUtcNow())}.snapshot");
@@ -71,7 +83,7 @@ public sealed partial class ReplicationCoordinator
         switch (taken)
         {
             case QueuesTaken done:
-                _queueCopyFailures.TryRemove(databaseKey, out _);
+                _queueCopyFailures.TryRemove(QueueCopyKey(peer, databaseKey), out _);
                 LogQueuesCopied(_logger, done.Queues, databaseKey, peer.Node);
                 return null;
             case QueueChangesUnseen unseen:
@@ -85,10 +97,16 @@ public sealed partial class ReplicationCoordinator
 
     private PullStep QueuesNotCopied(PeerDescriptor peer, string databaseKey, long since, string reason)
     {
-        if (!_queueCopyFailures.TryGetValue(databaseKey, out var known) || !string.Equals(known, reason, StringComparison.Ordinal))
+        var now = _timeProvider.GetUtcNow();
+        var key = QueueCopyKey(peer, databaseKey);
+        var known = _queueCopyFailures.GetValueOrDefault(key);
+        var attempts = (known?.Attempts ?? 0) + 1;
+        var logs = known is null || !string.Equals(known.Reason, reason, StringComparison.Ordinal) || now - known.LoggedAt >= QueueCopyLogEvery;
+        var delay = TimeSpan.FromSeconds(Math.Min(MaxQueueCopyDelay.TotalSeconds, Math.Pow(2, Math.Min(attempts, 10))));
+        _queueCopyFailures[key] = new QueueCopyFailure(reason, attempts, now + delay, logs ? now : known!.LoggedAt);
+        if (logs)
         {
-            _queueCopyFailures[databaseKey] = reason;
-            LogQueuesNotCopied(_logger, databaseKey, peer.Node, reason);
+            LogQueuesNotCopied(_logger, databaseKey, peer.Node, reason, attempts);
         }
 
         return PullStep.Stopped(since);
@@ -97,6 +115,6 @@ public sealed partial class ReplicationCoordinator
     [LoggerMessage(EventId = 7187, Level = LogLevel.Information, Message = "Copied {Queues} newer queue(s) of {DatabaseKey} from {PeerNode}, whose change log no longer holds every queue change since this server last read it")]
     private static partial void LogQueuesCopied(ILogger logger, int queues, string databaseKey, string peerNode);
 
-    [LoggerMessage(EventId = 7188, Level = LogLevel.Error, Message = "{DatabaseKey} cannot catch up from {PeerNode}, because its queues could not be copied: {Reason}. This server keeps answering with old data for it and tries again")]
-    private static partial void LogQueuesNotCopied(ILogger logger, string databaseKey, string peerNode, string reason);
+    [LoggerMessage(EventId = 7188, Level = LogLevel.Error, Message = "{DatabaseKey} cannot catch up from {PeerNode}, because its queues could not be copied: {Reason} (attempt {Attempt}). This server keeps answering with old data for it and tries again")]
+    private static partial void LogQueuesNotCopied(ILogger logger, string databaseKey, string peerNode, string reason, int attempt);
 }

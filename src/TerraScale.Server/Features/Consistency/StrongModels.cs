@@ -100,6 +100,7 @@ internal static class StrongReasons
     public const string Gap = "gap";
     public const string CursorAhead = "cursor_ahead";
     public const string NotSynced = "not_synced";
+    public const string Copying = "copying";
     public const string Refused = "refused";
     public const string Behind = "behind";
 }

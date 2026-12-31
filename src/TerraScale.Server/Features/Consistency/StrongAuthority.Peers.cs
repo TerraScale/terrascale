@@ -187,11 +187,63 @@ public sealed partial class StrongAuthority
             return new StrongPeerAnswer(false, StrongReasons.Refused);
         }
 
-        if (await ResolveAsync(next, cancellationToken).ConfigureAwait(false) is not { } state || !AllowsHere(state) || state.Serving)
+        if (await ResolveAsync(next, cancellationToken).ConfigureAwait(false) is not { } state || !AllowsHere(state))
         {
             return new StrongPeerAnswer(false, StrongReasons.Refused);
         }
 
+        if (state.Serving && next.Term > (state.Entry?.Term ?? 0))
+        {
+            await RefreshAsync(state, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (state.Serving)
+        {
+            return new StrongPeerAnswer(false, StrongReasons.Refused);
+        }
+
+        if (request.Join)
+        {
+            return await AcceptJoinAsync(state, request, cancellationToken).ConfigureAwait(false);
+        }
+
+        return await CopyApartAsync($"sync\n{next.Owner}\n{state.EngineKey}", token => CatchUpWithAsync(state, request, token)).ConfigureAwait(false) switch
+        {
+            null => new StrongPeerAnswer(false, StrongReasons.Copying),
+            { Ok: false } refused => refused,
+            _ => await _engine.ReadLogLifeAsync(state.EngineKey, cancellationToken: cancellationToken).ConfigureAwait(false) is long life
+                ? new StrongPeerAnswer(true, LogLife: life)
+                : new StrongPeerAnswer(false, StrongReasons.Refused),
+        };
+    }
+
+    private async ValueTask<StrongPeerAnswer> AcceptJoinAsync(StrongDatabase state, StrongSyncRequest request, CancellationToken cancellationToken)
+    {
+        if (await CatchUpWithAsync(state, request, cancellationToken).ConfigureAwait(false) is { Ok: false } refused)
+        {
+            return refused;
+        }
+
+        if (!await state.Transition.WaitAsync(JoinWait, cancellationToken).ConfigureAwait(false))
+        {
+            return new StrongPeerAnswer(false, StrongReasons.Refused);
+        }
+
+        try
+        {
+            return state.Serving
+                ? new StrongPeerAnswer(false, StrongReasons.Refused)
+                : await JoinAsync(state, request, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            state.Transition.Release();
+        }
+    }
+
+    private async Task<StrongPeerAnswer> CatchUpWithAsync(StrongDatabase state, StrongSyncRequest request, CancellationToken cancellationToken)
+    {
+        var next = request.Next;
         var held = _engine.DatabaseExists(state.EngineKey);
         if (held && await _replication.TrackLogLifeAsync(next.Owner, state.EngineKey, request.LogLife, cancellationToken).ConfigureAwait(false) is null)
         {
@@ -230,32 +282,11 @@ public sealed partial class StrongAuthority
 
         if (!await HasNothingOpenAsync(state.EngineKey, state.Region, request.RestoreEpoch, cancellationToken).ConfigureAwait(false))
         {
-            LogTakeOverFailed(_logger, state.EngineKey, "operations of this group still wait here, so this server cannot be the second copy yet");
+            LogTakeOverFailed(_logger, state.EngineKey, state.Mode, "operations of this group still wait here, so this server cannot be the second copy yet");
             return new StrongPeerAnswer(false, StrongReasons.NotSynced);
         }
 
-        if (!request.Join)
-        {
-            return await _engine.ReadLogLifeAsync(state.EngineKey, cancellationToken: cancellationToken).ConfigureAwait(false) is long life
-                ? new StrongPeerAnswer(true, LogLife: life)
-                : new StrongPeerAnswer(false, StrongReasons.Refused);
-        }
-
-        if (!await state.Transition.WaitAsync(JoinWait, cancellationToken).ConfigureAwait(false))
-        {
-            return new StrongPeerAnswer(false, StrongReasons.Refused);
-        }
-
-        try
-        {
-            return state.Serving
-                ? new StrongPeerAnswer(false, StrongReasons.Refused)
-                : await JoinAsync(state, request, cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            state.Transition.Release();
-        }
+        return new StrongPeerAnswer(true);
     }
 
     private async ValueTask<bool> HasNothingOpenAsync(string engineKey, string? region, long restoreEpoch, CancellationToken cancellationToken)

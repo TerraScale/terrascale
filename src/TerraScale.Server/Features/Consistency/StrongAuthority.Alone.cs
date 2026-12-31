@@ -105,9 +105,9 @@ public sealed partial class StrongAuthority
         state.BackupSuspect = false;
         state.BackupDownSince = 0;
         state.BehindSince = 0;
-        LogAlone(_logger, state.EngineKey, entry.Term);
+        LogAlone(_logger, state.EngineKey, state.Mode, entry.Term);
     }
 
-    [LoggerMessage(7608, LogLevel.Warning, "Strong database {DatabaseKey} continues on this server alone at term {Term}; the next server that catches up becomes its second copy")]
-    private static partial void LogAlone(ILogger logger, string databaseKey, long term);
+    [LoggerMessage(7608, LogLevel.Warning, "Database {DatabaseKey} ({Mode}) continues on this server alone at term {Term}; the next server that catches up becomes its second copy")]
+    private static partial void LogAlone(ILogger logger, string databaseKey, string mode, long term);
 }
