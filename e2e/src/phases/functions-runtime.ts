@@ -8,7 +8,7 @@ import { ClusterNode } from "../cluster.ts";
 import type { Context } from "../context.ts";
 import { expectJson, HttpClient } from "../http.ts";
 import type { Step } from "../runner.ts";
-import { reservePorts, resolveDotnetRoot, resolveServerBinary } from "../server.ts";
+import { reservePorts, resolveDotnetRoot, resolveServerBinary, startLimitMs } from "../server.ts";
 import { createTenant, type Tenant } from "../tenant.ts";
 import { activate, allowFunctions, call, callWhenAdmitted, deployReady, roundTripHandlers, runnerOf, signInByMail, startFunctionsNode } from "../functions.ts";
 
@@ -133,11 +133,11 @@ export async function functionsRuntimePhase(_ctx: Context, step: Step): Promise<
     await node.stop();
     node = nodeWith(runnerPath);
     node.start();
-    await node.waitReady(60_000);
+    await node.waitReady(startLimitMs);
   };
   try {
     node.start();
-    await node.waitReady(60_000);
+    await node.waitReady(startLimitMs);
     const { projectId, key: token } = await createTenant(http, "functions", "main");
     const base = `/projects/${projectId}/databases/main`;
     expectJson(await http.post(`${base}/collections`, { name: "notes", mode: "Schemaless" }, { token }), 201, "create notes");

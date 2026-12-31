@@ -7,7 +7,7 @@ import { ClusterNode } from "./cluster.ts";
 import { expectJson, expectStatus, HttpClient, type HttpResponse } from "./http.ts";
 import { linkToken, waitForMail } from "./mail.ts";
 import type { Tenant } from "./tenant.ts";
-import { reservePorts, resolveDotnetRoot, resolveServerBinary, serverLimits } from "./server.ts";
+import { reservePorts, resolveDotnetRoot, resolveServerBinary, serverLimits, startLimitMs } from "./server.ts";
 
 const repoRoot = path.resolve(import.meta.dirname, "..", "..");
 const runnerDir = path.join(repoRoot, "src", "TerraScale.Functions.Runner", "bin", "Release", "net11.0");
@@ -116,7 +116,7 @@ export async function startFunctionsNode(name: string, extraEnv: Readonly<Record
   node.start();
   const internal = new HttpClient(str(node.internalUrl, "internal url"));
   try {
-    await node.waitReady(60_000);
+    await node.waitReady(startLimitMs);
     await until("functions to be ready", 120_000, async () => {
       const metrics = expectJson(await internal.get("/internal/metrics", { headers: { "x-terrascale-peer-secret": peerSecret } }), 200, "metrics");
       const pool = metrics["functions"] as JsonObject | undefined;

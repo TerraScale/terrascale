@@ -9,7 +9,7 @@ import { expectJson, expectStatus, HttpClient } from "../http.ts";
 import { waitForMail, type CapturedMail } from "../mail.ts";
 import type { Step } from "../runner.ts";
 import { upgradeToPro } from "./files-billing.ts";
-import { serverLimits, PLATFORM_OWNER_EMAIL, reservePorts, resolveDotnetRoot, resolveServerBinary } from "../server.ts";
+import { serverLimits, PLATFORM_OWNER_EMAIL, reservePorts, resolveDotnetRoot, resolveServerBinary, startLimitMs } from "../server.ts";
 import { SseStream } from "../sse.ts";
 
 const password = "correct-horse-battery-staple";
@@ -107,13 +107,13 @@ async function runTransfer(root: string, nodes: ClusterNode[], step: Step): Prom
   const startGru = async (extra: Record<string, string>): Promise<void> => {
     n1 = makeNode("gru-1", "gru", p1, i1, extra);
     n1.start();
-    await n1.waitReady(30_000);
+    await n1.waitReady(startLimitMs);
   };
   const restartFra = async (extra: Record<string, string>): Promise<void> => {
     await n2.stop();
     n2 = makeNode("fra-1", "fra", p2, i2, extra);
     n2.start();
-    await n2.waitReady(30_000);
+    await n2.waitReady(startLimitMs);
   };
 
   const register = async (http: HttpClient, label: string): Promise<Account> => {
@@ -133,7 +133,7 @@ async function runTransfer(root: string, nodes: ClusterNode[], step: Step): Prom
   await step("boot a 2-node cluster with gru-1 deciding project changes", async () => {
     n1.start();
     n2.start();
-    await Promise.all([n1.waitReady(30_000), n2.waitReady(30_000)]);
+    await Promise.all([n1.waitReady(startLimitMs), n2.waitReady(startLimitMs)]);
   });
 
   let sender: Account | undefined;
