@@ -82,7 +82,9 @@ public sealed class GetReplicationSnapshotEndpoint(
         var destination = Path.Combine(config.TempDirectory, $"{databaseKey}.{Ulid.NewUlid(timeProvider.GetUtcNow())}.export");
         try
         {
-            var exported = await engine.ExportSnapshotAsync(databaseKey, destination, durable: false, cancellationToken);
+            var exported = HttpContext.Request.Query["scope"] == "queues"
+                ? await engine.ExportQueueSnapshotAsync(databaseKey, destination, cancellationToken)
+                : await engine.ExportSnapshotAsync(databaseKey, destination, durable: false, cancellationToken);
             return exported switch
             {
                 SnapshotExported snapshot => Stream(snapshot),

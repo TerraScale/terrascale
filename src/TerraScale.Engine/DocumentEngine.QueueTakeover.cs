@@ -114,6 +114,18 @@ public sealed partial class DocumentEngine
                 return StorageFailure.Busy($"Database '{databaseKey}' is not on this server any more.");
             }
 
+            var tombstone = await SnapshotPredatesTombstoneAsync(databaseKey, copyPath, cancellationToken).ConfigureAwait(false);
+            if (tombstone is not bool predates || predates)
+            {
+                return tombstone is StorageFailure unread ? unread : StorageFailure.Busy("The queue snapshot predates a database deletion.");
+            }
+
+            var local = await ReadLocalLastSeqAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+            if (local is not long lastSeq || lastSeq == 0)
+            {
+                return local is StorageFailure failure ? failure : StorageFailure.Busy("The database needs a full snapshot.");
+            }
+
             taken = await SqliteAdapter.OpenDirectAsync(DatabasePath(databaseKey), cancellationToken).ConfigureAwait(false) switch
             {
                 SqliteConnection conn => await TakeFromCopyAsync(conn, copyPath, peerNode, restoreEpoch, through, cancellationToken).ConfigureAwait(false),

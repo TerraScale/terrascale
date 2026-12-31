@@ -169,6 +169,15 @@ async function runQueueCatchUp(root: string, ports: readonly number[], nodes: Cl
       expectStatus(direct, 200, `${node(owner).spec.name} serves the queue of ${database}`);
     }
     await same("all servers equal at the start");
+    const key = path.basename(findDatabaseFile(node(0).spec.dataDir, `_${databases[0]}.db`), ".db");
+    const snapshot = await fetch(`http://127.0.0.1:${port(10)}/internal/replication/snapshot/${key}?scope=queues`, {
+      headers: { "x-terrascale-peer-secret": shared.TS_PEER_SECRET, "x-terrascale-peer-node": "fra-1", "x-terrascale-platform-layout": "split", "accept-encoding": "identity" },
+    });
+    equal(snapshot.status, 200, "queue snapshot");
+    const copy = path.join(root, "queues.snapshot");
+    fs.writeFileSync(copy, new Uint8Array(await snapshot.arrayBuffer()));
+    equal(sqliteQuery(copy, "SELECT COUNT(*) FROM sqlite_schema WHERE name='col_o';"), "0", "queue catch-up leaves documents out");
+    equal(sqliteQuery(copy, jobRows), rows(0, databases[0], jobRows), "queue snapshot keeps the jobs");
     ok(oldChanges.length >= 4, "the first queue changes");
   });
 

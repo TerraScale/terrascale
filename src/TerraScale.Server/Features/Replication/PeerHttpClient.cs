@@ -260,9 +260,9 @@ public sealed partial class PeerHttpClient : IDisposable
         }
     }
 
-    public async ValueTask<SnapshotDownloadOutcome> DownloadSnapshotAsync(PeerDescriptor peer, string databaseKey, string destinationFilePath, CancellationToken cancellationToken)
+    public async ValueTask<SnapshotDownloadOutcome> DownloadSnapshotAsync(PeerDescriptor peer, string databaseKey, string destinationFilePath, CancellationToken cancellationToken, bool queuesOnly = false)
     {
-        var outcome = await SendSnapshotDownloadAsync(peer, databaseKey, destinationFilePath, cancellationToken);
+        var outcome = await SendSnapshotDownloadAsync(peer, databaseKey, destinationFilePath, queuesOnly, cancellationToken);
         NoteAnswer(peer, outcome switch
         {
             SnapshotDownloaded => true,
@@ -272,7 +272,7 @@ public sealed partial class PeerHttpClient : IDisposable
         return outcome;
     }
 
-    private async ValueTask<SnapshotDownloadOutcome> SendSnapshotDownloadAsync(PeerDescriptor peer, string databaseKey, string destinationFilePath, CancellationToken cancellationToken)
+    private async ValueTask<SnapshotDownloadOutcome> SendSnapshotDownloadAsync(PeerDescriptor peer, string databaseKey, string destinationFilePath, bool queuesOnly, CancellationToken cancellationToken)
     {
         var started = _timeProvider.GetTimestamp();
         using var timeout = new CancellationTokenSource(_config.TransferTimeout, _timeProvider);
@@ -280,7 +280,8 @@ public sealed partial class PeerHttpClient : IDisposable
         var token = linked.Token;
         try
         {
-            using var message = CreateRequest(HttpMethod.Get, peer, $"internal/replication/snapshot/{Uri.EscapeDataString(databaseKey)}");
+            var scope = queuesOnly ? "?scope=queues" : string.Empty;
+            using var message = CreateRequest(HttpMethod.Get, peer, $"internal/replication/snapshot/{Uri.EscapeDataString(databaseKey)}{scope}");
             using var response = await _http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, token);
             if (!response.IsSuccessStatusCode)
             {

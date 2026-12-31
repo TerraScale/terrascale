@@ -34,13 +34,20 @@ public sealed partial class ReplicationCoordinator
         }
 
         var path = Path.Combine(_config.TempDirectory, $"{databaseKey}.{Ulid.NewUlid(_timeProvider.GetUtcNow())}.snapshot");
-        var downloaded = await _client.DownloadSnapshotAsync(peer, databaseKey, path, cancellationToken);
+        var summary = await _engine.GetHeldReplicationSummaryAsync(databaseKey, cancellationToken);
+        if (summary is StorageFailure unavailable)
+        {
+            return QueuesNotCopied(peer, databaseKey, since, unavailable.Detail);
+        }
+
+        var queuesOnly = summary is DatabaseReplicationSummary { LastSeq: > 0 };
+        var downloaded = await _client.DownloadSnapshotAsync(peer, databaseKey, path, cancellationToken, queuesOnly);
         switch (downloaded)
         {
             case SnapshotDownloaded file:
                 try
                 {
-                    return await TakeQueuesAsync(peer, databaseKey, since, response, file.FilePath, cancellationToken);
+                    return await TakeQueuesAsync(peer, databaseKey, since, response, file.FilePath, queuesOnly, cancellationToken);
                 }
                 finally
                 {
@@ -64,19 +71,23 @@ public sealed partial class ReplicationCoordinator
         long since,
         ReplicationPullResponse response,
         string path,
+        bool queuesOnly,
         CancellationToken cancellationToken)
     {
-        switch (await _engine.ImportSnapshotAsync(databaseKey, path, peer.Node, cancellationToken))
+        if (!queuesOnly)
         {
-            case SnapshotImported imported:
-                Pulse(databaseKey);
-                return new PullStep(imported.LastSeq, Continue: false, CaughtUp: true, response.OriginMaxHlc ?? -1, response.Exists == true);
-            case SnapshotImportRejected { LocalLastSeq: > 0 }:
-                break;
-            case SnapshotImportRejected:
-                return PullStep.Stopped(since);
-            case StorageFailure failure:
-                return QueuesNotCopied(peer, databaseKey, since, failure.Detail);
+            switch (await _engine.ImportSnapshotAsync(databaseKey, path, peer.Node, cancellationToken))
+            {
+                case SnapshotImported imported:
+                    Pulse(databaseKey);
+                    return new PullStep(imported.LastSeq, Continue: false, CaughtUp: true, response.OriginMaxHlc ?? -1, response.Exists == true);
+                case SnapshotImportRejected { LocalLastSeq: > 0 }:
+                    break;
+                case SnapshotImportRejected:
+                    return PullStep.Stopped(since);
+                case StorageFailure failure:
+                    return QueuesNotCopied(peer, databaseKey, since, failure.Detail);
+            }
         }
 
         var taken = await _engine.TakeNewerQueuesAsync(databaseKey, path, peer.Node, response.RestoreEpoch, response.QueueCompactedThrough, cancellationToken);
