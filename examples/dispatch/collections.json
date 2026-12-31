@@ -1,0 +1,19 @@
+{
+  "collections": [
+    {"name": "restaurants", "mode": "Schemaless"},
+    {"name": "couriers", "mode": "Schemaless"},
+    {
+      "name": "orders",
+      "mode": "Hybrid",
+      "fields": [
+        {"name": "restaurant", "type": "Ref", "refCollection": "restaurants"},
+        {"name": "courier", "type": "Ref", "refCollection": "couriers"}
+      ],
+      "relations": [
+        {"name": "kitchen", "localField": "restaurant", "targetCollection": "restaurants", "targetField": "id"},
+        {"name": "rider", "localField": "courier", "targetCollection": "couriers", "targetField": "id"}
+      ]
+    }
+  ],
+  "skipExisting": true
+}

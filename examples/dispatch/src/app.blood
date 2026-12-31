@@ -1,0 +1,162 @@
+namespace dispatch
+@derive(std.Json)
+struct Include {relation:str}
+@derive(std.Json)
+struct Place {name:str,dish:str,price:u64}
+@derive(std.Json)
+struct Rider {name:str}
+@derive(std.Json)
+struct Step {at:u64,source:str}
+@derive(std.Json)
+struct Order {
+ restaurant:str
+ courier:str
+ destination:u64
+ placed:u64
+ stage:u64=0
+ duration:u64
+ trace:Vec<Step> = []
+ proof:str=""
+}
+@derive(std.Json)
+pub struct Move {pub id:str,pub stage:u64}
+@derive(std.Json)
+struct Board {
+ orders:terrascale.Page<Order>
+ restaurants:terrascale.Page<Place>
+ couriers:terrascale.Page<Rider>
+ now:u64
+}
+fn orders() -> terrascale.Collection<Order> {terrascale.collection<Order>("orders")}
+fn places() -> terrascale.Collection<Place> {terrascale.collection<Place>("restaurants")}
+fn riders() -> terrascale.Collection<Rider> {terrascale.collection<Rider>("couriers")}
+fn queue() -> terrascale.Queue<str> {terrascale.Queue<str>{name:"dispatch_orders"}}
+fn files() -> terrascale.Files {terrascale.Files{bucket:"files"}}
+fn catalog() needs {terrascale.Host} fails {terrascale.Error} {
+ if places().find("p2")?.is_some() {return}
+ let names=["Lia","Theo","Nina","João","Maya","Rui"]
+ for i in 0..6 {let _saved=riders().upsert("r$i",Rider{name:names[i].clone()})?}
+ let menu=[Place{name:"Forno Alto",dish:"Margherita",price:42},Place{name:"Nori Bar",dish:"Salmon donburi",price:54},Place{name:"Pão & Brasa",dish:"Smash burger",price:36}]
+ for i in 0..3 {let _saved=places().upsert("p$i",menu[i])?}
+}
+fn notify() needs {terrascale.Host} fails {terrascale.Error} {
+ let _sent=terrascale.realtime_publish(terrascale.RealtimePublishRequest{room:"fleet",event:"changed"},[])?
+}
+fn marker() -> str needs {terrascale.Host} {
+ "<i hidden id='pulse' data-clock='${terrascale.now()}'></i>"
+}
+pub fn render(event:terrascale.LiveEvent) -> terrascale.LiveOutput needs {terrascale.Host} fails {terrascale.Error} {
+ terrascale.elements(marker())
+}
+fn advance(id:str,stage:u64,source:str,proof:str) -> bool needs {terrascale.Host} fails {terrascale.Error} {
+ let .Some(row)=orders().find(id)? else {return false}
+ let o=row.data
+ if o.stage==stage && stage<4 {
+  if !proof.is_empty() {
+   let key="proof/$id.jpg"
+   let bytes=std.enc.base64_decode_vec(proof,.Standard) ?? []
+   if bytes.len()<4 || bytes.len()>120000 || bytes[0]!=255 || bytes[1]!=216 {return false}
+   let _stored=files().put(key,"image/jpeg",bytes.view_of())?
+   o.proof=move key
+  }
+  o.stage+=1
+  o.trace.push(Step{at:terrascale.now(),source:source.clone()})
+  let _saved=orders().update(id,o,.Some(row.updated_at.clone()))?
+ } else if source=="Courier" || source=="Restaurant" || o.stage!=stage+1 {return false}
+ if o.stage<4 {
+  let seconds=if id.starts_with("sim") && o.stage<3 {4u64} else if o.stage==1 {16u64} else if o.stage==2 {12u64} else {o.duration}
+  let _job=terrascale.schedule(Move{id:id.clone(),stage:o.stage},seconds,"ride-$id-${o.stage}")?
+ }
+ notify()?
+ true
+}
+pub fn on_queue_message(event:terrascale.QueueEvent<str>) -> terrascale.Done needs {terrascale.Host} fails {terrascale.Error} {
+ let _ok=advance(event.payload,0,"Queue · ${event.id} · attempt ${event.attempt}","")?
+ terrascale.Done{}
+}
+pub fn on_job(event:terrascale.JobEvent<Move>) -> terrascale.Done needs {terrascale.Host} fails {terrascale.Error} {
+ let _ok=advance(event.payload.id,event.payload.stage,"Scheduled job · ${event.id}","")?
+ terrascale.Done{}
+}
+fn create(id:str,p:u64,d:u64,r:u64,source:str) needs {terrascale.Host} fails {terrascale.Error} {
+ let now=terrascale.now()
+ let o=Order{restaurant:"p$p",courier:"r$r",destination:d,placed:now,duration:32+r*6,trace:[Step{at:now,source:source.clone()}]}
+ let _row=orders().insert(o,.Some(id.clone()))?
+ let _sent=queue().send(id,.Some(id.clone()))?
+}
+pub fn on_cron(event:terrascale.CronEvent) -> terrascale.Done needs {terrascale.Host} fails {terrascale.Error} {
+ let old=terrascale.lt("placed",terrascale.now()-900000)?
+ let rows=orders().query().filter(old)?.limit(100).run()?
+ for row in rows.items {
+  if !row.data.proof.is_empty() {let _deleted=files().delete(row.data.proof)?}
+  let _removed=orders().delete(row.id)?
+ }
+ if !rows.items.is_empty() {notify()?}
+ terrascale.Done{}
+}
+fn route(req:terrascale.Request) -> terrascale.Response needs {terrascale.Host} fails {terrascale.Error} {
+ if req.matches("GET","/") {return terrascale.html(page(marker()).replace("@@MOUNT@@",terrascale.escape_html(req.mount)))}
+ if req.matches("GET","/live") {
+  return terrascale.directive(terrascale.Live{room:.Some("fleet"),share:.Some("fleet"),html:.Some(marker())})?
+ }
+ if req.matches("POST","/document") && req.body.len()<=30 {
+  let kitchen=terrascale.value(Include{relation:"kitchen"})?
+  let rider=terrascale.value(Include{relation:"rider"})?
+  let row=terrascale.db_get(terrascale.DbGetRequest{collection:"orders",id:req.body.clone(),include_:.Some([kitchen,rider])})?
+  return terrascale.json(row)
+ }
+ if req.matches("GET","/regions") {
+  let feed=terrascale.http_fetch_fetch(terrascale.HttpFetchFetchRequest{url:"https://terrascale.tech/regions",timeout_ms:.Some(2500)},[])?
+  return terrascale.text(feed.result.status,std.text.from_utf8(feed.bytes) ?? "[]")
+ }
+ if req.matches("GET","/board") {
+  catalog()?
+  return terrascale.json(Board{orders:orders().query().sort("placed",true).limit(200).run()?,restaurants:places().query().run()?,couriers:riders().query().run()?,now:terrascale.now()})
+ }
+ if req.matches("POST","/start") {
+  catalog()?
+  let now=terrascale.now()
+  let recent=orders().query().sort("placed",true).limit(1).run()?
+  if recent.items.is_empty() || recent.items[0].data.placed+45000<now {
+   for i in 0..3 {
+    let id="sim${now/45000}$i"
+    if orders().find(id)?.is_none() {
+     try {create(id,i,(now/45000+i)%3,i,"Fleet simulator")?} catch {
+      terrascale.Error{code,message,retryable} => {
+       if code!="conflict" {fail terrascale.Error{code:move code,message:move message,retryable}}
+      }
+     }
+    }
+   }
+   notify()?
+  }
+  return terrascale.text(200,"OK")
+ }
+ if req.matches("POST","/order") && req.body.len()==3 {
+  let fields=req.body.split(",")
+  if fields.len()!=2 {return terrascale.text(400,"Choose a meal and stop")}
+  let p=std.num.parse_u64(fields[0]) ?? 9
+  let d=std.num.parse_u64(fields[1]) ?? 9
+  if p>2 || d>2 {return terrascale.text(400,"Choose a meal and stop")}
+  if orders().count()?>=150 {return terrascale.text(429,"Fleet busy. Try again shortly.")}
+  catalog()?
+  let hash=terrascale.hash(req.id)?
+  let id=hash[0..20].clone()
+  create(id,p,d,terrascale.now()%6,"Customer")?
+  notify()?
+  return terrascale.text(200,id)
+ }
+ if req.matches("POST","/move") && req.body.len()<165000 {
+  let parts=req.body.split(",")
+  if parts.len()!=3 || parts[0].len()>30 {return terrascale.text(400,"Invalid action")}
+  let stage=std.num.parse_u64(parts[1]) ?? 9
+  if stage<1 || stage>3 || (stage!=3 && !parts[2].is_empty()) {return terrascale.text(400,"Invalid stage")}
+  let source=if stage==1 {"Restaurant"} else {"Courier"}
+  if advance(parts[0],stage,source,parts[2])? {return terrascale.text(200,"OK")}
+  return terrascale.text(409,"Order changed or invalid photo. Check the latest status.")
+ }
+ terrascale.text(404,"Not found")
+}
+pub fn handle(req:terrascale.Request) -> terrascale.Response needs {terrascale.Host} fails {terrascale.Error} {
+ try {route(req)?} catch {terrascale.Error{code,..}=>terrascale.text(503,"Dispatch unavailable ($code)")}
+}

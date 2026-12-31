@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Dispatch · São Paulo delivery desk</title>
+<style>@@STYLE@@</style>
+<script type="module">@@STAR@@</script>
+</head>
+<body>
+<header><div class="brand"><svg viewBox="0 0 38 38" width="38" aria-hidden="true"><rect width="38" height="38" rx="11" fill="#dafa51"/><path d="M6 12h18l6 7-6 7H12m-5-7h15" fill="none" stroke="#15201b" stroke-width="4"/></svg>Dispatch</div><span class="by">Powered by TerraScale</span><span id="health" role="status">Connecting</span><button id="inspect">Under the hood</button></header>
+<main>
+<section class="title"><div><small>OPERATIONS &nbsp; / &nbsp; SÃO PAULO</small><h1>Delivery desk</h1></div><button class="primary" id="new">+ New order</button></section>
+<div id="error" role="alert" hidden></div>
+<div class="grid">
+<section class="map">
+<div class="maptop"><strong>Pinheiros</strong><time id="clock"></time></div>
+<svg id="city" viewBox="0 0 800 600" aria-label="Illustrated map of simulated deliveries in São Paulo">
+<defs>
+<pattern id="blocks" width="80" height="60" patternUnits="userSpaceOnUse">
+<rect width="80" height="60" fill="#35433f"/><rect x="3" y="3" width="74" height="54" rx="5" fill="#23302e"/><path d="M28 3v54M3 36h25M54 3v54M54 22h23" stroke="#2c3937" stroke-width="2"/>
+</pattern>
+<pattern id="west" href="#blocks" patternTransform="rotate(27)"/>
+<pattern id="east" href="#blocks" patternTransform="rotate(-22)"/>
+</defs>
+<rect width="800" height="600" fill="url(#blocks)"/>
+<path d="M0 0H320L0 240ZM800 600H470L800 360Z" fill="url(#west)"/>
+<path d="M800 0H540L800 195ZM0 600V420L240 600Z" fill="url(#east)"/>
+<path d="M0 289L154 416 120 462 0 362ZM565 0H710L666 83ZM637 487L800 370V504L694 546Z" fill="#25493d"/>
+<g fill="none" stroke="#4a5951" stroke-width="8"><path d="M0 240L320 0M0 420L240 600M470 600L800 360M540 0L800 195M0 300H800M400 0V600"/><path d="M-30 359Q150 472 210 599" stroke="#406568" stroke-width="46"/><path d="M-30 359Q150 472 210 599" stroke="#215267" stroke-width="32"/></g>
+<g class="labels"><text x="145" y="84">VILA MADALENA</text><text x="490" y="270">JARDINS</text><text x="245" y="405">PINHEIROS</text><text x="522" y="548">ITAIM BIBI</text></g>
+<g id="routes"></g><g id="pins"></g><g id="bikes"></g>
+</svg>
+<div class="legend"><span>Restaurant</span><span>Courier</span><span>Drop-off</span></div>
+</section>
+<aside>
+<div class="stats"><div><b id="kitchen">–</b>Preparing</div><div><b id="road">–</b>On route</div><div><b id="done">–</b>Delivered</div></div>
+<div class="row"><h2>Orders</h2><select id="filter" aria-label="Filter orders"><option value="all">All orders</option><option value="active">Active</option><option value="mine">My orders</option><option value="done">Delivered</option></select></div>
+<div id="list"></div>
+<div id="detail"></div>
+</aside>
+</div>
+<footer>Shared demo · Simulated couriers · Orders and photos expire after 15 minutes.<span id="region"></span></footer>
+</main>
+<dialog id="order"><form id="checkout"><div class="row"><h2>New order</h2><button type="button" class="close" aria-label="Close">×</button></div><p>Choose a meal</p><div id="menu"></div><label for="stop">Deliver to</label><select id="stop"></select><button class="primary">Place order</button></form></dialog>
+<dialog id="trace"><div class="row"><h2>Under the hood</h2><button class="close" aria-label="Close">×</button></div><p id="runtime"></p><details id="network"><summary>TerraScale regions</summary><p id="lag"></p></details>
+<details id="document"><summary>Order with kitchen and rider</summary><pre id="record"></pre></details>
+<div id="events"></div></dialog>
+<div id="watch" data-init="@get('@@MOUNT@@/live')">@@BOARD@@</div>
+<script type="module">@@CLIENT@@</script>
+</body></html>

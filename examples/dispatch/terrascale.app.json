@@ -1,0 +1,53 @@
+{
+  "abi": 2,
+  "name": "dispatch",
+  "component": "dist/app.wasm",
+  "instances": "long-lived",
+  "routes": [
+    {
+      "host": "demo.terrascale.tech",
+      "path": "/dispatch",
+      "tenant": "none"
+    }
+  ],
+  "databases": {
+    "main": {
+      "name": "dispatch",
+      "access": "write"
+    }
+  },
+  "buckets": {
+    "files": {
+      "name": "dispatch",
+      "access": "write"
+    }
+  },
+  "fetch": {"allow": ["terrascale.tech"]},
+  "queues": [
+    {
+      "name": "dispatch_orders",
+      "database": "main",
+      "export": "on_queue_message",
+      "maxAttempts": 4,
+      "concurrency": 3
+    }
+  ],
+  "crons": [
+    {
+      "name": "cleanup",
+      "schedule": "* * * * *",
+      "timezone": "UTC",
+      "export": "on_cron"
+    }
+  ],
+  "observability": {
+    "errors": true,
+    "analytics": true,
+    "browser": false
+  },
+  "limits": {
+    "memoryMb": 64,
+    "timeoutMs": 30000,
+    "concurrency": 16
+  }
+}
