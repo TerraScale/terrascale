@@ -5,14 +5,18 @@ struct Task {owner:str,title:str,done:bool}
 struct Change {action:str,id:str="",title:str="",done:bool=false,version:str="",cursor:str=""}
 fn tasks() -> terrascale.Collection<Task> {terrascale.collection<Task>("tasks")}
 fn account(req:terrascale.Request) -> str needs {terrascale.Host} fails {terrascale.Error} {
+ if req.user.is_none() {return oauth_owner(req)?}
  let user=req.require_user()?
  if user.id.is_empty() {return ""}
  terrascale.hash("todo-${user.id}")?
 }
 fn route(req:terrascale.Request) -> terrascale.Response needs {terrascale.Host} fails {terrascale.Error} {
- let owner=if req.user.is_some() {account(req)?} else {""}
+ if req.matches("GET","/oauth/start") {return begin_login()?}
+ if req.matches("GET","/oauth/callback") {return finish_login(req)}
+ if req.matches("POST","/oauth/logout") {return logout(req)?}
+ let owner=account(req)?
  if req.matches("GET","/") {
-  return terrascale.html(page().replace("@@MOUNT@@",terrascale.escape_html(req.mount)).replace("@@ACCOUNT@@",owner))
+  return terrascale.html(page().replace("@@LOGOUT@@",if req.user.is_some() {"/_auth/logout?page=%2F"} else {"/oauth/logout"}).replace("@@MOUNT@@",terrascale.escape_html(req.mount)).replace("@@ACCOUNT@@",owner))
  }
  if !req.matches("POST","/tasks") {return terrascale.text(404,"Not found")}
  if owner.is_empty() || req.header("x-todo-account")!=owner {return terrascale.text(401,"Sign in again")}
@@ -44,7 +48,7 @@ pub fn handle(req:terrascale.Request) -> terrascale.Response needs {terrascale.H
  try {route(req)?} catch {terrascale.Error{..}=>terrascale.text(503,"Service unavailable")}
 }
 pub fn on_ws_connect(req:terrascale.Request) -> terrascale.Response needs {terrascale.Host} fails {terrascale.Error} {
- if !req.matches("GET","/live") || req.user.is_none() {return terrascale.text(403,"Sign in required")}
+ if !req.matches("GET","/live") {return terrascale.text(403,"Sign in required")}
  let owner=account(req)?
  if owner.is_empty() {return terrascale.text(403,"Sign in required")}
  terrascale.directive(terrascale.Socket{room:[owner]})?
