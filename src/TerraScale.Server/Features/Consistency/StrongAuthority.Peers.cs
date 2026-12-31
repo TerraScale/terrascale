@@ -187,7 +187,7 @@ public sealed partial class StrongAuthority
             return new StrongPeerAnswer(false, StrongReasons.Refused);
         }
 
-        if (await ResolveAsync(next, cancellationToken).ConfigureAwait(false) is not { } state || !AllowsHere(state))
+        if (await ResolveAsync(next, cancellationToken).ConfigureAwait(false) is not { } state || !AllowsHere(state) || state.Key != request.Key)
         {
             return new StrongPeerAnswer(false, StrongReasons.Refused);
         }

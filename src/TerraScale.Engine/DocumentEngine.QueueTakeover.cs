@@ -21,7 +21,13 @@ public sealed partial class DocumentEngine
             SELECT 1 FROM main._ts_oplog o
             WHERE o.origin_node = @self AND o.kind = '{OpLogKinds.Queue}'
               AND o.seq > COALESCE((SELECT p.last_seq FROM copy._ts_peer_cursors p WHERE p.peer_node = @self), 0)
-              AND json_extract(o.payload, '$.settings.name') = c.name)
+              AND json_extract(o.payload, '$.settings.name') = c.name
+              AND NOT EXISTS (
+                  SELECT 1 FROM copy._ts_oplog seen
+                  WHERE seen.op_id = o.op_id AND seen.origin_node = o.origin_node AND seen.hlc = o.hlc
+                    AND seen.kind = o.kind AND seen.superseded = 0 AND seen.payload = o.payload
+                    AND NOT EXISTS (SELECT 1 FROM copy._ts_deferred_ops d WHERE d.op_id = o.op_id)
+                    AND o.op_id NOT IN (SELECT op_id FROM copy._ts_dead_letters)))
         FROM copy._ts_queues c LEFT JOIN main._ts_queues m ON m.name = c.name
         WHERE m.name IS NULL OR c.version > m.version
         ORDER BY c.name;

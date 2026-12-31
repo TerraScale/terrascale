@@ -113,26 +113,19 @@ public sealed partial class QueueAuthority
             generation = gen;
             return true;
         }
-        ExpireLease(gen);
+        ExpireLease(gen, commitUntil);
         generation = 0;
         return false;
     }
 
-    private void ActivateLease(ulong revision, long seq, long sendStamp, bool viaNats)
+    private bool ActivateLease(string leaseId, ulong revision, long seq, long sendStamp, bool viaNats)
     {
-        var becameActive = false;
         var validUntil = sendStamp + ToTicks(LeaseDuration);
         var commitUntil = sendStamp + ToTicks(LeaseDuration - CommitMargin);
-        var now = _time.GetTimestamp();
-        if (now >= commitUntil)
-        {
-            ExpireLease(Volatile.Read(ref _leaseGeneration));
-            return;
-        }
-        string activeLeaseId;
         lock (_leaseGate)
         {
-            if (Volatile.Read(ref _stopping) != 0) { return; }
+            var now = _time.GetTimestamp();
+            if (Volatile.Read(ref _stopping) != 0 || now >= commitUntil || leaseId != _leaseId) { return false; }
             if (revision != 0) { _leaseRevision = revision; }
             _leaseSeq = Math.Max(_leaseSeq, seq);
             var prevCommit = Volatile.Read(ref _leaseCommitUntil);
@@ -141,32 +134,32 @@ public sealed partial class QueueAuthority
             {
                 Interlocked.Increment(ref _leaseGeneration);
                 InvalidateLocalOwnedCache();
-                becameActive = true;
             }
+            if (viaNats) { Volatile.Write(ref _hasHadNatsLease, 1); }
             Volatile.Write(ref _leaseValidUntil, validUntil);
             Volatile.Write(ref _leaseCommitUntil, commitUntil);
-            activeLeaseId = _leaseId;
         }
         if (viaNats)
         {
-            Volatile.Write(ref _hasHadNatsLease, 1);
-            RecordNodeLease(new NodeLeasePayload(_config.Node, _config.Region, activeLeaseId, seq, QueueLeaseStates.Active, CurrentLeaseVersion), revision, sendStamp);
+            RecordNodeLease(new NodeLeasePayload(_config.Node, _config.Region, leaseId, seq, QueueLeaseStates.Active, CurrentLeaseVersion), revision, sendStamp);
         }
-        _ = becameActive;
         TrySignalReady();
+        return true;
     }
 
-    private void ExpireLease(long expectedGeneration)
+    private void ExpireLease(long expectedGeneration, long? expectedDeadline = null)
     {
         var expired = false;
         lock (_leaseGate)
         {
+            if (expectedDeadline is { } deadline && deadline != _leaseCommitUntil) { return; }
             if (expectedGeneration != 0 && Volatile.Read(ref _leaseGeneration) != expectedGeneration) { return; }
             if (Volatile.Read(ref _leaseCommitUntil) != 0 || Volatile.Read(ref _leaseValidUntil) != 0)
             {
                 Volatile.Write(ref _leaseValidUntil, 0);
                 Volatile.Write(ref _leaseCommitUntil, 0);
                 _leaseId = NewLeaseId();
+                _pendingLeaseSends.Clear();
                 _leaseSeq = 0;
                 _leaseRevision = 0;
                 expired = true;
@@ -268,6 +261,7 @@ public sealed partial class QueueAuthority
         {
             var renewed = false;
             var sendStamp = _time.GetTimestamp();
+            var leaseId = Volatile.Read(ref _leaseId);
             try
             {
                 using var rpcTimer = new CancellationTokenSource(RenewRpcTimeout, _time);
@@ -300,8 +294,7 @@ public sealed partial class QueueAuthority
                 var peers = _discovery.GetPeers();
                 if (peers.Count == 0)
                 {
-                    ActivateLease(0, Volatile.Read(ref _leaseSeq) + 1, sendStamp, viaNats: false);
-                    renewed = true;
+                    renewed = ActivateLease(leaseId, 0, Volatile.Read(ref _leaseSeq) + 1, sendStamp, viaNats: false);
                 }
                 else if (Volatile.Read(ref _hasHadNatsLease) != 0 && await RenewViaHttpQuorumAsync(peers, ct).ConfigureAwait(false))
                 {
@@ -344,8 +337,7 @@ public sealed partial class QueueAuthority
             var payload = new NodeLeasePayload(_config.Node, _config.Region, myLeaseId, 1, QueueLeaseStates.Active, CurrentLeaseVersion);
             var created = await store.TryCreateAsync(leaseKey, QueueOwnerEncoding.Serialize(payload), cancellationToken: ct).ConfigureAwait(false);
             if (!created.Success) { return false; }
-            ActivateLease(created.Value, 1, sendStamp, viaNats: true);
-            return true;
+            return ActivateLease(myLeaseId, created.Value, 1, sendStamp, viaNats: true);
         }
 
         var entry = existing.Value;
@@ -356,8 +348,7 @@ public sealed partial class QueueAuthority
             var payload = new NodeLeasePayload(_config.Node, _config.Region, myLeaseId, 1, QueueLeaseStates.Active, CurrentLeaseVersion);
             var updated = await store.TryUpdateAsync(leaseKey, QueueOwnerEncoding.Serialize(payload), entry.Revision, cancellationToken: ct).ConfigureAwait(false);
             if (!updated.Success) { return false; }
-            ActivateLease(updated.Value, 1, sendStamp, viaNats: true);
-            return true;
+            return ActivateLease(myLeaseId, updated.Value, 1, sendStamp, viaNats: true);
         }
 
         var canTakeImmediately = string.Equals(parsed.LeaseId, myLeaseId, StringComparison.Ordinal)
@@ -376,8 +367,7 @@ public sealed partial class QueueAuthority
         var nextPayload = new NodeLeasePayload(_config.Node, _config.Region, myLeaseId, nextSeq, QueueLeaseStates.Active, CurrentLeaseVersion);
         var took = await store.TryUpdateAsync(leaseKey, QueueOwnerEncoding.Serialize(nextPayload), entry.Revision, cancellationToken: ct).ConfigureAwait(false);
         if (!took.Success) { return false; }
-        ActivateLease(took.Value, nextSeq, takeSend, viaNats: true);
-        return true;
+        return ActivateLease(myLeaseId, took.Value, nextSeq, takeSend, viaNats: true);
     }
 
     private async Task<bool> RenewOwnNatsLeaseAsync(INatsKVStore store, string leaseKey, CancellationToken ct)
@@ -399,8 +389,7 @@ public sealed partial class QueueAuthority
         var updated = await store.TryUpdateAsync(leaseKey, QueueOwnerEncoding.Serialize(payload), currentRev, cancellationToken: ct).ConfigureAwait(false);
         if (updated.Success)
         {
-            ActivateLease(updated.Value, nextSeq, sendStamp, viaNats: true);
-            return true;
+            return ActivateLease(myLeaseId, updated.Value, nextSeq, sendStamp, viaNats: true);
         }
         var reread = await store.TryGetEntryAsync<byte[]>(leaseKey, cancellationToken: ct).ConfigureAwait(false);
         if (!reread.Success || reread.Value.Value is not { } bytes || QueueOwnerEncoding.ParseLease(bytes) is not { } actual)
@@ -415,8 +404,7 @@ public sealed partial class QueueAuthority
         }
         if (_pendingLeaseSends.TryGetValue(actual.Seq, out var originalSend))
         {
-            ActivateLease(reread.Value.Revision, actual.Seq, originalSend, viaNats: true);
-            return true;
+            return ActivateLease(myLeaseId, reread.Value.Revision, actual.Seq, originalSend, viaNats: true);
         }
         return false;
     }
@@ -436,22 +424,20 @@ public sealed partial class QueueAuthority
         long nextSeq;
         lock (_leaseGate)
         {
+            if (_hasHadNatsLease == 0) { return false; }
             myLeaseId = _leaseId;
             nextSeq = _leaseSeq + 1;
         }
         var sendStamp = _time.GetTimestamp();
         var reqBody = new QueueLeaseGrantRequest(_config.Node, myLeaseId, nextSeq, CurrentLeaseVersion);
-        var needed = QuorumCount() - 1;
-        var results = await Task.WhenAll(peers.Select(peer => RequestLeaseGrantAsync(peer, reqBody, ct))).ConfigureAwait(false);
-        var grants = 0;
-        for (var i = 0; i < results.Length; i++)
+        var needed = (peers.Count + 1) / 2;
+        var requests = peers.Select(peer => RequestLeaseGrantAsync(peer, reqBody, ct)).ToArray();
+        await foreach (var completed in Task.WhenEach(requests).ConfigureAwait(false))
         {
-            if (results[i]) { grants++; }
-        }
-        if (grants >= needed)
-        {
-            ActivateLease(0, nextSeq, sendStamp, viaNats: false);
-            return true;
+            if (await completed.ConfigureAwait(false) && --needed == 0)
+            {
+                return ActivateLease(myLeaseId, 0, nextSeq, sendStamp, viaNats: false);
+            }
         }
         return false;
     }
