@@ -52,39 +52,46 @@ export async function startNatsCluster(root: string, ports: readonly number[]): 
     { name: "n3", client: ports[6]!, route: ports[7]!, http: ports[8]! },
   ];
   const children: ChildProcess[] = [];
-  for (const s of specs) {
-    const dir = path.join(root, `nats-${s.name}`);
-    fs.mkdirSync(dir, { recursive: true });
-    const conf = path.join(root, `nats-${s.name}.conf`);
-    const routes = specs.filter((o) => o.route !== s.route).map((o) => `    "nats-route://127.0.0.1:${o.route}"`).join("\n");
-    fs.writeFileSync(conf, [
-      `server_name: ${s.name}`,
-      `host: 127.0.0.1`,
-      `port: ${s.client}`,
-      `http: 127.0.0.1:${s.http}`,
-      `jetstream { store_dir: "${dir}" }`,
-      `cluster {`,
-      `  name: ts_qrepl`,
-      `  listen: 127.0.0.1:${s.route}`,
-      `  no_advertise: true`,
-      `  routes [`,
-      routes,
-      `  ]`,
-      `}`,
-    ].join("\n"));
-    children.push(spawn("/usr/sbin/nats-server", ["-c", conf], { stdio: "ignore" }));
-  }
-  await waitFor("nats 3-node quorum", 15_000, async () => {
+  try {
     for (const s of specs) {
-      const res = await fetch(`http://127.0.0.1:${s.http}/jsz`, { signal: AbortSignal.timeout(500) });
-      if (res.status !== 200) throw new Error(`${s.name} jsz ${res.status}`);
-      const meta = obj(obj(await res.json(), "jsz")["meta_cluster"], "meta_cluster");
-      if (typeof meta["leader"] !== "string" || meta["leader"].length === 0 || meta["cluster_size"] !== 3) {
-        throw new Error(`${s.name} not ready`);
-      }
+      const dir = path.join(root, `nats-${s.name}`);
+      fs.mkdirSync(dir, { recursive: true });
+      const conf = path.join(root, `nats-${s.name}.conf`);
+      const routes = specs.filter((o) => o.route !== s.route).map((o) => `    "nats-route://127.0.0.1:${o.route}"`).join("\n");
+      fs.writeFileSync(conf, [
+        `server_name: ${s.name}`,
+        `host: 127.0.0.1`,
+        `port: ${s.client}`,
+        `http: 127.0.0.1:${s.http}`,
+        `jetstream { store_dir: "${dir}" }`,
+        `cluster {`,
+        `  name: ts_qrepl`,
+        `  listen: 127.0.0.1:${s.route}`,
+        `  no_advertise: true`,
+        `  routes [`,
+        routes,
+        `  ]`,
+        `}`,
+      ].join("\n"));
+      children.push(spawn("/usr/sbin/nats-server", ["-c", conf], { stdio: "ignore" }));
     }
-  }, 100);
-  return children;
+    await waitFor("nats 3-node quorum", 15_000, async () => {
+      for (const s of specs) {
+        const res = await fetch(`http://127.0.0.1:${s.http}/jsz`, { signal: AbortSignal.timeout(500) });
+        if (res.status !== 200) throw new Error(`${s.name} jsz ${res.status}`);
+        const meta = obj(obj(await res.json(), "jsz")["meta_cluster"], "meta_cluster");
+        if (typeof meta["leader"] !== "string" || meta["leader"].length === 0 || meta["cluster_size"] !== 3) {
+          throw new Error(`${s.name} not ready`);
+        }
+      }
+    }, 100);
+    return children;
+  } catch (error) {
+    for (const child of children) {
+      if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    }
+    throw error;
+  }
 }
 
 export async function queueReplicationPhase(_ctx: Context, step: Step): Promise<void> {
