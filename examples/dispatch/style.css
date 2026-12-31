@@ -12,7 +12,8 @@ button,select,input{font:inherit;color:inherit}
 button,select,.meal{border:1px solid #dbe1d9;border-radius:10px;background:white;padding:10px 14px;cursor:pointer;font-weight:600;font-size:14px}
 button:hover,.meal:hover{filter:brightness(.94)}
 button:disabled{opacity:.6;cursor:wait}
-#inspect{background:transparent;border-color:#51615a}
+#login{text-decoration:none;font-weight:600;font-size:14px;border-radius:10px;padding:10px 14px}
+#inspect,#logout button{background:transparent;border-color:#51615a}
 main{width:min(92%,1370px);margin:auto}
 .title,.row,footer,.maptop,.ticket,.meal{justify-content:space-between}
 .title{padding:28px 0 22px}
@@ -63,10 +64,11 @@ form>label{display:block;margin-top:20px}
 @media(max-width:850px){
 .grid{grid-template-columns:1fr}.by{display:none}.map{min-height:0}#city{flex:none;max-height:55vh}
 .title{padding:18px 0}.maptop,.legend{padding:10px 14px}.legend{gap:14px;font-size:12px}
-header{gap:8px;padding:12px 4%}.brand{font-size:20px;gap:6px}.brand svg{width:30px}
+header{flex-wrap:wrap;gap:8px;padding:12px 4%}.brand{font-size:20px;gap:6px}.brand svg{width:30px}
 #inspect,#health{font-size:12px}#inspect{padding:8px}.primary{padding:11px;font-size:14px}
 small{font-size:10px}.labels{font-size:20px}.ticket{padding:12px}.stats{padding:13px 0}
 }
+@media(max-width:590px){#login,#logout{width:100%;text-align:center}#logout button{width:100%}}
 @media(max-width:385px){.brand svg{display:none}.legend{gap:8px}.ticket .code{display:none}}
 details{border-top:1px solid var(--line);padding:12px 0}
 summary{cursor:pointer;font-weight:600}

@@ -8,7 +8,9 @@
 <script type="module">@@STAR@@</script>
 </head>
 <body>
-<header><div class="brand"><svg viewBox="0 0 38 38" width="38" aria-hidden="true"><rect width="38" height="38" rx="11" fill="#dafa51"/><path d="M6 12h18l6 7-6 7H12m-5-7h15" fill="none" stroke="#15201b" stroke-width="4"/></svg>Dispatch</div><span class="by">Powered by TerraScale</span><span id="health" role="status">Connecting</span><button id="inspect">Under the hood</button></header>
+<header><div class="brand"><svg viewBox="0 0 38 38" width="38" aria-hidden="true"><rect width="38" height="38" rx="11" fill="#dafa51"/><path d="M6 12h18l6 7-6 7H12m-5-7h15" fill="none" stroke="#15201b" stroke-width="4"/></svg>Dispatch</div><span class="by">Powered by TerraScale</span><span id="health" role="status">Connecting</span><button id="inspect">Under the hood</button>
+<a id="login" @@LOGIN@@ class="primary" href="@@MOUNT@@/_auth/terrascale?client_id=tsc_c4a8708cb732d02d7f92d9f7343ab262">Continue with TerraScale</a>
+<form id="logout" method="post" action="@@MOUNT@@/_auth/logout?page=%2F" @@LOGOUT@@><button>Sign out</button></form></header>
 <main>
 <section class="title"><div><small>OPERATIONS &nbsp; / &nbsp; SÃO PAULO</small><h1>Delivery desk</h1></div><button class="primary" id="new">+ New order</button></section>
 <div id="error" role="alert" hidden></div>

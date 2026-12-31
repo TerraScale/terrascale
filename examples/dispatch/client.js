@@ -5,7 +5,8 @@ const kitchens=[[160,180],[640,180],[400,480]]
 const homes=[[560,420],[320,120],[160,360]]
 const states=['Queued','Preparing','Ready','On route','Delivered']
 const colors=['#dafa51','#7de5ee','#ffb477','#ff94ca','#c5adff','#ffee88']
-const mine=new Set(JSON.parse(localStorage.getItem('dispatch.mine')||'[]'))
+const guestOrders=new Set(JSON.parse(localStorage.getItem('dispatch.mine')||'[]'))
+let mine=guestOrders
 const code=id=>'#'+id.slice(-5).toUpperCase()
 const clock=new Intl.DateTimeFormat('en-GB',{timeZone:'America/Sao_Paulo',timeStyle:'medium'})
 const escape=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
@@ -90,6 +91,9 @@ async function refresh(){
  busy=true
  try{
   const data=JSON.parse(await request('board'))
+  $('login').hidden=data.signedIn
+  $('logout').hidden=!data.signedIn
+  mine=data.signedIn?new Set(data.mine):guestOrders
   offset=data.now-Date.now()
   const index=page=>Object.fromEntries(page.items.map(r=>[r.id,r.data]))
   places=index(data.restaurants)
@@ -137,8 +141,10 @@ $('checkout').onsubmit=async e=>{
  try{
   const id=await request('order',new FormData(e.target).get('meal')+','+$('stop').value)
   selected=id
-  mine.add(id)
-  localStorage.setItem('dispatch.mine',JSON.stringify([...mine].slice(-80)))
+  if(mine===guestOrders){
+   mine.add(id)
+   localStorage.setItem('dispatch.mine',JSON.stringify([...mine].slice(-80)))
+  }
   $('filter').value='all'
   $('list').scrollTop=0
   await refresh()

@@ -17,11 +17,14 @@ struct Order {
  duration:u64
  trace:Vec<Step> = []
  proof:str=""
+ customer:str=""
 }
 @derive(std.Json)
 pub struct Move {pub id:str,pub stage:u64}
 @derive(std.Json)
 struct Board {
+ signedIn:bool
+ mine:Vec<str>
  orders:terrascale.Page<Order>
  restaurants:terrascale.Page<Place>
  couriers:terrascale.Page<Rider>
@@ -78,9 +81,14 @@ pub fn on_job(event:terrascale.JobEvent<Move>) -> terrascale.Done needs {terrasc
  let _ok=advance(event.payload.id,event.payload.stage,"Scheduled job · ${event.id}","")?
  terrascale.Done{}
 }
-fn create(id:str,p:u64,d:u64,r:u64,source:str) needs {terrascale.Host} fails {terrascale.Error} {
+fn customer(req:terrascale.Request,id:str) -> str needs {terrascale.Host} fails {terrascale.Error} {
+ if req.user.is_none() {return ""}
+ let user=req.require_user()?
+ terrascale.hash("dispatch-${user.id}-$id")?
+}
+fn create(id:str,p:u64,d:u64,r:u64,source:str,buyer:str) needs {terrascale.Host} fails {terrascale.Error} {
  let now=terrascale.now()
- let o=Order{restaurant:"p$p",courier:"r$r",destination:d,placed:now,duration:32+r*6,trace:[Step{at:now,source:source.clone()}]}
+ let o=Order{customer:buyer.clone(),restaurant:"p$p",courier:"r$r",destination:d,placed:now,duration:32+r*6,trace:[Step{at:now,source:source.clone()}]}
  let _row=orders().insert(o,.Some(id.clone()))?
  let _sent=queue().send(id,.Some(id.clone()))?
 }
@@ -95,7 +103,7 @@ pub fn on_cron(event:terrascale.CronEvent) -> terrascale.Done needs {terrascale.
  terrascale.Done{}
 }
 fn route(req:terrascale.Request) -> terrascale.Response needs {terrascale.Host} fails {terrascale.Error} {
- if req.matches("GET","/") {return terrascale.html(page(marker()).replace("@@MOUNT@@",terrascale.escape_html(req.mount)))}
+ if req.matches("GET","/") {return terrascale.html(page(marker()).replace("@@LOGIN@@",if req.user.is_some() {"hidden"} else {""}).replace("@@LOGOUT@@",if req.user.is_some() {""} else {"hidden"}).replace("@@MOUNT@@",terrascale.escape_html(req.mount)))}
  if req.matches("GET","/live") {
   return terrascale.directive(terrascale.Live{room:.Some("fleet"),share:.Some("fleet"),html:.Some(marker())})?
  }
@@ -111,7 +119,14 @@ fn route(req:terrascale.Request) -> terrascale.Response needs {terrascale.Host} 
  }
  if req.matches("GET","/board") {
   catalog()?
-  return terrascale.json(Board{orders:orders().query().sort("placed",true).limit(200).run()?,restaurants:places().query().run()?,couriers:riders().query().run()?,now:terrascale.now()})
+  let page=orders().query().sort("placed",true).limit(200).run()?
+  let mine=Vec.new<str>()
+  if req.user.is_some() {
+   for row in page.items {
+    if !row.data.customer.is_empty() && row.data.customer==customer(req,row.id)? {mine.push(row.id.clone())}
+   }
+  }
+  return terrascale.json(Board{signedIn:req.user.is_some(),mine:move mine,orders:move page,restaurants:places().query().run()?,couriers:riders().query().run()?,now:terrascale.now()})
  }
  if req.matches("POST","/start") {
   catalog()?
@@ -121,7 +136,7 @@ fn route(req:terrascale.Request) -> terrascale.Response needs {terrascale.Host} 
    for i in 0..3 {
     let id="sim${now/45000}$i"
     if orders().find(id)?.is_none() {
-     try {create(id,i,(now/45000+i)%3,i,"Fleet simulator")?} catch {
+     try {create(id,i,(now/45000+i)%3,i,"Fleet simulator","")?} catch {
       terrascale.Error{code,message,retryable} => {
        if code!="conflict" {fail terrascale.Error{code:move code,message:move message,retryable}}
       }
@@ -142,7 +157,7 @@ fn route(req:terrascale.Request) -> terrascale.Response needs {terrascale.Host} 
   catalog()?
   let hash=terrascale.hash(req.id)?
   let id=hash[0..20].clone()
-  create(id,p,d,terrascale.now()%6,"Customer")?
+  create(id,p,d,terrascale.now()%6,"Customer",customer(req,id)?)?
   notify()?
   return terrascale.text(200,id)
  }

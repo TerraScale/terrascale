@@ -5,18 +5,15 @@ struct Task {owner:str,title:str,done:bool}
 struct Change {action:str,id:str="",title:str="",done:bool=false,version:str="",cursor:str=""}
 fn tasks() -> terrascale.Collection<Task> {terrascale.collection<Task>("tasks")}
 fn account(req:terrascale.Request) -> str needs {terrascale.Host} fails {terrascale.Error} {
- if req.user.is_none() {return oauth_owner(req)?}
+ if req.user.is_none() {return ""}
  let user=req.require_user()?
  if user.id.is_empty() {return ""}
  terrascale.hash("todo-${user.id}")?
 }
 fn route(req:terrascale.Request) -> terrascale.Response needs {terrascale.Host} fails {terrascale.Error} {
- if req.matches("GET","/oauth/start") {return begin_login()?}
- if req.matches("GET","/oauth/callback") {return finish_login(req)}
- if req.matches("POST","/oauth/logout") {return logout(req)?}
  let owner=account(req)?
  if req.matches("GET","/") {
-  return terrascale.html(page().replace("@@LOGOUT@@",if req.user.is_some() {"/_auth/logout?page=%2F"} else {"/oauth/logout"}).replace("@@MOUNT@@",terrascale.escape_html(req.mount)).replace("@@ACCOUNT@@",owner))
+  return terrascale.html(page().replace("@@MOUNT@@",terrascale.escape_html(req.mount)).replace("@@ACCOUNT@@",owner))
  }
  if !req.matches("POST","/tasks") {return terrascale.text(404,"Not found")}
  if owner.is_empty() || req.header("x-todo-account")!=owner {return terrascale.text(401,"Sign in again")}

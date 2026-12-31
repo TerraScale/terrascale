@@ -1,4 +1,4 @@
 {
   "build": "./build.sh",
-  "collections": ["tasks", "dayleaf_sessions"]
+  "collections": ["tasks"]
 }

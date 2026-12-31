@@ -32,7 +32,7 @@ small{font-weight:600}
 #intro .hero{padding:58px 36px 165px}
 #intro p{max-width:320px;font-size:18px}
 .actions{margin-top:26px;flex-wrap:wrap}
-.email{margin-top:10px}.email a{font-size:14px;padding:10px 12px}#intro #signin-error{font-size:15px;margin-top:12px;color:#863923}
+.email{margin-top:10px}.email a{font-size:14px;padding:10px 12px}
 .primary,.secondary{padding:13px 20px;border-radius:15px;display:inline-flex;align-items:center;justify-content:center}
 .primary{background:var(--green);color:white}
 .primary:hover{background:#0a4332}
@@ -80,7 +80,7 @@ nav button{padding:0 9px}
 </style>
 <header>
 <div class="brand"><svg viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="12" fill="#175844"/><path d="M9 18Q11 8 28 8Q28 27 15 27L9 18" fill="#d0ebae"/><path d="m7 18 8 7L26 11" fill="none" stroke="#175844" stroke-width="3"/></svg>Dayleaf</div>
-<form method="post" action="@@MOUNT@@@@LOGOUT@@" id="logout" hidden><button>Sign out</button></form>
+<form method="post" action="@@MOUNT@@/_auth/logout?page=%2F" id="logout" hidden><button>Sign out</button></form>
 </header>
 <main id="intro">
 <section class="hero">
@@ -96,8 +96,7 @@ nav button{padding:0 9px}
 <div id="welcome">
 <h1>A little room<br>for today.</h1>
 <p>Keep your tasks private and in sync across your devices.</p>
-<p role="alert" id="signin-error" hidden>TerraScale sign-in didn’t finish. Try again or use email.</p>
-<div class="actions"><a class="primary" href="@@MOUNT@@/oauth/start">Continue with TerraScale</a></div>
+<div class="actions"><a class="primary" href="@@MOUNT@@/_auth/terrascale?client_id=tsc_bb47d5c16cf452be6d3c70d98b031eeb">Continue with TerraScale</a></div>
 <div class="actions email"><a class="secondary" href="@@MOUNT@@/_auth/register?page=%2F">Create account</a><a class="secondary" href="@@MOUNT@@/_auth/login?page=%2F">Sign in with email</a></div>
 </div>
 <div id="summary" hidden><small id="date"></small><h1>My tasks</h1><p id="progress" aria-live="polite">Loading…</p><div id="meter"><div id="bar"></div></div></div>
@@ -274,10 +273,6 @@ function connect(){
   setTimeout(connect,delay)
   delay=Math.min(30000,delay*2)
  }
-}
-if(!account&&new URLSearchParams(location.search).get("signin")==="failed"){
- $("#signin-error").hidden=false
- history.replaceState(null,"",location.pathname)
 }
 if(account){
  $("#intro").id="signed"
