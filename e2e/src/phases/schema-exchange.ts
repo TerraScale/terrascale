@@ -139,10 +139,20 @@ async function run(root: string, nodes: ClusterNode[], step: Step): Promise<void
     for (let i = 0; i < crowd; i += 100) {
       expectJson(await send(h1, "POST", `${url}/collections/bulk/create`, { collections: made.slice(i, i + 100) }), 201, `create from ${i}`);
     }
-    n2.start();
-    await n2.waitReady(startLimitMs);
-    await reaches("gru-2 has the others", "true", async () => String((await collections(h2, url)).length >= crowd - 1), 90_000);
-    const spent = processorSeconds(n2.pid);
-    ok(spent < processorLimitSeconds, `gru-2 used ${spent.toFixed(1)} s of processor time since its start for ${crowd} collections`);
+    const linked = fs.readFileSync(peersFile, "utf8");
+    fs.writeFileSync(peersFile, "[]");
+    const internal = new HttpClient(str(n1.internalUrl, "gru-1 internal"));
+    const headers = { "x-terrascale-peer-secret": env.TS_PEER_SECRET };
+    await reaches("gru-1 has no peer", "0", async () => String(arr(expectJson(await internal.get("/internal/replication/status", { headers }), 200, "status")["peers"], "peers").length));
+    await boot(n2);
+    equal(arr(expectJson(await send(h2, "GET", `${url}/collections`), 200, "isolated collections")["items"], "items").length, 0, "gru-2 has received no creations");
+    const before = processorSeconds(n2.pid);
+    fs.writeFileSync(peersFile, linked);
+    await reaches("gru-2 has the others", "true", async () => {
+      const names = new Set((await collections(h2, url)).map((item) => obj(item, "collection")["name"]));
+      return String(made.slice(0, -1).every((item) => names.has(item.name)));
+    }, 90_000);
+    const spent = processorSeconds(n2.pid) - before;
+    ok(spent < processorLimitSeconds, `gru-2 used ${spent.toFixed(1)} s of processor time to receive ${crowd} collections`);
   });
 }
