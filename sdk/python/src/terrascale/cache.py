@@ -359,7 +359,7 @@ def eligible_read_project_key(method: str, path: str) -> str | None:
     else:
         return None
     db_end = route.find("/", db_start)
-    if db_end <= db_start or route[db_end : db_end + 13] != "/collections/":
+    if db_end <= db_start or route.startswith("tsdb_", db_start) or route[db_end : db_end + 13] != "/collections/":
         return None
     col_start = db_end + 13
     col_end = route.find("/", col_start)

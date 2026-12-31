@@ -1,4 +1,5 @@
 import { createHmac, randomUUID } from "node:crypto";
+import { createClient } from "../../../sdk/ts/dist/index.js";
 import { arr, equal, obj, ok, str, type JsonObject } from "../assert.ts";
 import type { Context } from "../context.ts";
 import { expectJson, type HttpClient, type HttpResponse } from "../http.ts";
@@ -50,6 +51,14 @@ export async function tenantKeys(ctx: Context): Promise<void> {
 
   const dataOnly = await createKey(http, { userToken: token, projectId }, "legacy-data", ["db:read", "db:write"]);
   const legacyManage = await createKey(http, { userToken: token, projectId }, "legacy-manage", ["db:read", "db:write", "tenancy:manage"]);
+  const fullKey = await createKey(http, { userToken: token, projectId }, "mixed-reads");
+  const sdk = createClient({ url: http.baseUrl, apiKey: fullKey.secret });
+  const plain = await sdk.db("plain").collection("notes").get("secret");
+  ok(plain.ok && plain.data.data["owner"] === "plain", "the project read primes the SDK read cache");
+  for (const db of [sdk.db(projectId, acme1.name), sdk.db(beta.name)]) {
+    const note = await db.collection("notes").get("secret");
+    ok(note.ok && note.data.data["owner"] === (db.name === acme1.name ? acme1.tenantId : beta.tenantId), "tenant reads still use the key after a project read");
+  }
   equal(code(await read(acme1, dataOnly.secret), 404, "legacy data key on tenant"), "database_not_found", "a data key without tenancy:manage still sees no tenant");
   for (const db of [acme1, beta]) {
     expectJson(await read(db, legacyManage.secret), 200, "legacy tenancy:manage key reaches every tenant");

@@ -295,7 +295,8 @@ func (t *transport) prepare(ctx context.Context, c *call, accept string) (*http.
 		inferredProject = isInferredProjectPath(c.path)
 	}
 	reqPath := c.path
-	if c.readToken && t.source == nil && !ctl.override && !t.cfg.hasBookmark && bm == "" && (opts == nil || len(opts.Headers) == 0) && len(c.headers) == 0 {
+	useReadToken := c.readToken && !strings.Contains(dbKey, "/tsdb_")
+	if useReadToken && t.source == nil && !ctl.override && !t.cfg.hasBookmark && bm == "" && (opts == nil || len(opts.Headers) == 0) && len(c.headers) == 0 {
 		ctl.checkedReadToken = true
 		if !t.readTokens.empty() {
 			if tok := t.readTokens.get(c.readProject, t.staticToken(), ensureNowWith(&now, t.cfg.now)); tok != nil {
@@ -379,7 +380,7 @@ func (t *transport) prepare(ctx context.Context, c *call, accept string) (*http.
 		}
 		h["Content-Type"] = []string{ct}
 	}
-	ctl.useReadToken = c.readToken && !ctl.override && len(h[canonBookmark]) == 0
+	ctl.useReadToken = useReadToken && !ctl.override && len(h[canonBookmark]) == 0
 	ctl.readProject = c.readProject
 	ctl.inferredProject = inferredProject
 	ctl.dbKey = dbKey

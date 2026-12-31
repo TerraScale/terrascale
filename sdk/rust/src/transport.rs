@@ -360,7 +360,7 @@ impl Transport {
         let inferred_project = is_inferred_project_path(&call.path);
         let mut path_with_query = call.path;
         if !call.query.is_empty() { append_query(&mut path_with_query, &call.query); }
-        let use_read_token = call.use_read_token && !auth_overridden && !headers.contains_key(&BOOKMARK_NAME);
+        let use_read_token = call.use_read_token && !path_with_query.contains("/databases/tsdb_") && !auth_overridden && !headers.contains_key(&BOOKMARK_NAME);
         let primary_auth = if use_read_token { headers.get(AUTHORIZATION).cloned() } else { None };
         let read_token_epoch = self.read_tokens.epoch();
         let payload = match call.body {

@@ -203,7 +203,7 @@ internal fun eligibleReadProjectKey(method: String, path: String): String? {
     }
     val dbStart = pos + 11
     val dbSlash = nextSlash(path, dbStart, end)
-    if (dbSlash <= dbStart) {
+    if (dbSlash <= dbStart || path.startsWith("tsdb_", dbStart)) {
         return null
     }
     if (end - dbSlash < 13 || !path.startsWith("/collections/", dbSlash)) {

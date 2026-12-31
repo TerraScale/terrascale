@@ -166,7 +166,7 @@ export function eligibleReadProjectKey(method: string, path: string): string | n
   }
   const dbStart = pos + 11;
   const dbEnd = path.indexOf('/', dbStart);
-  if (dbEnd <= dbStart || dbEnd >= end || !path.startsWith('/collections/', dbEnd)) {
+  if (dbEnd <= dbStart || dbEnd >= end || path.startsWith('tsdb_', dbStart) || !path.startsWith('/collections/', dbEnd)) {
     return null;
   }
   const colStart = dbEnd + 13;

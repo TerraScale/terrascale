@@ -222,6 +222,7 @@ func eligibleReadProjectKey(method: String, path: String) -> String? {
     }
     if segMatches(utf8, start: starts[0], end: ends[0], expected: projectsTokenBytes) {
         guard count == 7 || count == 8,
+              !utf8[starts[3]..<ends[3]].starts(with: "tsdb_".utf8),
               segMatches(utf8, start: starts[2], end: ends[2], expected: databasesTokenBytes),
               segMatches(utf8, start: starts[4], end: ends[4], expected: collectionsTokenBytes) else {
             return nil
@@ -240,6 +241,7 @@ func eligibleReadProjectKey(method: String, path: String) -> String? {
     }
     if segMatches(utf8, start: starts[0], end: ends[0], expected: databasesTokenBytes) {
         guard count == 5 || count == 6,
+              !utf8[starts[1]..<ends[1]].starts(with: "tsdb_".utf8),
               segMatches(utf8, start: starts[2], end: ends[2], expected: collectionsTokenBytes) else {
             return nil
         }

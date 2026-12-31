@@ -290,7 +290,8 @@ internal sealed class EdgeReadTokenCache
             hasProject = true;
         }
         if (!first.SequenceEqual("databases")
-            || !TryNextSegment(route, ref offset, out _)
+            || !TryNextSegment(route, ref offset, out var database)
+            || database.StartsWith("tsdb_", StringComparison.Ordinal)
             || !TryNextSegment(route, ref offset, out var collections)
             || !collections.SequenceEqual("collections")
             || !TryNextSegment(route, ref offset, out _)

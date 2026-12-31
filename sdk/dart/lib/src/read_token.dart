@@ -145,7 +145,7 @@ String? eligibleReadProjectKey(String method, String path) {
   }
   final dbStart = pos + 11;
   final dbEnd = _segmentEnd(path, dbStart, limit);
-  if (dbEnd == dbStart || dbEnd + 13 > limit || !path.startsWith('/collections/', dbEnd)) {
+  if (dbEnd == dbStart || dbEnd + 13 > limit || path.startsWith('tsdb_', dbStart) || !path.startsWith('/collections/', dbEnd)) {
     return null;
   }
   final colStart = dbEnd + 13;
