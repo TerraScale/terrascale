@@ -158,6 +158,10 @@ internal static class AppHostRegistration
         services.AddSingleton<HostingSchemaDefinition>(static _ => AppAlertStateStore.Definitions);
 
         services.AddApplicationHosting(new HostingDatabase(SystemStore.SystemDb, true), origins);
+        services.AddHttpClient(TerraScaleOAuth.HttpClientName, static client => client.Timeout = TimeSpan.FromSeconds(12))
+            .ConfigurePrimaryHttpMessageHandler(static () => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
+        services.AddSingleton<TerraScaleOAuth>();
+        services.AddSingleton<TerraScaleSignIn>(static sp => sp.GetRequiredService<TerraScaleOAuth>().HandleAsync);
         AddPlatformServices(services, config);
 
         services.AddHostedService<AppAuthSweeper>();

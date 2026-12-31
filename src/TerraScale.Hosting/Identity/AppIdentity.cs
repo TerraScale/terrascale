@@ -127,9 +127,29 @@ public sealed partial class AppIdentity(
             HostingError error => error,
         };
 
-    private async ValueTask<AppLoginResult> RegisterAsync(AppKey key, string id, string email, string hash, string? tenantId, CancellationToken ct)
+    private const string TerraScaleLogin = "terrascale";
+
+    internal async ValueTask<AppLoginResult> LoginTerraScaleAsync(AppKey key, string subject, string? tenantId, CancellationToken ct)
     {
-        var user = new AppUser(RandomNumberGenerator.GetHexString(32, lowercase: true), email);
+        if (!ValidKey(key) || string.IsNullOrEmpty(subject))
+        {
+            return Rejected;
+        }
+
+        var userId = AccountId(key, $"terrascale:{subject}")[..32];
+        var id = AccountId(key, $"provider:terrascale:{userId}");
+        return await ReadAsync(key, id, ct) switch
+        {
+            Account account when account.DisabledAt is null && account.PasswordHash == TerraScaleLogin => await SignInAsync(key, account, ct),
+            Account => Rejected,
+            NoAccount => await RegisterAsync(key, id, "", TerraScaleLogin, tenantId, ct, userId),
+            HostingError error => error,
+        };
+    }
+
+    private async ValueTask<AppLoginResult> RegisterAsync(AppKey key, string id, string email, string hash, string? tenantId, CancellationToken ct, string? userId = null)
+    {
+        var user = new AppUser(userId ?? RandomNumberGenerator.GetHexString(32, lowercase: true), email);
         var login = Issue(id, user, time.GetUtcNow(), out var session);
         var payload = JsonSerializer.SerializeToElement(new
         {
@@ -275,8 +295,11 @@ public sealed partial class AppIdentity(
         }
 
         if (Text(data, "user_id") is not { Length: 32 } userId || userId.AsSpan().ContainsAnyExcept(Hex)
-            || Text(data, "email") is not { } email || NormalizeEmail(email) != email || AccountId(key, email) != document.Id
+            || Text(data, "email") is not { } email
             || Text(data, "password_hash") is not { Length: > 0 } hash || document.UpdatedAt == default
+            || (hash == TerraScaleLogin
+                ? email.Length != 0 || AccountId(key, $"provider:terrascale:{userId}") != document.Id
+                : NormalizeEmail(email) != email || AccountId(key, email) != document.Id)
             || !data.TryGetValue("sessions", out var json) || json.ValueKind != JsonValueKind.Array
             || json.GetArrayLength() > MaxSessions)
         {

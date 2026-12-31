@@ -100,6 +100,15 @@
 <DocsHeadingAnchor Level="2" Id="app-sign-in" Text="App sign-in with OpenID Connect" />
 <p>Every hosted app includes an isolated user directory separate from TerraScale dashboard accounts. The host handles <code>/_auth/register</code>, <code>/_auth/login</code> and <code>/_auth/logout</code>, never passes the session cookie to guest code, and supplies the signed-in caller in request metadata (and via <code>ts_auth.session</code>). Register a client to let your own servers sign people in with these accounts over <DocsLink Href="/docs/auth-and-billing#app-sign-in">OpenID Connect</DocsLink>.</p>
 
+<DocsHeadingAnchor Level="3" Id="sign-in-with-terrascale" Text="Sign in with TerraScale" />
+<p>Use a TerraScale account in any hosted app. The host handles consent, PKCE, token validation and the session cookie. Your handler receives the same signed-in user ID on subsequent visits. A TerraScale sign-in creates a separate identity from an email and password account. It requests only <code>openid</code>, so the email field is empty.</p>
+<ol>
+    <li>In your project’s Auth section, register a public OAuth client with the <code>openid</code> scope. Use the app’s exact HTTPS URL followed by <code>/_auth/terrascale/callback</code>. For an app at <code>https://demo.example.com/tasks</code>, register <code>https://demo.example.com/tasks/_auth/terrascale/callback</code>.</li>
+    <li>Replace <code>CLIENT_ID</code> in the link below with the public client ID. Replace <code>/tasks</code> with your mount path, or omit it on a dedicated host. The optional <code>page</code> is a URL-encoded path within the app and defaults to <code>/</code>.</li>
+</ol>
+<CodeSnippet Title="Sign-in link and sign-out form" Language="HTML" Code="@AppsDeploySnippets.TerraScaleLogin" Id="apps-terrascale-login" />
+<p>Use the normal request user for access checks. Apps on a shared host use its existing sign-in directory and tenant membership rules.</p>
+
 <DocsHeadingAnchor Level="2" Id="payments" Text="Accept a one-time payment" />
 <p>Hosted apps support multiple configured payment providers simultaneously on <code>/_pay</code>: <strong>Stripe</strong>, <strong>InfinitePay Pix</strong> (BRL), <strong>Mercado Pago</strong> Checkout Pro and <strong>Polar</strong>, with provider-scoped webhook routes at <code>/_pay/webhook/{merchant}</code> (and <code>/_pay/webhook</code> for single-merchant setups). Persist a unique reference per order using the server-stored price.</p>
 <div class="ts-callout ts-callout-warn">

@@ -13,7 +13,8 @@ public sealed partial class AppWeb(
     AppAuth auth,
     AppReleaseCache releases,
     ResolveAuthBranding? branding = null,
-    AppMembershipCheck? membership = null)
+    AppMembershipCheck? membership = null,
+    TerraScaleSignIn? platformSignIn = null)
 {
     private const string PagePolicy = "default-src 'none'; style-src 'self'; font-src 'self'; img-src 'self' https:; frame-ancestors 'none'; form-action 'self'; base-uri 'none'";
     private const string DataCode = "app_data_conflict";
@@ -57,6 +58,12 @@ public sealed partial class AppWeb(
                 || membership is null || !await membership(authKey, user.Id, tenant.Id, ct)))
         {
             token = "";
+        }
+
+        if (input.Path.Value is "/_auth/terrascale" or "/_auth/terrascale/callback")
+        {
+            await TerraScaleAsync(context, authKey, appKey, tenant, ct);
+            return;
         }
 
         if (input.Path.StartsWithSegments("/_auth", StringComparison.Ordinal))

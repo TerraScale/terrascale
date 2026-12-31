@@ -80,6 +80,35 @@ class Directory {
   }
 }
 
+async function platformSignIn(app: Directory, projectId: string, token: string): Promise<void> {
+  const http = app.http;
+  const headers = { "x-forwarded-proto": "https" };
+  const redirect = `https://${app.origin.host}/_auth/terrascale/callback`;
+  const created = expectJson(await http.post(`/projects/${projectId}/oauth/clients`, { name: "Hosted sign-in", redirectUris: [redirect], scopes: "openid", isPublic: true }, { token }), 201, "register platform client");
+  const client = str(obj(created["client"], "public client")["clientId"], "public client id");
+  const start = await app.send("GET", `/_auth/terrascale?client_id=${client}&page=%2Finbox`, headers);
+  equal(start.status, 302, "host begins TerraScale sign-in");
+  const authorize = new URL(str(start.headers.location, "authorize URL"));
+  equal(authorize.searchParams.get("redirect_uri"), redirect, "exact callback");
+  const session = { headers: { cookie: `ts_session=${token}` }, redirect: "manual" as const };
+  const consent = await http.get(authorize.pathname + authorize.search, session);
+  equal(consent.status, 302, "platform offers consent");
+  const path = str(consent.headers.get("location"), "consent URL");
+  const page = await http.get(path, session);
+  const csrf = /name="csrf_token" value="([^"]+)"/.exec(page.text)?.[1] ?? "";
+  const requestId = new URL(path, http.baseUrl).searchParams.get("request") ?? "";
+  const approval = await http.form("/oauth/authorize", { consent: requestId, csrf_token: csrf, decision: "approve" },
+    { ...session, headers: { ...session.headers, origin: http.baseUrl, "sec-fetch-site": "same-origin" } });
+  equal(approval.status, 302, "platform consent");
+  const target = new URL(str(approval.headers.get("location"), "OAuth callback"));
+  const callbackPath = target.pathname + target.search;
+  equal((await app.send("GET", callbackPath, headers)).status, 401, "callback needs the initiating browser");
+  const login = await app.send("GET", callbackPath, { ...headers, Cookie: cookieOf(start) });
+  equal([login.status, login.headers.location], [303, "/inbox"], "return with native session");
+  const signedIn = { ...headers, Cookie: cookieOf(login) };
+  equal((await app.send("GET", "/_auth/logout", signedIn)).status, 200, "native logout recognizes TerraScale session");
+}
+
 async function logoutReceiver(): Promise<{ url: string; tokens: string[]; refused: number; close: () => Promise<void> }> {
   const state = { url: "", tokens: [] as string[], refused: 0, close: async () => undefined };
   const server = createServer(async (req, res) => {
@@ -146,6 +175,7 @@ export async function appAuthStep(ctx: Context, starter: Promise<PromiseSettledR
     }));
     const idp = one!;
     const other = two!;
+    await platformSignIn(other, projectId, token);
     const [app, otherApp] = apps as [string, string];
     equal((await idp.send("GET", "/_auth/.well-known/openid-configuration")).status, 404, "no discovery before a client is registered");
     equal(expectJson(await http.post(`${app}/auth/clients`, { name: "Noe", redirectUris: ["http://noe.example/callback"] }, { token }), 400, "plain http redirect")["code"], "invalid_app", "only loopback may use http");

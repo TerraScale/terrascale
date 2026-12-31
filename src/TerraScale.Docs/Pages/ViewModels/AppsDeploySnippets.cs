@@ -2,6 +2,13 @@ namespace TerraScale.Docs.Pages.ViewModels;
 
 internal static class AppsDeploySnippets
 {
+    public const string TerraScaleLogin = """
+        <a href="/tasks/_auth/terrascale?client_id=CLIENT_ID&amp;page=%2Finbox">Continue with TerraScale</a>
+        <form method="post" action="/tasks/_auth/logout">
+          <button>Sign out</button>
+        </form>
+        """;
+
     public const string DeployCli = """
         export TS_API_URL="https://terrascale.tech"
         export TS_PROJECT_ID="01J8H71RSDFQBR6N2TSVVJGM95"

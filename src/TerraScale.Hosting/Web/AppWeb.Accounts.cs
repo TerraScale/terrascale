@@ -69,20 +69,12 @@ public sealed partial class AppWeb
             return;
         }
 
-        var cookie = new CookieOptions
-        {
-            HttpOnly = true,
-            Secure = input.IsHttps,
-            SameSite = SameSiteMode.Lax,
-            Path = "/",
-            MaxAge = TimeSpan.FromDays(AppIdentity.LifetimeDays),
-        };
         if (mode == "logout")
         {
             var loggedOut = await auth.LogoutAsync(key, token, ct);
             await (loggedOut switch
             {
-                HostingSuccess => SetCookieAsync(context, cookie, null, url),
+                HostingSuccess => SetCookieAsync(context, SessionOptions(input), null, url),
                 HostingError error => ErrorAsync(context, error),
             });
             return;
@@ -108,6 +100,21 @@ public sealed partial class AppWeb
             ? WrongFields(email, fields.GetValueOrDefault("password", ""), mode == HostedAuthPage.RegisterMode, language == "pt-BR")
             : AuthFieldErrors.None;
         fields.Clear();
+        await CompleteLoginAsync(context, key, tenant, url, login, mode, email, wrong, ct);
+    }
+
+    private static CookieOptions SessionOptions(HttpRequest input) => new()
+    {
+        HttpOnly = true,
+        Secure = input.IsHttps,
+        SameSite = SameSiteMode.Lax,
+        Path = "/",
+        MaxAge = TimeSpan.FromDays(AppIdentity.LifetimeDays),
+    };
+
+    private async Task CompleteLoginAsync(HttpContext context, AppKey key, AppTenant? tenant, string url,
+        AppLoginResult login, string mode, string email, AuthFieldErrors wrong, CancellationToken ct)
+    {
         if (login is AppLogin { Ended.Count: > 0 } signedIn)
         {
             await auth.SessionsEndedAsync(key, signedIn.User.Id, signedIn.Ended, ct);
@@ -126,7 +133,7 @@ public sealed partial class AppWeb
 
         await (login switch
         {
-            AppLogin success => SetCookieAsync(context, cookie, success.Token, url),
+            AppLogin success => SetCookieAsync(context, SessionOptions(context.Request), success.Token, url),
             HostingError error => RenderAccountAsync(context, key, mode, url, email, error, wrong),
         });
     }
