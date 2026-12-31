@@ -323,7 +323,7 @@ fn client_error(err: http.ClientError, idempotent: bool) -> Error {
 
 fn request_error(kind: http.RequestError, message: str, idempotent: bool) -> Error {
     match kind {
-        .InvalidUrl { .. } | .InvalidHeader { .. } | .Insecure | .Downgrade { .. } | .BadRedirect { .. } | .TooManyRedirects { .. } =>
+        .InvalidUrl { .. } | .InvalidHeader { .. } | .Insecure | .PrivateAddress { .. } | .Downgrade { .. } | .BadRedirect { .. } | .TooManyRedirects { .. } =>
             invalid("invalid_request", message)
         .Connect { .. } | .Dns { .. } =>
             Error { kind: .Network, code: "network_error", message: message.clone(), retryable: true }

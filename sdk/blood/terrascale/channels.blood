@@ -151,7 +151,7 @@ pub fn ChannelConn.connect(
     credential: str,
     options: ChannelOptions,
 ) -> ChannelConn
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+    needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
     fails { Error }
 {
     let db_path = db.channel_path()?
@@ -172,7 +172,7 @@ pub fn ChannelConn.connect(
 }
 
 pub fn ChannelConn.subscribe(mut c: ChannelConn, channel: str, deadline: u64)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
     fails { Error }
 {
     let text = encode_subscribe(channel)
@@ -184,7 +184,7 @@ pub fn ChannelConn.subscribe(mut c: ChannelConn, channel: str, deadline: u64)
 }
 
 pub fn ChannelConn.unsubscribe(mut c: ChannelConn, channel: str, deadline: u64)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
     fails { Error }
 {
     let text = encode_unsubscribe(channel)
@@ -196,7 +196,7 @@ pub fn ChannelConn.unsubscribe(mut c: ChannelConn, channel: str, deadline: u64)
 }
 
 pub fn ChannelConn.track(mut c: ChannelConn, channel: str, data_json: str, deadline: u64)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
     fails { Error }
 {
     let text = encode_track(channel, data_json)
@@ -211,7 +211,7 @@ pub fn ChannelConn.track(mut c: ChannelConn, channel: str, data_json: str, deadl
 }
 
 pub fn ChannelConn.untrack(mut c: ChannelConn, channel: str, deadline: u64)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
     fails { Error }
 {
     let text = encode_untrack(channel)
@@ -223,7 +223,7 @@ pub fn ChannelConn.untrack(mut c: ChannelConn, channel: str, deadline: u64)
 }
 
 pub fn ChannelConn.broadcast(mut c: ChannelConn, channel: str, event: str, data_json: str, deadline: u64)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
     fails { Error }
 {
     if event.len() == 0 {
@@ -241,7 +241,7 @@ pub fn ChannelConn.broadcast(mut c: ChannelConn, channel: str, event: str, data_
 }
 
 pub fn ChannelConn.next(mut c: ChannelConn, deadline: u64) -> Option<str>
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
     fails { Error }
 {
     loop {
@@ -287,7 +287,7 @@ pub fn ChannelConn.retry_hint_ms(c: ChannelConn) -> Option<u64> {
 }
 
 pub fn ChannelConn.close(move c: ChannelConn, timeout_ms: u64)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
 {
     c.conn.close(http.WsClose.normal(), timeout_ms)
 }

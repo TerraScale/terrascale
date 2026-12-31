@@ -218,8 +218,10 @@ export async function functionsRuntimePhase(_ctx: Context, step: Step): Promise<
     });
 
     await step("functions: stopping the server abruptly stops its launcher and every runner", async () => {
-      const runners = childrenOf(launcher);
-      ok(runners.length > 0, "the launcher keeps a spare runner");
+      const runners = await until("the restarted launcher to have a live spare runner", 10_000, async () => {
+        const children = childrenOf(launcher);
+        return children.some(alive) ? children : undefined;
+      });
       await node.kill();
       const left = await until("the launcher and its runners to exit", 10_000, async () => {
         const living = [launcher, ...runners].filter(alive);

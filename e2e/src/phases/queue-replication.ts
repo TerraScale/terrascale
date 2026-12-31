@@ -73,7 +73,7 @@ export async function startNatsCluster(root: string, ports: readonly number[]): 
         `  ]`,
         `}`,
       ].join("\n"));
-      children.push(spawn("/usr/sbin/nats-server", ["-c", conf], { stdio: "ignore" }));
+      children.push(spawn(process.env["TS_NATS_BIN"] ?? "/usr/sbin/nats-server", ["-c", conf], { stdio: "ignore" }));
     }
     await waitFor("nats 3-node quorum", 15_000, async () => {
       for (const s of specs) {

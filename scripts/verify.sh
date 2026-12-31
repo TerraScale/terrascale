@@ -24,8 +24,8 @@ for arg in "$@"; do
       echo "  --e2e            also run the minimal critical e2e suite"
       echo "  --fresh          compile everything again and repeat checks that already passed on identical inputs"
       echo "  --single-file    also run the single-file analyzer (IL3000 to IL3005) on src/, as CI does before every deploy"
-      echo "  --skip-sdks      skip the TypeScript, Go and Rust SDK checks"
-      echo "  --only-sdks      run only the policy checks and the TypeScript, Go and Rust SDK checks"
+      echo "  --skip-sdks      skip the Blood, TypeScript, Go and Rust SDK checks"
+      echo "  --only-sdks      run only the policy checks and the Blood, TypeScript, Go and Rust SDK checks"
       echo "  --skip-packages  skip the .NET SDK and CLI pack checks and the samples outside the solution"
       echo "  --only-packages  run only the policy checks and what --skip-packages skips, after building the .NET SDK, UIKit and CLI"
       exit 0
@@ -586,7 +586,16 @@ check_typescript_sdk() {
 
 check_blood_sdk() {
   step "sdk/blood check"
-  (cd sdk/blood && blood check .)
+  if [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_OS:-} == Linux && ${RUNNER_ARCH:-} == X64 ]]; then
+    local version=0.0.28 dir="$verification_logs/blood"
+    local sha256=6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b
+    mkdir -p "$dir"
+    curl -fsSL --retry 3 --max-time 120 "https://github.com/anomalyco/blood/releases/download/v$version/blood-$version-linux-x86_64.tar.gz" -o "$dir/sdk.tar.gz"
+    echo "$sha256  $dir/sdk.tar.gz" | sha256sum --check --strict -
+    tar -xzf "$dir/sdk.tar.gz" -C "$dir"
+    export PATH="$dir:$PATH"
+  fi
+  (cd sdk/blood && blood pkg fetch && blood check --frozen && blood test --frozen)
 }
 
 check_go_sdk() {
@@ -740,7 +749,7 @@ if ((run_sdks)); then
   if [[ -f sdk/guest-ts/package.json ]]; then
     start_check check_guest_ts_sdk
   fi
-  if [[ -f sdk/blood/workspace.blood ]] && command -v blood >/dev/null 2>&1; then
+  if [[ -f sdk/blood/workspace.blood ]] && { [[ ${GITHUB_ACTIONS:-} == true ]] || command -v blood >/dev/null 2>&1; }; then
     start_check check_blood_sdk
   fi
   if [[ -f sdk/go/go.mod ]] && command -v go >/dev/null 2>&1; then
@@ -779,7 +788,7 @@ if ((run_e2e && failed == 0)); then
   start_check check_e2e
 fi
 
-for check in check_dotnet_sdk check_dotnet_cli_package check_guest_ts_sdk check_go_sdk check_or_reuse_rust_sdk check_rust_guest_sdk check_e2e; do
+for check in check_dotnet_sdk check_dotnet_cli_package check_guest_ts_sdk check_blood_sdk check_go_sdk check_or_reuse_rust_sdk check_rust_guest_sdk check_e2e; do
   finish_check "$check" || failed=1
 done
 if ((failed)); then
