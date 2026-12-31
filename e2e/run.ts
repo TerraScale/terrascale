@@ -217,13 +217,15 @@ async function main(): Promise<number> {
     if (needsServer) server.start();
     const ctx = new Context(new HttpClient(server.baseUrl), server.dataDir, server.mailDir, server.purgeCapture, server.s3Dir, server.paymentProviders);
     const runner = new Runner(server);
-    isolatedChecks = Promise.all(isolatedLanes.map(async (lane) => {
+    const runLane = async (lane: readonly PhaseName[]) => {
       for (const name of lane) {
         if (selected.includes(name)) {
           await runner.phase(name, (step) => runPhase(name, ctx, step));
         }
       }
-    }));
+    };
+    const serial = process.env["TS_E2E_SERIAL"] === "1";
+    if (!serial) isolatedChecks = Promise.all(isolatedLanes.map(runLane));
     try {
       if (needsServer) await server.waitUntilReady(startLimitMs);
     } catch (error) {
@@ -235,6 +237,7 @@ async function main(): Promise<number> {
         await runner.phase(name, (step) => runPhase(name, ctx, step));
       }
     }
+    if (serial) isolatedChecks = runLane(isolatedLanes.flat());
     await isolatedChecks;
     const seconds = ((Date.now() - started) / 1000).toFixed(1);
     if (runner.failures.length > 0) {

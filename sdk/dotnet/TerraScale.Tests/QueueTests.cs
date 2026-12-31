@@ -182,6 +182,7 @@ internal static class QueueTests
 
         async Task TestConsumePrefetchExtendAndLostAsync()
         {
+            var prefetched = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var recv = 0;
             var extended = new ConcurrentBag<string>();
             var handled = new ConcurrentQueue<string>();
@@ -199,6 +200,7 @@ internal static class QueueTests
                     }
                     if (n == 2)
                     {
+                        prefetched.SetResult();
                         return ("200 OK", $$"""{"messages":[{"id":"p2","body":"b","attempt":1,"enqueuedAt":"{{exp}}","lease":"l2","expiresAt":"{{exp}}"}]}""");
                     }
                     return ("200 OK", """{"messages":[]}""");
@@ -236,6 +238,7 @@ internal static class QueueTests
                     return QueueDecisions.Ack;
                 },
                 new QueueConsumeOptions { Concurrency = 1, Prefetch = 1, MaxMessages = 2, AutoExtend = true });
+            await prefetched.Task.WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
             await Task.Delay(700).ConfigureAwait(false);
             Check(recv >= 2, $"expected prefetch >= 2 receives, got {recv}");
             Check(extended.Contains("p1"), "p1 was not extended while running");
@@ -250,6 +253,7 @@ internal static class QueueTests
         async Task TestConsumeCancelDrainAsync()
         {
             using var cts = new CancellationTokenSource();
+            var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var handled = new ConcurrentQueue<string>();
             var acked = new ConcurrentQueue<string>();
             var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -274,12 +278,13 @@ internal static class QueueTests
                 async (msg, _) =>
                 {
                     handled.Enqueue(msg.Id);
+                    started.TrySetResult();
                     await gate.Task.ConfigureAwait(false);
                     return QueueDecisions.Ack;
                 },
                 new QueueConsumeOptions { Concurrency = 1, Prefetch = 1, AutoExtend = false },
                 cts.Token);
-            await Task.Delay(50).ConfigureAwait(false);
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
             await cts.CancelAsync().ConfigureAwait(false);
             gate.SetResult();
             var outcome = await consuming.ConfigureAwait(false);
