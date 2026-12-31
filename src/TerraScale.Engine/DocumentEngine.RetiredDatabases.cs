@@ -134,7 +134,7 @@ public sealed partial class DocumentEngine
             }
 
             await using var tx = opened;
-            var results = new List<TransactionResultItem>(records.Count);
+            var results = new TransactionResults(records.Count, false);
             var pendingOps = new List<PendingOp>(records.Count);
             for (var i = 0; i < records.Count; i++)
             {

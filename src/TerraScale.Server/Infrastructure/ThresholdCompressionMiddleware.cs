@@ -16,7 +16,7 @@ public sealed class ThresholdCompressionMiddleware(RequestDelegate next)
 {
     public const int MinimumBytes = 4096;
     internal const int DocumentReadMinimumBytes = 352;
-    private const int GzipDocumentReadMinimumBytes = 768;
+    private const int GzipDocumentReadMinimumBytes = 512;
     public const int CloudflareApiMinimumBytes = 65536;
 
     private static readonly FrozenSet<string> CompressibleMimeTypes = ResponseCompressionDefaults.MimeTypes

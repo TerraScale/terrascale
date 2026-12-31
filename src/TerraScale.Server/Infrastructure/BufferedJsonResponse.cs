@@ -6,7 +6,7 @@ namespace TerraScale.Server.Infrastructure;
 
 internal static class BufferedJsonResponse
 {
-    private const int SmallGzipBytes = 8192;
+    private const int SmallPayloadBytes = 8192;
     private static readonly ZLibCompressionOptions GzipOptions = new() { CompressionLevel = 2 };
 
     [ThreadStatic]
@@ -51,7 +51,7 @@ internal static class BufferedJsonResponse
         }
 
         if (kind == ThresholdCompressionKind.Gzip
-            && (payload.Length <= SmallGzipBytes || (entry is not null && Volatile.Read(ref entry.Accessed) != 0 && entry.Owner is not null)))
+            && (payload.Length <= SmallPayloadBytes || (entry is not null && Volatile.Read(ref entry.Accessed) != 0 && entry.Owner is not null)))
         {
             return WriteGzipAsync(context, payload, entry);
         }
@@ -61,7 +61,7 @@ internal static class BufferedJsonResponse
 
     private static async Task WriteGzipAsync(HttpContext context, ReadOnlyMemory<byte> payload, ReadCacheEntry? entry)
     {
-        var stream = spareGzipBuffer ?? new MemoryStream(Math.Min(SmallGzipBytes, payload.Length));
+        var stream = spareGzipBuffer ?? new MemoryStream(Math.Min(SmallPayloadBytes, payload.Length));
         spareGzipBuffer = null;
         try
         {
@@ -80,7 +80,7 @@ internal static class BufferedJsonResponse
         }
         finally
         {
-            if (stream.Capacity <= SmallGzipBytes * 2)
+            if (stream.Capacity <= SmallPayloadBytes * 2)
             {
                 stream.SetLength(0);
                 spareGzipBuffer = stream;
@@ -97,10 +97,12 @@ internal static class BufferedJsonResponse
         var rented = ArrayPool<byte>.Shared.Rent(BrotliEncoder.GetMaxCompressedLength(payload.Length));
         try
         {
-            if (BrotliEncoder.TryCompress(payload.Span, rented, out var length, quality: 1, window: 18))
+            var reusable = entry is not null && Volatile.Read(ref entry.Accessed) != 0 && entry.Owner is not null;
+            var quality = reusable && payload.Length <= SmallPayloadBytes ? 3 : 1;
+            if (BrotliEncoder.TryCompress(payload.Span, rented, out var length, quality, window: 18))
             {
                 var encoded = rented.AsMemory(0, length);
-                if (entry is not null && Volatile.Read(ref entry.Accessed) != 0)
+                if (reusable && entry is not null)
                 {
                     entry.Owner?.RememberEncoding(entry, ThresholdCompressionKind.Brotli, encoded.Span);
                 }

@@ -634,7 +634,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
             return unmet;
         }
 
-        var results = new List<TransactionResultItem>(request.Operations.Count);
+        var results = new TransactionResults(request.Operations.Count, request.ReturnDocuments);
         var pendingOps = new List<PendingOp>(request.Operations.Count);
 
         var operations = request.Operations;
@@ -690,7 +690,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         var commitOutcome = await CommitWithOpLogAsync(conn, tx, databaseKey, pendingOps, cancellationToken).ConfigureAwait(false);
         return commitOutcome switch
         {
-            int => new TransactionResponse(results),
+            int => new TransactionResponse(results.Items),
             SqliteUniqueViolation u => new UniqueConstraintFailure(u.Detail),
             SqliteForeignKeyViolation fk => new ForeignKeyFailure(fk.Detail),
             SqliteConstraintViolation c => new EngineValidationFailure(c.Detail),
@@ -708,7 +708,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         CompiledCollection compiled,
         TransactionOperation op,
         int index,
-        List<TransactionResultItem> results,
+        TransactionResults results,
         List<PendingOp> pendingOps,
         CancellationToken cancellationToken)
     {
@@ -731,7 +731,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
     }
 
     private TransactionOutcome? RecordWrite(
-        List<TransactionResultItem> results,
+        TransactionResults results,
         List<PendingOp> pendingOps,
         string opKind,
         TransactionOperation op,
@@ -760,7 +760,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         CompiledCollection compiled,
         TransactionOperation op,
         string deleteId,
-        List<TransactionResultItem> results,
+        TransactionResults results,
         List<PendingOp> pendingOps,
         CancellationToken cancellationToken)
     {
@@ -770,7 +770,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
     }
 
     private static TransactionOutcome? RecordDelete(
-        List<TransactionResultItem> results,
+        TransactionResults results,
         List<PendingOp> pendingOps,
         TransactionOperation op,
         DeleteDocumentOutcome outcome,
@@ -785,7 +785,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         };
 
     private static TransactionOutcome? AppendTxItem(
-        List<TransactionResultItem> results,
+        TransactionResults results,
         List<PendingOp> pendingOps,
         PendingOp pendingOp,
         TransactionOpKind kind,
@@ -793,7 +793,9 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         string id,
         StoredDocument? doc)
     {
-        results.Add(new TransactionResultItem(kind, collection, id, doc));
+        results.Items.Add(results.ReturnDocuments || doc is null
+            ? new TransactionResultItem(kind, collection, id, doc)
+            : new TransactionResultItem(kind, collection, id, null, UpdatedAt: doc.UpdatedAt));
         pendingOps.Add(pendingOp);
         return null;
     }

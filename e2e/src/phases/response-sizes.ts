@@ -225,6 +225,13 @@ export async function responseSizesPhase(ctx: Context, step: Step): Promise<void
     expectStatus(await ctx.http.post(`${dbPath}/collections/blobs/documents`, { id: "note", size: 300, text: "a".repeat(300) }, { token }), 201, "POST short document");
     routes.push({ label: "document note", path: `${dbPath}/collections/blobs/documents/note`, minBytes: 400 });
     routes.push({ label: "document projection", path: `${dbPath}/collections/blobs/documents/note?select=size`, minBytes: 100 });
+    const medium = { id: "medium", text: "local document ".repeat(28) };
+    expectStatus(await ctx.http.post(`${dbPath}/collections/blobs/documents`, medium, { token }), 201, "insert medium document");
+    const route = { label: "document medium", path: `${dbPath}/collections/blobs/documents/medium`, minBytes: 512 };
+    const compressed = await fetchRaw(ctx.http.baseUrl, route, token, { "accept-encoding": "gzip" }, route.label);
+    equal(compressed.encoding, "gzip", "first medium read uses gzip");
+    ok(compressed.bytes < compressed.text.length && compressed.text.length < 768, "medium document shrinks");
+    equal(JSON.parse(compressed.text).data.text, medium.text, "first compressed read preserves content");
     for (const [kb, id] of [[1, "live"], [10, "count"], [60, "download"], [200, "events"]] as const) {
       const inserted = expectJson(await ctx.http.post(`${dbPath}/collections/blobs/documents`, { id, size: kb, text: "x".repeat(kb * 1024) }, { token }), 201, `POST ${kb} KB document`);
       routes.push({ label: `document ${kb} KB`, path: `${dbPath}/collections/blobs/documents/${str(inserted["id"], "document id")}`, minBytes: kb * 1024 });

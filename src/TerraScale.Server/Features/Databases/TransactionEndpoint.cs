@@ -170,7 +170,7 @@ public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine 
 
         return res switch
         {
-            TransactionResponse resp => Committed(db, resp, request.ReturnDocuments, batch, versions is not null, trace),
+            TransactionResponse resp => Committed(db, resp, batch, versions is not null, trace),
             CollectionNotFound nf => At(RequestAuth.MapEngineError(nf), request, trace),
             DocumentNotFound dnf => At(RequestAuth.MapEngineError(dnf), request, trace),
             EngineValidationFailure v => At(RequestAuth.MapEngineError(v), request, trace),
@@ -208,7 +208,7 @@ public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine 
             ? result.At(new ApiErrorOperation(index, failed.Collection, failed.Id))
             : error;
 
-    private IResult Committed(AuthorizedDatabase db, TransactionResponse resp, bool returnDocuments, BatchReservation batch, bool recoverable, TransactionTrace trace)
+    private IResult Committed(AuthorizedDatabase db, TransactionResponse resp, BatchReservation batch, bool recoverable, TransactionTrace trace)
     {
         batch.Commit(resp.Results.Count);
         if (trace.Enqueues is { Count: > 0 } enqueues)
@@ -237,7 +237,6 @@ public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine 
             }
         }
 
-        var response = returnDocuments ? resp : new TransactionResponse([.. resp.Results.Select(static item => item with { Document = null, UpdatedAt = item.Document?.UpdatedAt })]);
-        return recoverable ? TransactionTickets.Response(response) : DirectJson.Transaction(response);
+        return recoverable ? TransactionTickets.Response(resp) : DirectJson.Transaction(resp);
     }
 }

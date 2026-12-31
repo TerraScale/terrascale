@@ -40,6 +40,7 @@ public readonly union DownloadSnapshotOutcome(DecompressedSnapshotInfo, Snapshot
 public sealed partial class SnapshotStreamCodec
 {
     public const int Level = 1;
+    private const int FullSnapshotLevel = 6;
 
     public const int MagicLength = 16;
 
@@ -55,7 +56,7 @@ public sealed partial class SnapshotStreamCodec
 
     private const ulong ContentSizeError = unchecked((ulong)-2);
 
-    private static readonly BoundedPool<Compressor> Compressors = new(MaxPooledCompressors, static () => new Compressor(Level));
+    private static readonly BoundedPool<Compressor> Compressors = new(MaxPooledCompressors, static () => new Compressor(FullSnapshotLevel));
     private static readonly BoundedPool<Decompressor> Decompressors = new(MaxPooledCompressors, static () => CreateDecompressor(MaxWindowLog));
 
     private readonly TimeProvider _timeProvider;
@@ -645,7 +646,7 @@ public sealed partial class SnapshotStreamCodec
             await using var output = writer.AsStream(leaveOpen: true);
             using var rawHash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             var foreign = false;
-            await using (var compressor = new CompressionStream(output, Level, BufferBytes, leaveOpen: true))
+            await using (var compressor = new CompressionStream(output, FullSnapshotLevel, BufferBytes, leaveOpen: true))
             {
                 int read;
                 while ((read = await input.ReadAsync(rented.AsMemory(0, BufferBytes), token).ConfigureAwait(false)) > 0)

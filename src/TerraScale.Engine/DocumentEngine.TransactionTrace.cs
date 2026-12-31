@@ -84,9 +84,15 @@ public sealed partial class DocumentEngine
             : ExecuteTransactionSlowAsync(databaseKey, request, trace, cancellationToken);
     }
 
-    private static TransactionOutcome? RecordAbsent(List<TransactionResultItem> results, string collection, string id)
+    private readonly struct TransactionResults(int count, bool returnDocuments)
     {
-        results.Add(new TransactionResultItem(TransactionOpKind.Delete, collection, id, Document: null, Missing: true));
+        public List<TransactionResultItem> Items { get; } = new(count);
+        public bool ReturnDocuments { get; } = returnDocuments;
+    }
+
+    private static TransactionOutcome? RecordAbsent(TransactionResults results, string collection, string id)
+    {
+        results.Items.Add(new TransactionResultItem(TransactionOpKind.Delete, collection, id, Document: null, Missing: true));
         return null;
     }
 

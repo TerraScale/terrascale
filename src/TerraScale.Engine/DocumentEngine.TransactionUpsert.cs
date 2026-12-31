@@ -45,7 +45,7 @@ public sealed partial class DocumentEngine
 
     private TransactionOutcome? ExecuteTransactionUpsertRaw(
         sqlite3 db, RawHandleState state, string databaseKey, CompiledCollection compiled, TransactionOperation op,
-        List<TransactionResultItem> results, List<PendingOp> pendingOps, DateTimeOffset utcNow, ReadOnlySpan<byte> nowUtf8, CancellationToken cancellationToken)
+        TransactionResults results, List<PendingOp> pendingOps, DateTimeOffset utcNow, ReadOnlySpan<byte> nowUtf8, CancellationToken cancellationToken)
     {
         var payload = op.Data!.Value;
         if (CheckPayloadText(payload) is { } badText) { return badText; }

@@ -112,7 +112,7 @@ public sealed partial class DocumentEngine
 
                     trace?.StartClock();
                     trace?.ReachRun(0);
-                    var results = new List<TransactionResultItem>(count);
+                    var results = new TransactionResults(count, true);
                     var pendingOps = new List<PendingOp>(count);
                     Span<byte> nowBuf = stackalloc byte[28];
                     var nowUtf8 = nowBuf[..StoredDocumentJsonConverter.WriteUtcTimestampIsoZ(utcNow, nowBuf)];
@@ -125,7 +125,7 @@ public sealed partial class DocumentEngine
                         trace?.Leave();
                         var epoch = hasEpoch ? cachedEpoch : CollectionEpoch.None;
                         var commitOutcome = CommitBatchWriteRaw(db, state, slot, databaseKey, pendingOps, epoch, null, nowMs, nowUtf8, compiled.NameUtf8, ref deferredCommits, out _, out _, cancellationToken);
-                        if (commitOutcome is int) { committed = true; outcome = new TransactionResponse(results); return true; }
+                        if (commitOutcome is int) { committed = true; outcome = new TransactionResponse(results.Items); return true; }
                         outcome = MapBulkCreateFailure(commitOutcome); return true;
                     }
                     finally { if (!committed) { SqliteRaw.RollbackQuietlyRaw(db, state); } }
@@ -261,7 +261,7 @@ public sealed partial class DocumentEngine
         if (!SqliteRaw.TryBeginImmediateRaw(db, state, out var refused)) { outcome = refused; return true; }
 
         trace?.StartClock();
-        var results = new List<TransactionResultItem>(operations.Count);
+        var results = new TransactionResults(operations.Count, request.ReturnDocuments);
         var pendingOps = new List<PendingOp>(operations.Count);
         DateTimeOffset utcNow = default;
         long nowMs = 0;
@@ -339,14 +339,14 @@ public sealed partial class DocumentEngine
             trace?.Leave();
             var singleCollectionUtf8 = singleCollection && firstCompiled is not null ? firstCompiled.NameUtf8 : ReadOnlySpan<byte>.Empty;
             var commitOutcome = CommitBatchWriteRaw(db, state, slot, databaseKey, pendingOps, singleEpoch, epochs, nowMs, nowBuf[..nowLen], singleCollectionUtf8, ref deferredCommits, out _, out _, cancellationToken);
-            if (commitOutcome is int) { committed = true; outcome = new TransactionResponse(results); return true; }
+            if (commitOutcome is int) { committed = true; outcome = new TransactionResponse(results.Items); return true; }
             outcome = MapBulkCreateFailure(commitOutcome); return true;
         }
         finally { if (!committed) { SqliteRaw.RollbackQuietlyRaw(db, state); } }
     }
 
     private TransactionOutcome? RecordWriteFromSnapshot(
-        List<TransactionResultItem> results,
+        TransactionResults results,
         List<PendingOp> pendingOps,
         string opKind,
         TransactionOperation op,
@@ -375,7 +375,7 @@ public sealed partial class DocumentEngine
         string databaseKey,
         CompiledCollection compiled,
         PreparedDocument[] prepared,
-        List<TransactionResultItem> results,
+        TransactionResults results,
         List<PendingOp> pendingOps,
         TransactionTrace? trace,
         CancellationToken cancellationToken)
@@ -388,7 +388,7 @@ public sealed partial class DocumentEngine
 
     private TransactionOutcome? ExecutePreparedBulkCreateRaw(
         sqlite3 db, RawHandleState? state, CompiledCollection compiled, PreparedDocument[] preparedBatch, int count,
-        List<TransactionResultItem> results, List<PendingOp> pendingOps, DateTimeOffset utcNow, ReadOnlySpan<byte> nowUtf8, TransactionTrace? trace, CancellationToken cancellationToken)
+        TransactionResults results, List<PendingOp> pendingOps, DateTimeOffset utcNow, ReadOnlySpan<byte> nowUtf8, TransactionTrace? trace, CancellationToken cancellationToken)
     {
         var snapshots = ArrayPool<(IReadOnlyDictionary<string, JsonElement> RawData, byte[] SnapshotUtf8)>.Shared.Rent(count);
         try
@@ -433,9 +433,10 @@ public sealed partial class DocumentEngine
             {
                 ref readonly var p = ref preparedBatch[k];
                 var (rawData, snapshotUtf8) = snapshots[k];
-                var doc = new StoredDocument(p.Id, ts, ts, rawData);
                 var pending = DocumentWriteOpFromSnapshot(OpLogKinds.DocumentInsert, collectionName, p.Id, snapshotUtf8);
-                results.Add(new TransactionResultItem(TransactionOpKind.Create, collectionName, p.Id, doc));
+                results.Items.Add(results.ReturnDocuments
+                    ? new TransactionResultItem(TransactionOpKind.Create, collectionName, p.Id, new StoredDocument(p.Id, ts, ts, rawData))
+                    : new TransactionResultItem(TransactionOpKind.Create, collectionName, p.Id, null, UpdatedAt: ts));
                 pendingOps.Add(pending with { Hlc = firstHlc + k });
             }
             return null;
