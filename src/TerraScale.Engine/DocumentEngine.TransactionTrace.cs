@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using TerraScale.Engine.Query;
+using TerraScale.Engine.Replication;
 
 namespace TerraScale.Engine;
 
@@ -100,5 +101,21 @@ public sealed partial class DocumentEngine
     {
         trace?.ReachInRun(offset);
         return failure;
+    }
+
+    private static TransactionOutcome? AppendTxItem(
+        TransactionResults results,
+        List<PendingOp> pendingOps,
+        PendingOp pendingOp,
+        TransactionOpKind kind,
+        string collection,
+        string id,
+        StoredDocument? doc)
+    {
+        results.Items.Add(results.ReturnDocuments || doc is null
+            ? new TransactionResultItem(kind, collection, id, doc)
+            : new TransactionResultItem(kind, collection, id, null, UpdatedAt: doc.UpdatedAt));
+        pendingOps.Add(pendingOp);
+        return null;
     }
 }

@@ -284,7 +284,7 @@ public sealed partial class DocumentEngine
                 var op = operations[i];
                 trace?.Reach(i);
                 if (trace?.Expired() is { } late) { outcome = late; return true; }
-                if (op.Op == TransactionOpKind.Check) { RecordCheck(results, op, trace); continue; }
+                if (op.Op == TransactionOpKind.Check) { RecordCheck(results.Items, op, trace); continue; }
                 CompiledCollection compiled;
                 if (singleCollection || ReferenceEquals(op.Collection, firstCollection) || string.Equals(op.Collection, firstCollection, StringComparison.Ordinal)) { compiled = firstCompiled!; }
                 else { catalog.TryGetCollection(op.Collection!, out compiled!); }

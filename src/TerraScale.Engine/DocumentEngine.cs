@@ -652,7 +652,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
 
             if (op.Op is TransactionOpKind.Enqueue or TransactionOpKind.Ack or TransactionOpKind.Check or TransactionOpKind.Publish)
             {
-                if (UnwrittenOpInTransaction(conn, tx, databaseKey, op, results, pendingOps, trace) is { } error) { await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false); return Widen(error); }
+                if (UnwrittenOpInTransaction(conn, tx, databaseKey, op, results.Items, pendingOps, trace) is { } error) { await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false); return Widen(error); }
                 continue;
             }
             if (!catalog.TryGetCollection(op.Collection, out var compiled))
@@ -783,20 +783,4 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
             ForeignKeyFailure fk => fk,
             StorageFailure s => s,
         };
-
-    private static TransactionOutcome? AppendTxItem(
-        TransactionResults results,
-        List<PendingOp> pendingOps,
-        PendingOp pendingOp,
-        TransactionOpKind kind,
-        string collection,
-        string id,
-        StoredDocument? doc)
-    {
-        results.Items.Add(results.ReturnDocuments || doc is null
-            ? new TransactionResultItem(kind, collection, id, doc)
-            : new TransactionResultItem(kind, collection, id, null, UpdatedAt: doc.UpdatedAt));
-        pendingOps.Add(pendingOp);
-        return null;
-    }
 }

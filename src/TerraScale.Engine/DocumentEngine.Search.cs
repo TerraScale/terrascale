@@ -376,7 +376,7 @@ public sealed partial class DocumentEngine
         string databaseKey, string collectionName, SearchRequest request, string ftsQuery, bool singleStatement, IReadOnlyList<VectorSearchHit>? vectorHits, CancellationToken cancellationToken)
     {
         if (!IsPlatformDatabaseKey(databaseKey) && !_hot.IsHot(databaseKey)
-            && await TryReadColdAsync(databaseKey, new ColdReadRequest(collectionName, new ColdTextSearch(request, ftsQuery), SmallSnapshotOnly: true), cancellationToken).ConfigureAwait(false)
+            && await TryReadColdAsync(databaseKey, new ColdReadRequest(collectionName, new ColdTextSearch(request, ftsQuery, vectorHits), SmallSnapshotOnly: true), cancellationToken).ConfigureAwait(false)
                 is { } cold && cold is QueryDocumentsOutcome result)
         {
             return result;
@@ -782,19 +782,6 @@ public sealed partial class DocumentEngine
         var projected = new StoredDocument[items.Count];
         for (var i = 0; i < items.Count; i++) { projected[i] = DocumentCodec.ApplySelect(items[i], allowed); }
         return projected;
-    }
-
-    private static string? ValidateSelect(IReadOnlyList<string>? select) =>
-        SelectEntries.HasComputed(select)
-            ? "Computed select entries ({\"as\",\"expr\"}) are available in query only."
-            : ValidatePlainSelect(select);
-
-    private static string? ValidatePlainSelect(IReadOnlyList<string>? select)
-    {
-        if (select is null) { return null; }
-        if (select.Count > MaxSelectFields) { return $"Select accepts at most {MaxSelectFields} fields."; }
-        for (var i = 0; i < select.Count; i++) { if (string.IsNullOrWhiteSpace(select[i])) { return $"Select entry {i} must name a field."; } }
-        return null;
     }
 
     private static long ToInt64(object? value) => value switch

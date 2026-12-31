@@ -204,7 +204,7 @@ test "canonical_query_params elides defaults and sorts keys" {
     assert qs.starts_with("cursor=cur+1&include=author%2Ctags&includeTotal=false&limit=25&offset=10&select=id%2Ctitle&sort=-score%2Cid&where=")
 }
 
-test "canonical_query_params rejects complex include, bad sort, and >2048B" {
+test "canonical_query_params rejects complex include, bad sort, and >4095B" {
     let named = [Include.new("author").named("writer")]
     assert canonical_query_params("", [], named, [], .None, .None, .None, .None) is .None
 
@@ -215,16 +215,16 @@ test "canonical_query_params rejects complex include, bad sort, and >2048B" {
     assert canonical_query_params("", bad_sort, [], [], .None, .None, .None, .None) is .None
 
     let big = ""
-    for _ in 0..2049 { big.push("a") }
+    for _ in 0..4096 { big.push("a") }
     assert canonical_query_params(big, [], [], [], .None, .None, .None, .None) is .None
     assert canonical_query_params("", [], [], [], .None, .None, .Some(big), .None) is .None
 }
 
-test "canonical_count_params handles empty, valid, and >2048B" {
+test "canonical_count_params handles empty, valid, and >4095B" {
     assert canonical_count_params("") == .Some("")
     assert canonical_count_params("{\"a\":1}") == .Some("where=%7B%22a%22%3A1%7D")
     let big = ""
-    for _ in 0..2049 { big.push("z") }
+    for _ in 0..4096 { big.push("z") }
     assert canonical_count_params(big) is .None
 }
 

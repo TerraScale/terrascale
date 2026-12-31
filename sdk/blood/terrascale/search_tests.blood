@@ -32,7 +32,7 @@ test "canonical_search_params elides limit=20 and offset=0 and sorts the options
     assert ids == .Some("idsOnly=true&languages=pt%2Cen&limit=1000&match=any&q=casa")
 
     let big = ""
-    for _ in 0..2049 { big.push("x") }
+    for _ in 0..4096 { big.push("x") }
     assert canonical_search_params(big, "", .None, .None, SearchOptions {}, false) is .None
 }
 

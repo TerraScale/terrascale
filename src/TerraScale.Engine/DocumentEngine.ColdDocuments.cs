@@ -15,7 +15,7 @@ public sealed record ColdDocumentLookup(string Id, IReadOnlyList<IncludeSpec>? I
 
 public readonly record struct ProjectedColdDocument(StoredDocument Document);
 
-public sealed record ColdTextSearch(SearchRequest Request, string Expression);
+public sealed record ColdTextSearch(SearchRequest Request, string Expression, IReadOnlyList<VectorSearchHit>? VectorHits);
 
 public sealed record ColdVectorSearch(string DatabaseKey, VectorSearchRequest Request);
 
@@ -221,7 +221,7 @@ public sealed partial class DocumentEngine
             ColdDocumentLookup lookup => await ExecuteGetDocumentCatalogAsync(scope, request.Collection,
                 lookup.Id, lookup.Include, lookup.Select, catalog, scope.Token).ConfigureAwait(false),
             AggregateRequest aggregate => ExecuteAggregateCatalogSync(scope, request.Collection, aggregate, catalog, scope.Token),
-            ColdTextSearch search => await ExecuteSearchCatalogAsync(scope, request.Collection, search.Request, search.Expression, catalog, scope.Token).ConfigureAwait(false),
+            ColdTextSearch search => await ExecuteSearchCatalogAsync(scope, request.Collection, search.Request, search.Expression, catalog, search.VectorHits, scope.Token).ConfigureAwait(false),
             ColdVectorSearch vector => ExecuteColdVector(scope, request.Collection, vector, catalog),
             QueryRequest query => await ExecuteQueryCatalogAsync(scope, request.Collection, query, catalog, scope.Token).ConfigureAwait(false),
         };
