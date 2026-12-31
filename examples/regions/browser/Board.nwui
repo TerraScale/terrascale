@@ -1,4 +1,4 @@
-<main class="board">
+<main class="board" aria-busy="@(Program.Pending.Value == 0 ? "false" : "true")">
     <div class="tools">
         <div class="intro"><h1>One board, four views</h1><p>Move a note and see when it lands in each region.</p></div>
         <div class="act"><button class="race" @onclick="() => Program.SendAll()">Write in all four at once</button>

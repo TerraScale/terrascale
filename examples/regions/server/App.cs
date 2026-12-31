@@ -16,7 +16,7 @@ public static partial class App
 
     static readonly Router Routes = new Router()
         .Get("/", _ => AppResponse.Html(Pages.Home))
-        .Get("/regions", _ => AppResponse.Html(Pages.Board(ReadBoard().Board)))
+        .Get("/regions", _ => AppResponse.Html(Pages.Board(ReadBoard(initial: true).Board)))
         .Get("/regions/discover", _ => Discover())
         .Get("/regions/live", _ => new LiveBuilder("render_board").Watch(Board).Share("board")
             .Signals(ReadBoard(), BoardJson.Default.Snapshot).Build())
@@ -62,16 +62,24 @@ public static partial class App
         finally { DatabaseMs += Stopwatch.GetElapsedTime(start).TotalMilliseconds; }
     }
 
-    static Snapshot ReadBoard()
+    static Snapshot ReadBoard(bool initial = false)
     {
         var result = Timed(() => Host.Db.Query(Board, new DbQuery().Limit(5)));
-        if (result is HostError error) throw new InvalidOperationException(error.Message);
+        if (result is HostError error)
+        {
+            if (!initial) throw new InvalidOperationException(error.Message);
+            Host.Log.Info(error.Code);
+            return new Snapshot([]);
+        }
         var notes = new List<BoardNote>();
         if (result is DocumentPage page)
             foreach (var row in page.Items)
                 switch (row.Decode(BoardJson.Default.BoardNote))
                 {
-                    case BoardNote note when Token(note.Token): notes.Add(note); break;
+                    case BoardNote note when Token(note.Token) && note.Index is >= 0 and <= 4 && note.Text != null:
+                        notes.Add(note);
+                        break;
+                    case HostError failure when initial: Host.Log.Info(failure.Code); break;
                     case HostError failure: throw new InvalidOperationException(failure.Message);
                 }
         return new Snapshot(notes.ToArray());

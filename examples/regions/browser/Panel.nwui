@@ -24,9 +24,11 @@
     public Pane Data { get; set; } = null!;
     private Note? moving;
     private double x,y;
-    private int sx,sy;
+    private int sx,sy,pointer;
     private void Start(DomEvent e,Note n)
     {
+        if (moving != null) return;
+        pointer = e.PointerId;
         moving = n;
         n.Held.Value = true;
         sx = n.X.Value;
@@ -37,20 +39,31 @@
     }
     private void Move(DomEvent e)
     {
-        if (moving == null) return;
+        if (moving == null || pointer != e.PointerId) return;
         var rect = paper.GetRect();
-        moving.X.Value = Math.Clamp(sx+(int)((e.ClientX-x)*100/(rect.Width*0.54)),0,100);
-        moving.Y.Value = Math.Clamp(sy+(int)((e.ClientY-y)*100/(rect.Height*0.56)),0,100);
+        var nextX = Math.Clamp(sx+(int)((e.ClientX-x)*100/(rect.Width*0.54)),0,100);
+        var nextY = Math.Clamp(sy+(int)((e.ClientY-y)*100/(rect.Height*0.56)),0,100);
+        if (moving.X.Value == nextX && moving.Y.Value == nextY) return;
+        moving.X.Value = nextX;
+        moving.Y.Value = nextY;
         Data.Save(moving);
     }
     private void End(DomEvent e)
     {
-        if (moving != null) { moving.Held.Value=false; Data.Save(moving); }
+        if (moving == null || pointer != e.PointerId) return;
+        moving.Held.Value = false;
         moving = null;
     }
     private void Cancel(DomEvent e)
     {
-        if (moving != null) { moving.Held.Value=false; moving.X.Value=sx; moving.Y.Value=sy; Data.Save(moving); }
+        if (moving == null || pointer != e.PointerId) return;
+        moving.Held.Value = false;
+        if (moving.X.Value != sx || moving.Y.Value != sy)
+        {
+            moving.X.Value = sx;
+            moving.Y.Value = sy;
+            Data.Save(moving);
+        }
         moving = null;
     }
     private void Key(DomEvent e,Note n)

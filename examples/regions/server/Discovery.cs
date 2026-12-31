@@ -14,10 +14,12 @@ public static partial class App
                 if (data.RootElement.ValueKind != JsonValueKind.Array) return AppResponse.Text(fallback).Cache(60);
                 var regions = new List<string>();
                 foreach (var row in data.RootElement.EnumerateArray())
-                    if (row.ValueKind == JsonValueKind.Object && row.TryGetProperty("region", out var value) && value.ValueKind == JsonValueKind.String && value.GetString() is string code &&
+                    if (row.ValueKind == JsonValueKind.Object &&
+                        row.TryGetProperty("status", out var status) && status.ValueKind == JsonValueKind.String && status.ValueEquals("healthy") &&
+                        row.TryGetProperty("region", out var value) && value.ValueKind == JsonValueKind.String && value.GetString() is string code &&
                         code.Length is >= 3 and <= 12 && code.All(char.IsAsciiLetterOrDigit))
-                        regions.Add(code);
-                return AppResponse.Text(string.Join(',', regions)).Cache(60);
+                        regions.Add(code.ToLowerInvariant());
+                return AppResponse.Text(regions.Count == 0 ? fallback : string.Join(',', regions.Distinct())).Cache(60);
             }
             catch (JsonException) { Host.Log.Info("Region directory returned invalid JSON"); }
         }

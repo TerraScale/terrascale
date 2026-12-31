@@ -28,9 +28,10 @@ function land(r) {
   layer.append(ring)
   ring.animate([{opacity: 1, transform: "scale(.96)"}, {opacity: 0, transform: "scale(1.06)"}], {duration: 420, easing: "ease-out"}).onfinish = () => ring.remove()
 }
-let wrote = 0, slowest = 0
+let wrote = -Infinity, slowest = 0
 function slow(ms) {
   const start = performance.now() - ms
+  if (start < wrote - 40) return
   if (start - wrote > 40) {
     slowest = 0
     wrote = start
@@ -70,14 +71,39 @@ function swap() {
     p.animate([{transformOrigin: "0 0", transform: `translate(${a.x - b.x}px,${a.y - b.y}px) scale(${a.width / b.width},${a.height / b.height})`, opacity: .5}, {transformOrigin: "0 0", transform: "none", opacity: 1}], {duration: 320, easing: "cubic-bezier(.2,.7,.2,1)"})
   }))
 }
+const local = location.hostname === "localhost" || location.hostname.endsWith(".localhost") || location.hostname === "127.0.0.1" || location.hostname === "[::1]"
+async function request(url, body) {
+  if (body) return fetch(url, {method:"POST",body,signal:AbortSignal.timeout(10000)})
+  if (!url.endsWith("/live")) return fetch(url, {signal:AbortSignal.timeout(5000)})
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 10000)
+  try {
+    const response = await fetch(url, {signal:controller.signal})
+    if (response.status !== 200 || !response.headers.get("X-TerraScale-Region") ||
+        !response.headers.get("Content-Type")?.startsWith("text/event-stream")) {
+      controller.abort()
+      throw new Error("Live stream unavailable")
+    }
+    return response
+  } finally {
+    clearTimeout(timer)
+  }
+}
 const platform = {
   socket: url => new WebSocket(url),
-  request: (url, body) => fetch(url, body ? {method:"POST",body,signal:AbortSignal.timeout(10000)} : {}),
+  request,
   header: (r, name) => r.headers.get(name) ?? "",
   status: r => r.status,
   text: r => r.text(),
   reader: r => r.body.pipeThrough(new TextDecoderStream()).getReader(),
-  read: async stream => (await stream.read()).value ?? "",
+  async read(stream) {
+    const timer = setTimeout(() => stream.cancel().catch(() => {}), 75000)
+    try {
+      return (await stream.read()).value ?? ""
+    } finally {
+      clearTimeout(timer)
+    }
+  },
   now: () => performance.now(),
   uuid: () => crypto.randomUUID(),
   seed: () => document.getElementById("seed").textContent,
@@ -85,5 +111,5 @@ const platform = {
   swap,
 }
 const [config,app] = await Promise.all([fetch("/atlas/hosts.json").then(r => r.json()),open({modules:{platform}})])
-app.start(config.regional,config.closest || location.origin)
+app.start(local ? location.origin : config.regional,local ? location.origin : config.closest || location.origin)
 document.getElementById("paint").remove()

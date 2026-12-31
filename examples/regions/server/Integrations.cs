@@ -136,12 +136,15 @@ public static partial class App
     {
         if (r.Uploads.Count != 1) return AppResponse.BadRequest();
         var upload = r.Uploads[0];
-        if (upload.SizeBytes is <= 0 or > 262144 || upload.ContentType != "text/plain" ||
-            Files.Get(upload.Key) is not FileDownload file || !ValidText(file.Body))
-        {
-            if (Files.Delete(upload.Key) is HostError e) Host.Log.Info(e.Code);
+        if (upload.SizeBytes is <= 0 or > 262144 ||
+            !string.Equals(upload.ContentType, "text/plain", StringComparison.OrdinalIgnoreCase))
             return AppResponse.BadRequest("Attach a plain text file up to 256 KB.");
-        }
+        AppResponse? rejection = Files.Get(upload.Key) switch
+        {
+            HostError error => Busy(error),
+            FileDownload file => ValidText(file.Body) ? null : AppResponse.BadRequest("Attach a plain text file up to 256 KB.")
+        };
+        if (rejection != null) return rejection;
         if (Host.Db.Upsert(Private,user.Id,new Attachment(upload.Key,Now+900),Types.Attachment) is HostError failure)
             return Busy(failure);
         return AppResponse.Redirect(Lab);
@@ -157,12 +160,29 @@ public static partial class App
         catch (DecoderFallbackException) { return false; }
     }
 
-    static AppResponse Mine(AppRequest r) => r.RequireUser(user =>
+    readonly union AttachmentResult(Attachment, NotFound, HostError);
+
+    static AttachmentResult FindAttachment(string userId) => Host.Db.Get(Private, userId) switch
     {
-        if (Host.Db.Get(Private,user.Id) is not Document item || item.Decode(Types.Attachment) is not Attachment attachment ||
-            attachment.Expires <= Now || Files.Get(attachment.Key) is not FileDownload file) return AppResponse.NotFound();
-        return AppResponse.Bytes(file.Body,"text/plain; charset=utf-8").WithHeader("Content-Disposition","attachment")
-            .WithHeader("Cache-Control","private, no-store");
+        NotFound missing => missing,
+        HostError error => error,
+        Document item => item.Decode(Types.Attachment) switch
+        {
+            HostError error => error,
+            Attachment attachment => attachment.Expires > Now ? attachment : NotFound.Value
+        }
+    };
+
+    static AppResponse Mine(AppRequest r) => r.RequireUser(user => FindAttachment(user.Id) switch
+    {
+        NotFound => AppResponse.NotFound(),
+        HostError error => Busy(error),
+        Attachment attachment => Files.Get(attachment.Key) switch
+        {
+            HostError error => error.IsNotFound ? AppResponse.NotFound() : Busy(error),
+            FileDownload file => AppResponse.Bytes(file.Body,"text/plain; charset=utf-8")
+                .WithHeader("Content-Disposition","attachment").WithHeader("Cache-Control","private, no-store")
+        }
     });
 
     public static int Quote() => AppRuntime.RunPaymentQuote(meta => new ExportPaymentQuoteOutput

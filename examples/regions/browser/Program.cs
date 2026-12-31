@@ -28,6 +28,9 @@ public static class Program
     public static readonly Signal<string> Result = new("");
     public static readonly Signal<int> Focus = new(3);
     public static readonly Dictionary<string,(double Time,int Source)> Writes = new();
+    public static readonly Signal<int> Pending = new(0);
+    static int racePending;
+    static readonly HashSet<string> Previous = new();
     static readonly Dictionary<string,int> Race = new();
     public static string Visitor = "";
     public static string Id() => Web.Uuid().Replace("-", "");
@@ -46,7 +49,7 @@ public static class Program
         if (seed != null) foreach (var p in Panes) p.Apply(seed.Board,true);
         NetWasmApp.CreateBuilder().Build().Mount<Board>("#app");
         foreach (var p in Panes) _ = p.Connect();
-        notifications = Web.Socket("/regions/notifications");
+        if (Template != Origin) notifications = Web.Socket("/regions/notifications");
     }
 
     public static void SendAll()
@@ -56,15 +59,32 @@ public static class Program
             Result.Value = "Wait for all four streams to connect.";
             return;
         }
+        if (racePending != 0 || Panes.Any(p => p.SliderBusy)) return;
         Race.Clear();
+        Previous.Clear();
+        foreach (var p in Panes) Previous.Add(p.SliderToken);
+        racePending = Panes.Length;
+        Pending.Value += racePending;
         Result.Value = "Waiting for the four streams to agree…";
         foreach (var p in Panes)
         {
             var token = Id();
             Race[token] = p.Index;
-            p.SliderLast = token;
-            _ = p.Send(4, (p.Index+1)*20, 0, 0, "", token);
+            _ = RaceWrite(p,token);
         }
+    }
+
+    static async Task RaceWrite(Pane pane,string token)
+    {
+        var saved = await pane.Send(4,(pane.Index+1)*20,0,0,"",token);
+        Pending.Value--;
+        racePending--;
+        if (!saved && Race.ContainsKey(token))
+        {
+            Race.Clear();
+            Result.Value = "Some writes failed. Try again.";
+        }
+        Check();
     }
 
     public static void Open(int index)
@@ -83,10 +103,18 @@ public static class Program
     {
         if (Race.Count == 0) return;
         var token = Panes[0].SliderToken;
-        if (Panes.Any(p => !p.Online.Value || p.SliderToken != token))
+        if (racePending == 0 && token == "" && Panes.All(p => p.Online.Value && p.SliderToken == "") && !Previous.Contains(""))
+        {
+            ManualSlider();
+            return;
+        }
+        if (racePending != 0 || Previous.Contains(token) || Panes.Any(p => !p.Online.Value || p.SliderToken != token))
             Result.Value = "Waiting for the four streams to agree…";
         else if (Race.TryGetValue(token, out var i))
+        {
+            Previous.Clear();
             Result.Value = $"All streams agree · {Panes[i].Name.Value} won at {Panes[0].Level.Value}%";
+        }
         else Result.Value = "All streams agree on a different edit.";
     }
 }
@@ -97,7 +125,7 @@ public sealed class Note(int index)
     public readonly Signal<string> Text = new("");
     public readonly Signal<int> X = new(index%2*94+3), Y = new(index/2*94+3), Color = new(index);
     public readonly Signal<bool> Held = new(false);
-    public string Token = "", Last = "";
+    public string Token = "";
     public bool Busy, Changed;
     public string Style => $"--x:{X.Value};--y:{Y.Value}";
     public string Look => "note c" + Color.Value + (Held.Value ? " held" : "");
@@ -112,7 +140,8 @@ public sealed class Pane(int index,string name,string code)
     public string View => (Program.Focus.Value == Index ? "focus" : "thumb") + (Online.Value ? "" : Region.Value == "Offline" ? " down" : " wait");
     public string Fill => $"--v:{Level.Value}";
     public readonly Note[] Notes = [new(0),new(1),new(2),new(3)];
-    public string SliderToken = "", SliderLast = "";
+    public string SliderToken = "";
+    public bool SliderBusy => sliderBusy;
     bool sliderBusy, sliderChanged;
     const int LiveGapMs = 150;
     string Host => code == "" ? Program.Origin : Program.Template.Replace("{region}",code);
@@ -123,9 +152,10 @@ public sealed class Pane(int index,string name,string code)
         try
         {
             using var r = await Web.Request("/regions/discover","");
+            if (Web.Status(r) != 200) return;
             foreach (var part in (await Web.Text(r)).Split(','))
             {
-                var id = part;
+                var id = part.Trim().ToLowerInvariant();
                 if (id.Length is >= 3 and <= 12 && id.All(char.IsAsciiLetterOrDigit) && id is not ("gru" or "fra" or "sjc"))
                 {
                     code = id;
@@ -139,7 +169,8 @@ public sealed class Pane(int index,string name,string code)
 
     public async Task Connect()
     {
-        if (Index == 3) _ = Discover();
+        if (Program.Template == Program.Origin) Name.Value = $"Local view {Index + 1}";
+        else if (Index == 3) await Discover();
         while (true)
         {
             try
@@ -162,15 +193,20 @@ public sealed class Pane(int index,string name,string code)
                             buffer = buffer[(end+1)..];
                             const string prefix = "data: signals ";
                             if (!line.StartsWith(prefix,StringComparison.Ordinal)) continue;
+                            var snapshot = JsonSerializer.Deserialize(line[prefix.Length..], BoardJson.Default.Snapshot);
+                            if (snapshot?.Board == null) continue;
+                            var reconnect = !Online.Value;
                             Region.Value = region.ToUpperInvariant();
+                            State.Value = "";
                             Online.Value = true;
-                            Apply(JsonSerializer.Deserialize(line[prefix.Length..], BoardJson.Default.Snapshot)!.Board);
+                            Apply(snapshot.Board,reconnect);
                         }
                     }
                 }
             }
             catch {}
             Online.Value = false;
+            From.Value = Arrival.Value = "";
             Region.Value = "Offline";
             State.Value = "No connection. Trying again…";
             Program.Check();
@@ -179,46 +215,34 @@ public sealed class Pane(int index,string name,string code)
     }
 
     BoardNote[] latest = [];
-    public void Apply(BoardNote[] board, bool restore = false)
+    public void Apply(BoardNote[] board, bool restore = false, int rollback = -1)
     {
         latest = board;
-        var seen = new bool[5];
-        foreach (var row in board)
+        for (var i = 0; i <= 4; i++)
         {
-            var i = row.Index;
-            seen[i] = true;
-            if (!restore && (i == 4 ? SliderToken : Notes[i].Token) == row.Token) continue;
-            if (!restore && (i == 4 ? sliderBusy : Notes[i].Busy) || Program.Writes.TryGetValue(row.Token,out var own) && own.Source == Index && row.Token != (i == 4 ? SliderLast : Notes[i].Last))
-            {
-                Time(row.Token,i);
-                continue;
-            }
+            if (rollback >= 0 && rollback != i) continue;
+            var row = board.FirstOrDefault(item => item.Index == i);
+            var token = row?.Token ?? "";
+            var changed = token != (i == 4 ? SliderToken : Notes[i].Token);
+            if (!changed && !restore && rollback != i) continue;
+            if (changed && row != null && rollback < 0) Time(token,i);
             if (i == 4)
             {
-                SliderToken = row.Token;
-                Level.Value = row.X;
+                if (sliderBusy) continue;
+                SliderToken = token;
+                Level.Value = row?.X ?? 0;
             }
             else
             {
                 var n = Notes[i];
-                n.Token = row.Token;
-                n.X.Value = row.X;
-                n.Y.Value = row.Y;
-                n.Color.Value = row.Color;
-                n.Text.Value = row.Text;
+                if (n.Busy) continue;
+                n.Token = token;
+                n.X.Value = row?.X ?? i%2*94+3;
+                n.Y.Value = row?.Y ?? i/2*94+3;
+                n.Color.Value = row?.Color ?? i;
+                n.Text.Value = row?.Text ?? "";
             }
-            if (restore) continue;
-            Time(row.Token,i);
         }
-        for (int i=0;i<4;i++) if (!seen[i] && (restore || !Notes[i].Busy && Notes[i].Token != ""))
-        {
-            Notes[i].X.Value = i%2*94+3;
-            Notes[i].Y.Value = i/2*94+3;
-            Notes[i].Color.Value = i;
-            Notes[i].Text.Value = "";
-            Notes[i].Token = "";
-        }
-        if (!seen[4] && (restore || !sliderBusy)) { SliderToken = ""; Level.Value = 0; }
         Program.Check();
     }
 
@@ -247,16 +271,21 @@ public sealed class Pane(int index,string name,string code)
         n.Changed = true;
         if (n.Busy) return;
         n.Busy = true;
+        Program.Pending.Value++;
+        bool saved = false;
+        var before = latest;
         while (n.Changed)
         {
             n.Changed = false;
-            n.Last = Program.Id();
-            var sent = Send(n.Index,n.X.Value,n.Y.Value,n.Color.Value,n.Text.Value,n.Last);
+            before = latest;
+            var sent = Send(n.Index,n.X.Value,n.Y.Value,n.Color.Value,n.Text.Value,Program.Id());
             await Task.Delay(LiveGapMs);
-            await sent;
+            saved = await sent;
         }
         n.Busy = false;
-        Apply(latest);
+        Program.Pending.Value--;
+        if (!saved) Apply(latest,rollback: n.Index);
+        else if (latest != before) Apply(latest);
     }
 
     public async void SaveSlider(int level)
@@ -265,23 +294,31 @@ public sealed class Pane(int index,string name,string code)
         sliderChanged = true;
         if (sliderBusy) return;
         sliderBusy = true;
+        Program.Pending.Value++;
+        bool saved = false;
+        var before = latest;
         while (sliderChanged)
         {
             sliderChanged = false;
-            SliderLast = Program.Id();
-            var sent = Send(4,Level.Value,0,0,"",SliderLast);
+            before = latest;
+            var sent = Send(4,Level.Value,0,0,"",Program.Id());
             await Task.Delay(LiveGapMs);
-            await sent;
+            saved = await sent;
         }
         sliderBusy = false;
-        Apply(latest);
+        Program.Pending.Value--;
+        if (!saved) Apply(latest,rollback: 4);
+        else if (latest != before) Apply(latest);
     }
 
-    public async Task Send(int i,int x,int y,int color,string text,string token,int attempt = 0)
+    public async Task<bool> Send(int i,int x,int y,int color,string text,string token,int attempt = 0)
     {
         Error.Value = "";
-        if (Program.Writes.Count >= 512) Program.Writes.Remove(Program.Writes.Keys.First());
-        if (attempt == 0) Program.Writes[token] = (Web.Now(),Index);
+        if (attempt == 0)
+        {
+            if (Program.Writes.Count >= 512) Program.Writes.Remove(Program.Writes.Keys.First());
+            Program.Writes[token] = (Web.Now(),Index);
+        }
         try
         {
             using var r = await Web.Request(Host+"/regions/write",JsonSerializer.Serialize(new Edit(Program.Visitor,token,i,x,y,color,text), BoardJson.Default.Edit));
@@ -289,16 +326,16 @@ public sealed class Pane(int index,string name,string code)
             if (Web.Status(r) == 503 && attempt < 4)
             {
                 await Task.Delay(150);
-                await Send(i,x,y,color,text,token,attempt+1);
-                return;
+                return await Send(i,x,y,color,text,token,attempt+1);
             }
             if (Web.Status(r) != 200)
             {
-                Apply(latest,true);
                 Error.Value = Web.Status(r) == 429 ? "Limit reached. Try next minute." : "Edit failed. Try again.";
+                return false;
             }
             else if (region.ToUpperInvariant() != Region.Value) Error.Value = "Write answered by " + (region == "" ? "unknown region" : region);
         }
-        catch { Apply(latest,true); Error.Value = "Write unavailable"; }
+        catch { Error.Value = "Write unavailable"; return false; }
+        return true;
     }
 }

@@ -72,7 +72,7 @@ public static partial class App
     ];
 
     static string Escape(string text) => WebUtility.HtmlEncode(text);
-    static long Now => DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+    static long Now => TimeProvider.System.GetUtcNow().ToUnixTimeSeconds();
 
     static void Record(int row, string result, string? link = null)
     {
@@ -115,7 +115,7 @@ public static partial class App
                 }
 
         var session = Host.Auth.Session();
-        var signedIn = session is SessionInfo { User: not null };
+        var signedIn = r.User is not null;
         var feature = Host.Auth.Feature("regions_preview");
         var preview = feature is FeatureFlag { Enabled: true };
         results[0] = r.Method + " " + r.Path;
@@ -125,7 +125,12 @@ public static partial class App
         results[11] = (session is HostError auth ? auth.Code : signedIn ? "Signed in" : "Guest") +
             (feature is HostError flag ? " · " + flag.Code : preview ? " · preview enabled" : " · preview off");
         results[12] = signedIn ? r.SignOutUrl : r.SignInUrl;
-        results[14] = signedIn ? (Host.Db.Get(Private, r.User!.Id) is Document ? "Private attachment saved" : "No attachment") : "Sign-in required";
+        results[14] = r.User is { } user ? FindAttachment(user.Id) switch
+        {
+            Attachment => "Private attachment saved",
+            NotFound => "No attachment",
+            HostError error => "Attachment unavailable · " + error.Code
+        } : "Sign-in required";
         results[26] = $"{Menu.Menu[0].Label.En} · {Menu.Permissions[0].Id} · {Menu.Tools[0].Name}";
         results[27] = "Off, no payment account connected";
         results[29] = $"{AppRuntime.Instance?.Calls} calls on this instance";

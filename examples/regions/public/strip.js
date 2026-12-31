@@ -20,10 +20,10 @@ const speed=(()=>{
   set('region',city?id+' '+city:id)
  }
  async function ask(){
-  let r=await fetch(path+'?'+Math.random(),{method:path.endsWith('/v')?'GET':'HEAD',cache:'no-store'})
+  let r=await fetch(path+'?'+Math.random(),{method:path.endsWith('/v')?'GET':'HEAD',cache:'no-store',signal:AbortSignal.timeout(10000)})
   if(r.status===404&&path.endsWith('/v')){
    path='/atlas/hosts.json'
-   r=await fetch(path+'?'+Math.random(),{method:'HEAD',cache:'no-store'})
+   r=await fetch(path+'?'+Math.random(),{method:'HEAD',cache:'no-store',signal:AbortSignal.timeout(10000)})
   }
   await r.arrayBuffer()
   if(!r.ok)throw Error()
@@ -37,12 +37,12 @@ const speed=(()=>{
    region(await ask())
    for(let i=0;i<5;i++){
     const start=performance.now()
-    await ask()
+    const code=await ask()
     times.push(performance.now()-start)
+    region(code)
    }
    set('latency',times.sort((a,b)=>a-b)[2])
-  }catch{set('latency','offline')}
-  busy=false
+  }catch{set('latency','offline')}finally{busy=false}
  }
  function acted(){
   clearTimeout(again)

@@ -1,4 +1,4 @@
 {
   "build": "./build.sh",
-  "collections": ["notes", "rates", "activity", "private"]
+  "collections": ["notes", "rates", "activity", "archives", "private"]
 }
