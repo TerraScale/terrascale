@@ -299,10 +299,7 @@ public sealed partial class StrongAuthority
 
         _databases.TryRemove(state.Key, out _);
         _local.TryRemove(new KeyValuePair<string, StrongDatabase>(KeyOf(state.ProjectId, state.DatabaseId, null), state));
-        if (_byEngineKey.TryRemove(new KeyValuePair<string, StrongDatabase>(state.EngineKey, state)))
-        {
-            _pins.Release(state.EngineKey, static _ => false);
-        }
+        _byEngineKey.TryRemove(new KeyValuePair<string, StrongDatabase>(state.EngineKey, state));
 
         return false;
     }

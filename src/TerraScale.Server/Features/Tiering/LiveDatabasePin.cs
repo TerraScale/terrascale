@@ -7,6 +7,11 @@ public sealed class LiveDatabasePin
     private readonly Dictionary<string, HashSet<string>> _projects = new(StringComparer.Ordinal);
     private readonly HashSet<string> _held = new(StringComparer.Ordinal);
     private bool _holdAll;
+    private Func<string, bool>? _consistencyChecker;
+
+    internal void SetConsistencyChecker(Func<string, bool> checker) => Volatile.Write(ref _consistencyChecker, checker);
+
+    internal bool HasConsistencyState(string databaseKey) => Volatile.Read(ref _consistencyChecker)?.Invoke(databaseKey) == true;
 
     public LiveDatabasePin(TieredStorageConfig config)
     {
@@ -118,7 +123,7 @@ public sealed class LiveDatabasePin
         ArgumentNullException.ThrowIfNull(databaseKey);
         lock (_lock)
         {
-            return _holdAll || _held.Contains(databaseKey) || _references.ContainsKey(databaseKey);
+            return _holdAll || _held.Contains(databaseKey) || _references.ContainsKey(databaseKey) || HasConsistencyState(databaseKey);
         }
     }
 

@@ -47,6 +47,8 @@ public sealed partial class TieredStorageService
 
     private const string PeersBehindMessage = "Peers have not caught up with this database yet; eviction deferred.";
 
+    private const string ConsistencyMessage = "This server keeps a local copy for strong or regional consistency.";
+
     public const string PinnedMessage = "Live queries are open on this database; retry the eviction once they close.";
 
     public const string OutboxHeldMessage = "Webhook deliveries are still being recorded for this database; retry the eviction once they are recorded.";
@@ -448,6 +450,11 @@ public sealed partial class TieredStorageService
             return invalid;
         }
 
+        if (_livePins.HasConsistencyState(databaseKey))
+        {
+            return new TierEvictConflict(databaseKey, ConsistencyMessage);
+        }
+
         if (_engine.HasParkedBacklog(databaseKey))
         {
             return new TierEvictConflict(databaseKey, ParkedBacklogMessage);
@@ -496,8 +503,9 @@ public sealed partial class TieredStorageService
 
                 if (_livePins.IsPinned(databaseKey))
                 {
-                    uploadFailure = new TierEvictConflict(databaseKey, PinnedMessage);
-                    return new StorageFailure(PinnedMessage);
+                    var reason = _livePins.HasConsistencyState(databaseKey) ? ConsistencyMessage : PinnedMessage;
+                    uploadFailure = new TierEvictConflict(databaseKey, reason);
+                    return new StorageFailure(reason);
                 }
 
                 if (meta.LastSeq > confirmedThrough)
@@ -538,8 +546,9 @@ public sealed partial class TieredStorageService
 
                 if (_livePins.IsPinned(databaseKey))
                 {
-                    uploadFailure = new TierEvictConflict(databaseKey, PinnedMessage);
-                    return new StorageFailure(PinnedMessage);
+                    var reason = _livePins.HasConsistencyState(databaseKey) ? ConsistencyMessage : PinnedMessage;
+                    uploadFailure = new TierEvictConflict(databaseKey, reason);
+                    return new StorageFailure(reason);
                 }
 
                 if (meta.LastSeq > confirmedThrough)

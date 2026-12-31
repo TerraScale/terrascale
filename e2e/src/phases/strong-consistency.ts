@@ -129,8 +129,8 @@ class Ledger {
   }
 }
 
-export async function strongConsistencyPhase(_ctx: Context, step: Step): Promise<void> {
-  const cluster = await startStrongCluster(["gru", "gru", "sjc"]);
+export async function strongConsistencyPhase(ctx: Context, step: Step): Promise<void> {
+  const cluster = await startStrongCluster(["gru", "gru", "sjc"], undefined, { TS_S3_LOCAL_DIR: `${ctx.s3Dir}/strong-cluster`, TS_TIERED_ENABLED: "true" });
   const { nodes, clients, tenant } = cluster;
   const ledger = new Ledger(cluster);
   const token = tenant.key;
@@ -160,6 +160,9 @@ export async function strongConsistencyPhase(_ctx: Context, step: Step): Promise
       }
       await ledger.write("/collections/counters/documents", { id: "fiscal", next: 1 });
       for (let i = 0; i < 4; i++) await ledger.write("/collections/stock/documents", { id: `item-${i}`, winner: "none" });
+      const owner = clients[index(await cluster.ownerOf("ledger"))]!;
+      const eviction = await owner.post(`/projects/${tenant.projectId}/databases/ledger/evict`, {}, { token });
+      equal([eviction.status, code(eviction), eviction.text.includes("strong or regional consistency")], [409, "eviction_conflict", true], "replication keeps its local copy after writes");
     });
 
     await step("strong: concurrent If-Match, unique values and ids sent to different servers give one winner", async () => {

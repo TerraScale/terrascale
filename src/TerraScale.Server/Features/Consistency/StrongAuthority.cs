@@ -30,7 +30,6 @@ public sealed partial class StrongAuthority : IStrongCommits, IServerInitializer
     private readonly SystemStore _systemStore;
     private readonly DocumentEngine _engine;
     private readonly RegionProxyClient _proxy;
-    private readonly LiveDatabasePin _pins;
     private readonly StrongPeerClient _peers;
     private readonly StrongOwners? _owners;
     private readonly ILogger<StrongAuthority> _logger;
@@ -70,7 +69,7 @@ public sealed partial class StrongAuthority : IStrongCommits, IServerInitializer
         _systemStore = systemStore;
         _engine = engine;
         _proxy = proxy;
-        _pins = pins;
+        pins.SetConsistencyChecker(_byEngineKey.ContainsKey);
         _logger = logger;
         _time = time;
         _startedAt = time.GetTimestamp();
@@ -126,7 +125,6 @@ public sealed partial class StrongAuthority : IStrongCommits, IServerInitializer
                 _byEngineKey[state.EngineKey] = state;
                 _local[KeyOf(entry.ProjectId, entry.DatabaseId, null)] = state;
                 _modes[state.EngineKey] = new KnownMode(true, entry.Epoch, entry.DatabaseId);
-                _pins.Hold(state.EngineKey);
                 if (!clean && _engine.DatabaseExists(state.EngineKey))
                 {
                     if (await _engine.SkipOpLogSequenceAsync(state.EngineKey, PowerLossSequenceGap, 0, cancellationToken) is { } failure)
@@ -309,7 +307,6 @@ public sealed partial class StrongAuthority : IStrongCommits, IServerInitializer
         {
             _byEngineKey[state.EngineKey] = state;
             _local[KeyOf(database.ProjectId, database.Id, null)] = state;
-            _pins.Hold(state.EngineKey);
         }
 
         return state;
