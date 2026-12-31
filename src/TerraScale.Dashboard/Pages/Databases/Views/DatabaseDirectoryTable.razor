@@ -245,7 +245,7 @@
                         </div>
                         <div class="ts-db-health-meta">
                             @UiIcons.Svg(row.ErrorTone == DashboardTones.Danger ? "AlertCircle" : "AlertTriangle", 13)
-                            <strong class="mono tabular-nums">@DashboardFormat.Percent(rate)</strong>
+                            <strong class="mono tabular-nums">@AnalyticsRoutes.ErrorRate(rate)</strong>
                             <span class="ts-db-health-sub mono tabular-nums">@($"{DashboardFormat.Compact(row.Errors)} err")</span>
                         </div>
                     </div>
