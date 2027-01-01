@@ -1,4 +1,5 @@
 using Microsoft.Data.Sqlite;
+using SQLitePCL;
 using TerraScale.Engine.Storage;
 
 namespace TerraScale.Engine;
@@ -25,6 +26,8 @@ public sealed partial class DocumentEngine
     private const long PassiveCheckpointForceWalBytes = 64L * 1024 * 1024;
     private const long BoundedTruncateQuietWalBytes = 32L * 1024 * 1024;
     private const long BoundedTruncateHardWalBytes = 192L * 1024 * 1024;
+    private const long CutWithoutLimitWalBytes = 2 * BoundedTruncateHardWalBytes;
+    private static readonly TimeSpan CutLimit = TimeSpan.FromSeconds(2);
 
     public async ValueTask<IntegrityCheckOutcome> CheckIntegrityAsync(string databaseKey, CancellationToken cancellationToken)
     {
@@ -99,8 +102,13 @@ public sealed partial class DocumentEngine
 
             var boundedTruncate = !truncate && ShouldBoundedTruncate(slot, before, nowTick);
             checkpointedAny = true;
-            var outcome = (truncate || boundedTruncate ? null : CheckpointOnKeptConnection(slot))
-                ?? await CheckpointOnOpenedConnectionAsync(slot, truncate, boundedTruncate, cancellationToken).ConfigureAwait(false);
+            var outcome = (truncate ? null : CheckpointOnKeptConnection(slot))
+                ?? await CheckpointOnOpenedConnectionAsync(slot, truncate, cancellationToken).ConfigureAwait(false);
+            if (boundedTruncate)
+            {
+                outcome = await CutWhileWritersWaitAsync(hot[i].DatabaseKey, before, outcome, cancellationToken).ConfigureAwait(false);
+            }
+
             var after = FileLength(walPath);
             report = outcome switch
             {
@@ -175,14 +183,46 @@ public sealed partial class DocumentEngine
         return lastWriteTick == 0 || (nowTick - lastWriteTick) >= PassiveCheckpointWriteQuietMs;
     }
 
+    private async ValueTask<SqliteCheckpointOutcome> CutWhileWritersWaitAsync(
+        string databaseKey,
+        long walBytes,
+        SqliteCheckpointOutcome copied,
+        CancellationToken cancellationToken)
+    {
+        await using var gate = (await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false)).ConfigureAwait(false);
+        if (_hot.TryEnterMaintenanceReader(databaseKey) is not { } slot)
+        {
+            return copied;
+        }
+
+        return await OpenTrackedAsync(slot, cancellationToken).ConfigureAwait(false) switch
+        {
+            SqliteConnection conn => await CutAsync(conn, walBytes, cancellationToken).ConfigureAwait(false),
+            SqliteBusy busy => busy,
+            SqliteStorageFailure failure => failure,
+        };
+    }
+
+    private async ValueTask<SqliteCheckpointOutcome> CutAsync(SqliteConnection conn, long walBytes, CancellationToken cancellationToken)
+    {
+        await using (conn.ConfigureAwait(false))
+        {
+            using var limit = new CancellationTokenSource(walBytes >= CutWithoutLimitWalBytes ? Timeout.InfiniteTimeSpan : CutLimit, timeProvider);
+            using var stop = limit.Token.Register(() => raw.sqlite3_interrupt(conn.Handle));
+            var outcome = await SqliteAdapter.CheckpointBoundedTruncateAsync(conn, cancellationToken).ConfigureAwait(false);
+            return outcome is SqliteStorageFailure && limit.IsCancellationRequested
+                ? new SqliteBusy("The cut of the write-ahead log took too long and is tried again.")
+                : outcome;
+        }
+    }
+
     private static async ValueTask<SqliteCheckpointOutcome> CheckpointOnOpenedConnectionAsync(
         DbLeaseSlot slot,
         bool truncate,
-        bool boundedTruncate,
         CancellationToken cancellationToken) =>
         await OpenTrackedAsync(slot, cancellationToken).ConfigureAwait(false) switch
         {
-            SqliteConnection conn => await CheckpointConnectionAsync(conn, truncate, boundedTruncate, cancellationToken).ConfigureAwait(false),
+            SqliteConnection conn => await CheckpointConnectionAsync(conn, truncate, cancellationToken).ConfigureAwait(false),
             SqliteBusy busy => busy,
             SqliteStorageFailure failure => failure,
         };
@@ -190,14 +230,11 @@ public sealed partial class DocumentEngine
     private static async ValueTask<SqliteCheckpointOutcome> CheckpointConnectionAsync(
         SqliteConnection conn,
         bool truncate,
-        bool boundedTruncate,
         CancellationToken cancellationToken)
     {
         await using (conn.ConfigureAwait(false))
         {
-            return boundedTruncate
-                ? await SqliteAdapter.CheckpointBoundedTruncateAsync(conn, cancellationToken).ConfigureAwait(false)
-                : await SqliteAdapter.CheckpointAsync(conn, truncate, cancellationToken).ConfigureAwait(false);
+            return await SqliteAdapter.CheckpointAsync(conn, truncate, cancellationToken).ConfigureAwait(false);
         }
     }
 
