@@ -18,7 +18,7 @@ public readonly union CreateBackupResult(
     ApiServiceUnavailable,
     ApiInternalError);
 
-public sealed class CreateBackupEndpoint(DatabaseAccess access, AuditStore audit, TimeProvider timeProvider, BackupService? backups = null)
+public sealed class CreateBackupEndpoint(DatabaseAccess access, AuditStore audit, TimeProvider timeProvider, IHostApplicationLifetime lifetime, BackupService? backups = null)
     : Endpoint<CreateBackupRequest, CreateBackupResult>
 {
     public override void Configure()
@@ -28,7 +28,7 @@ public sealed class CreateBackupEndpoint(DatabaseAccess access, AuditStore audit
         AuthenticateInHandler();
         Tags("Backups");
         Summary("Create backup");
-        Description("Starts a backup of a database and returns the backup record. Requires the admin scope for API keys.");
+        Description("Backs up a database and returns the backup record when it is complete. A backup that has started runs to its end even when the connection is cut; list the backups to find it. Requires the admin scope for API keys.");
     }
 
     public override async ValueTask<CreateBackupResult> HandleAsync(CreateBackupRequest request, CancellationToken cancellationToken)
@@ -49,7 +49,7 @@ public sealed class CreateBackupEndpoint(DatabaseAccess access, AuditStore audit
                 ApiConflict conflict => conflict,
                 ApiInternalError error => error,
             },
-            AuthorizedDatabase database => await CreateAsync(backups, database, request.Label, cancellationToken),
+            AuthorizedDatabase database => await CreateAsync(backups, database, request.Label, lifetime.ApplicationStopping),
         };
     }
 
