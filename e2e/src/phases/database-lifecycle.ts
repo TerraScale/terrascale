@@ -481,6 +481,19 @@ async function runDatabaseLifecycle(root: string, nodes: ClusterNode[], step: St
     ok(file !== 0, "the file of the new database on gru-1");
     const body = JSON.stringify({ sourceNode: "gru-2", databaseKey: "_system", entries: [{ ...old, seq: 1 }], restoreEpoch: 0 }).replace(/"#(\d+)#"/g, "$1");
     equal(expectJson(await internal.send("POST", "/internal/replication/push", { headers, body, contentType: "application/json" }), 200, "the old delete comes back")["applied"], 1, "gru-1 no longer knew the delete");
+    const system = new DatabaseSync(path.join(node(0).spec.dataDir, "dbs", "_system.db"));
+    try {
+      system.exec("PRAGMA busy_timeout = 5000");
+      const inserted = system.prepare(`INSERT INTO _ts_dead_letters
+        (letter_id, op_id, source_peer, source_seq, origin_node, hlc, kind, collection, payload, created_at, reason_code, reason, attempts, first_attempt_at, last_attempt_at)
+        SELECT 'db_newer_ops:' || ?, op_id, '', 0, origin_node, hlc, kind, collection, payload, created_at, 'db_newer_ops', 'conflict before recreation', 1, created_at, created_at
+        FROM _ts_oplog WHERE kind = 'db_delete' AND json_extract(payload, '$.databaseKey') = ?`).run(key, key);
+      equal(Number(inserted.changes), 1, "a conflict from the previous database remains");
+    } finally {
+      system.close();
+    }
+    await eventually("the obsolete conflict clears", 65_000, () =>
+      countInSystem(node(0), `SELECT COUNT(*) AS n FROM _ts_dead_letters WHERE letter_id = 'db_newer_ops:${key}'`) === 0 ? undefined : "still recorded");
     for (let turn = 0; turn < 15; turn++) {
       equal(fileOf(), file, "the file of the new database stays");
       equal(arr(expectJson(await at(0).get(documents, { token }), 200, "documents of the new database")["items"], "items").length, 5, "confirmed documents");

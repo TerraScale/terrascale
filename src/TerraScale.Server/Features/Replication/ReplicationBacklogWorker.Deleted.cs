@@ -26,6 +26,51 @@ public sealed partial class ReplicationBacklogWorker
 
     private string? _pruneFailure;
 
+    private string _afterConflict = string.Empty;
+
+    private async ValueTask<bool> RecheckDeleteConflictsAsync(CancellationToken cancellationToken)
+    {
+        var page = await engine.ListDeleteConflictsAsync(_afterConflict, cancellationToken);
+        if (page is not IReadOnlyList<DeleteConflict> conflicts)
+        {
+            return false;
+        }
+
+        _afterConflict = conflicts.Count == 0 ? string.Empty : conflicts[^1].DatabaseKey;
+        var changed = false;
+        foreach (var conflict in conflicts)
+        {
+            if (!TieredStorageService.TryParseDatabaseKey(conflict.DatabaseKey, out var projectId, out var database)
+                || PlatformIdentity.IsPlatformProject(projectId))
+            {
+                continue;
+            }
+
+            using var lease = await systemStore.AcquireDatabaseLifecycleGateAsync(projectId, database, cancellationToken);
+            var result = await engine.RecheckDeleteConflictAsync(conflict, ConfirmAbsentAsync, cancellationToken);
+            if (result is DeleteConflictResolved resolved)
+            {
+                changed = true;
+                LogDeleteResolved(logger, conflict.DatabaseKey, resolved.Reason);
+            }
+            else if (!_named.Contains((SystemStore.SystemDb, $"{DeadLetterReasons.DatabaseNewerOps}:{conflict.DatabaseKey}")))
+            {
+                LogDeleteRetained(logger, conflict.DatabaseKey, result is DeleteConflictRetained held ? held.Reason : "unreadable");
+            }
+        }
+
+        return changed;
+    }
+
+    private async ValueTask<bool> ConfirmAbsentAsync(string key, CancellationToken cancellationToken) =>
+        await tiering.GetLocalColdAsync(key, cancellationToken) is TierNotColdLocal;
+
+    [LoggerMessage(EventId = 7210, Level = LogLevel.Information, Message = "Resolved a conflicting delete of {DatabaseKey} after checking the local replica ({Reason})")]
+    private static partial void LogDeleteResolved(ILogger logger, string databaseKey, string reason);
+
+    [LoggerMessage(EventId = 7211, Level = LogLevel.Information, Message = "Kept a conflicting delete of {DatabaseKey} after checking the local replica ({Reason})")]
+    private static partial void LogDeleteRetained(ILogger logger, string databaseKey, string reason);
+
     private async Task RemoveDeletedLoopAsync(CancellationToken stoppingToken)
     {
         try

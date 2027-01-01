@@ -22,7 +22,8 @@ public sealed partial class DocumentEngine
             created_at = excluded.created_at,
             reason = excluded.reason,
             attempts = _ts_dead_letters.attempts + excluded.attempts,
-            last_attempt_at = excluded.last_attempt_at;
+            last_attempt_at = excluded.last_attempt_at
+        WHERE excluded.hlc >= _ts_dead_letters.hlc;
         """;
 
     private const string RemoteDeleteProbeSql = """

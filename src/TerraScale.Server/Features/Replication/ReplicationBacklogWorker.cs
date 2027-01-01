@@ -87,6 +87,11 @@ public sealed partial class ReplicationBacklogWorker(
             ReportPersist(await engine.PersistReplicationBacklogAsync(cancellationToken));
             ReportStaleIncarnations(engine.TakeUnreportedStaleIncarnations());
             var backlog = await engine.GetReplicationBacklogAsync(cancellationToken);
+            if (backlog is ReplicationBacklog { DeadLetters: > 0 } && await RecheckDeleteConflictsAsync(cancellationToken))
+            {
+                backlog = await engine.GetReplicationBacklogAsync(cancellationToken);
+            }
+
             switch (backlog)
             {
                 case ReplicationBacklog current:
