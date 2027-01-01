@@ -23,7 +23,7 @@ public sealed partial class DocumentEngine
 
     private const string StorageFailedWord = "storage_failed";
 
-    private const string SpaceForWaitingSql = "SELECT COUNT(*) * 131072 + COALESCE(SUM(LENGTH(payload)), 0) * 4 FROM _ts_deferred_ops;";
+    private const string SpaceForWaitingSql = "SELECT COUNT(*) * 196608 + COALESCE(SUM(LENGTH(CAST(payload AS BLOB))), 0) * 8 FROM _ts_deferred_ops;";
 
     private const string CutNumberingSql = "SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name = '_ts_oplog'), 0);";
 
