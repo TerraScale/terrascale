@@ -1,4 +1,4 @@
-import type { ChildProcess } from "node:child_process";
+import { spawnSync, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -71,7 +71,7 @@ type Cluster = {
 const names = ["gru-1", "gru-2", "gru-3"] as const;
 const old = ["old1", "old2", "old3"];
 
-async function withCluster(extra: Readonly<Record<string, string>>, withBrokers: boolean, work: (cluster: Cluster) => Promise<void>): Promise<void> {
+async function withCluster(extra: Readonly<Record<string, string>>, withBrokers: boolean, work: (cluster: Cluster) => Promise<void>, secondDir?: string): Promise<void> {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "terrascale-remade-"));
   const nodes: ClusterNode[] = [];
   const links: Link[] = [];
@@ -103,7 +103,7 @@ async function withCluster(extra: Readonly<Record<string, string>>, withBrokers:
       ...extra,
     };
     names.forEach((name, i) => {
-      const dataDir = path.join(root, name);
+      const dataDir = secondDir !== undefined && i === 1 ? secondDir : path.join(root, name);
       fs.mkdirSync(dataDir, { recursive: true });
       const peersFile = path.join(root, `${name}-peers.json`);
       fs.writeFileSync(peersFile, JSON.stringify(names.map((nodeId, k) => ({ nodeId, region: "gru", host: "127.0.0.1", internalHttpPort: k === i ? port(k * 2 + 1) : links[k]!.port }))));
@@ -126,15 +126,28 @@ async function withCluster(extra: Readonly<Record<string, string>>, withBrokers:
   }
 }
 
+async function accepted(call: () => Promise<HttpResponse>, status: number, label: string): Promise<void> {
+  let answer = await call();
+  const since = Date.now();
+  for (const deadline = since + 30_000; answer.status === 503 && Date.now() < deadline; answer = await call()) await delay(200);
+  if (Date.now() - since > 3_000) console.log(`      ${label}: 503 for ${Date.now() - since} ms`);
+  expectStatus(answer, status, label);
+}
+
+async function load(cluster: Cluster, server: number, name: string, collection: string, ids: readonly string[]): Promise<void> {
+  for (let at = 0; at < ids.length; at += 500) {
+    const documents = ids.slice(at, at + 500).map((id) => ({ id, tag: `${collection}-${id}` }));
+    await accepted(() => cluster.clients[server]!.post(`${cluster.base}/${name}/collections/${collection}/bulk/insert`, { documents }, { token: cluster.token }), 201, `documents in ${name}.${collection} at gru-${server + 1}`);
+  }
+}
+
 async function fill(cluster: Cluster, server: number, name: string, collections: readonly string[], ids: readonly string[]): Promise<void> {
   const http = cluster.clients[server]!;
   const { token, base } = cluster;
-  expectStatus(await http.post(base, { name }, { token }), 201, `create ${name}`);
+  await accepted(() => http.post(base, { name }, { token }), 201, `create ${name}`);
   for (const collection of collections) {
-    expectStatus(await http.post(`${base}/${name}/collections`, { name: collection, mode: "Schemaless" }, { token }), 201, `${name}.${collection}`);
-    for (let at = 0; at < ids.length; at += 500) {
-      expectStatus(await http.post(`${base}/${name}/collections/${collection}/bulk/insert`, { documents: ids.slice(at, at + 500).map((id) => ({ id, tag: `${collection}-${id}` })) }, { token }), 201, `documents in ${name}.${collection}`);
-    }
+    await accepted(() => http.post(`${base}/${name}/collections`, { name: collection, mode: "Schemaless" }, { token }), 201, `${name}.${collection}`);
+    await load(cluster, server, name, collection, ids);
   }
 }
 
@@ -197,6 +210,19 @@ const read = (file: string, sql: string): unknown => {
 
 export async function remadeDatabasesPhase(_ctx: Context, step: Step): Promise<void> {
   await withCluster({}, false, (cluster) => exchanges(cluster, step));
+  const small = fs.mkdtempSync(path.join(os.tmpdir(), "terrascale-small-disk-"));
+  const asRoot = process.getuid?.() === 0 ? [] : ["sudo", "-n"];
+  const command = (...words: readonly string[]): boolean => {
+    const [first, ...rest] = [...asRoot, ...words];
+    return spawnSync(first ?? "", rest).status === 0;
+  };
+  const mounted = command("mount", "-t", "tmpfs", "-o", "size=900m,mode=777", "tmpfs", small);
+  try {
+    await withCluster({}, false, (cluster) => giveUps(cluster, step, mounted ? small : undefined), path.join(small, "gru-2"));
+  } finally {
+    if (mounted) command("umount", "-l", small);
+    fs.rmSync(small, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
 }
 
 export async function remadeQueues(step: Step): Promise<void> {
@@ -222,7 +248,7 @@ async function exchanges(cluster: Cluster, step: Step): Promise<void> {
     try {
       await watch.next("first frame", () => true, 10_000);
       cluster.hold(true);
-      for (const name of ["write", "left"]) expectStatus(await a.delete(`${base}/${name}`, { token }), 200, `delete ${name}`);
+      for (const name of ["write", "left"]) await accepted(() => a.delete(`${base}/${name}`, { token }), 200, `delete ${name}`);
       await fill(cluster, 0, "write", ["items"], ["new1", "new2"]);
       expectStatus(await a.post(`${base}/write/collections/items/indexes`, { name: "by_tag", fields: ["tag"] }, { token }), 201, "an index in the new database");
       for (const name of ["write", "left", "kept"]) {
@@ -260,7 +286,7 @@ async function exchanges(cluster: Cluster, step: Step): Promise<void> {
     for (const name of many) await allShow(cluster, name, only(old));
     cluster.hold(true);
     for (const name of many) {
-      expectStatus(await a.delete(`${base}/${name}`, { token }), 200, `delete ${name}`);
+      await accepted(() => a.delete(`${base}/${name}`, { token }), 200, `delete ${name}`);
       await fill(cluster, 0, name, ["items"], ["new1"]);
     }
     let done = false;
@@ -295,11 +321,9 @@ async function exchanges(cluster: Cluster, step: Step): Promise<void> {
       await fill(cluster, 0, name, ["items"], old);
       await allShow(cluster, name, only(old));
       cluster.hold(true);
-      expectStatus(await a.delete(`${base}/${name}`, { token }), 200, `delete ${name}`);
-      for (let at = 0; at < big.length; at += 500) {
-        expectStatus(await b.post(`${base}/${name}/collections/items/bulk/insert`, { documents: big.slice(at, at + 500).map((id) => ({ id, tag: id })) }, { token }), 201, "newer documents at gru-2");
-      }
+      await accepted(() => a.delete(`${base}/${name}`, { token }), 200, `delete ${name}`);
       await fill(cluster, 0, name, ["items"], ["new1"]);
+      await load(cluster, 1, name, "items", big);
       const file = fileOf(second, name);
       ok(file !== undefined, `the file of ${name} at gru-2`);
       const before = fs.statSync(file).ino;
@@ -325,6 +349,75 @@ async function exchanges(cluster: Cluster, step: Step): Promise<void> {
     }
     console.log(`      killed (state/deletion waits): ${seen.join(", ")}`);
     ok(seen.some((each) => each.startsWith("building")) && seen.some((each) => each.startsWith("after")), `kills before and after the exchange: ${seen.join(", ")}`);
+  });
+}
+
+async function giveUps(cluster: Cluster, step: Step, small: string | undefined): Promise<void> {
+  const { nodes, clients, token, base } = cluster;
+  const [a, b] = [clients[0]!, clients[1]!];
+  const second = nodes[1]!;
+  const newer = Array.from({ length: 3_000 }, (_, i) => `n${i}`);
+  const ballast = path.join(small ?? "", "ballast");
+  const leave = (bytes: number): void => {
+    const free = (): number => { const state = fs.statfsSync(small!); return state.bavail * state.bsize; };
+    const block = Buffer.alloc(1_000_000);
+    for (let left = free() - bytes; left > 0; left -= block.length) fs.appendFileSync(ballast, block);
+  };
+  const givesUp = async (name: string, reason: string, before: () => void, whileFrozen?: () => Promise<void>): Promise<void> => {
+    await fill(cluster, 0, name, ["items"], old);
+    await allShow(cluster, name, only(old));
+    cluster.hold(true);
+    await accepted(() => a.delete(`${base}/${name}`, { token }), 200, `delete ${name}`);
+    await fill(cluster, 0, name, ["items"], ["new1"]);
+    await load(cluster, 1, name, "items", newer);
+    before();
+    cluster.hold(false);
+    if (whileFrozen !== undefined) {
+      const limit = Date.now() + 20_000;
+      while (leftBeside(second).length === 0 && Date.now() < limit) await new Promise((resolve) => setImmediate(resolve));
+      const pid = second.pid;
+      ok(pid !== undefined && leftBeside(second).length > 0, "gru-2 builds the second file");
+      process.kill(pid, "SIGSTOP");
+      try {
+        await whileFrozen();
+      } finally {
+        process.kill(pid, "SIGCONT");
+      }
+    }
+    const confirmed: string[] = [];
+    const since = Date.now();
+    let lastRefused = since;
+    while (Date.now() - since < 6_000) {
+      const id = `during${confirmed.length}`;
+      if (await put(cluster, 1, name, id) === 201) confirmed.push(id);
+      else lastRefused = Date.now();
+      await delay(50);
+    }
+    console.log(`      ${name}: writes refused for ${lastRefused - since} ms, then ${confirmed.length} accepted`);
+    ok(confirmed.length > 20 && lastRefused - since < 3_000, "the database takes writes again at once");
+    await until("the log names the reason", 60_000, () => lines(second, "delete the database once more").some((line) => line.includes(`_${name} `) && line.includes(reason)));
+    equal(leftBeside(second), [], "no half-made file stays");
+    const kept = await view(cluster, 1, name);
+    ok(old.every((id) => kept.includes(id)), "the old state stays as it was");
+    if (small !== undefined) fs.rmSync(ballast, { force: true });
+    await second.stop();
+    second.start();
+    await second.waitReady(startLimitMs);
+    await allShow(cluster, name, only(["new1", ...newer, ...confirmed]));
+  };
+
+  await step("a server that is not ready with the second file in time gives up, takes writes again, and is ready after the next start", async () => {
+    await givesUp("slow", "took_too_long", () => undefined, () => delay(11_000));
+  });
+
+  if (small === undefined) {
+    console.log("      no small disk could be made here, so the steps with a full disk are left out");
+    return;
+  }
+
+  await step("a nearly full disk does not keep a database from taking writes, whether it fills up before or while the second file is made", async () => {
+    await givesUp("short", "disk_nearly_full", () => leave(100_000_000));
+    await givesUp("filled", "disk_nearly_full", () => undefined, () => Promise.resolve(leave(20_000_000)));
   });
 }
 
@@ -376,7 +469,7 @@ async function shortLists(cluster: Cluster, step: Step): Promise<void> {
     }
     cluster.hold(true);
     for (const name of ["edits", "queue"]) {
-      expectStatus(await a.delete(`${base}/${name}`, { token }), 200, `delete ${name}`);
+      await accepted(() => a.delete(`${base}/${name}`, { token }), 200, `delete ${name}`);
       await fill(cluster, 0, name, ["items"], ["new1"]);
     }
     equal(await put(cluster, 1, "edits", "late1"), 201, "a newer document");

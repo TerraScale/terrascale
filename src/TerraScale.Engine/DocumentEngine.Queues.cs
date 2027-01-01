@@ -187,7 +187,7 @@ public sealed partial class DocumentEngine
                 {
                     if (!_pendingRemoteDeletes.IsEmpty && _pendingRemoteDeletes.TryGetValue(databaseKey, out var deletedAt))
                     {
-                        outcome = new StorageFailure(
+                        outcome = StorageFailure.Busy(
                             $"Database '{databaseKey}' was deleted on another node (HLC {deletedAt}); the delete is still being applied here, so new writes are refused.");
                         return true;
                     }
@@ -278,7 +278,7 @@ public sealed partial class DocumentEngine
                 if (!_pendingRemoteDeletes.IsEmpty && _pendingRemoteDeletes.TryGetValue(databaseKey, out var deletedAt))
                 {
                     await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
-                    return new StorageFailure(
+                    return StorageFailure.Busy(
                         $"Database '{databaseKey}' was deleted on another node (HLC {deletedAt}); the delete is still being applied here, so new writes are refused.");
                 }
                 if (!IsQueueCommitAllowed(databaseKey))

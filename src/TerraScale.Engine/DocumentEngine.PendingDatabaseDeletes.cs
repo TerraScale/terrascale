@@ -438,6 +438,7 @@ public sealed partial class DocumentEngine
 
         await using (conn)
         {
+            SqliteAdapter.SkipCheckpointOnClose(SqliteRaw.GetHandle(conn));
             var rows = await SqliteAdapter.QueryAsync(
                 conn,
                 transaction: null,

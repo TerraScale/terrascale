@@ -1,4 +1,5 @@
 using Microsoft.Data.Sqlite;
+using SQLitePCL;
 using TerraScale.Storage;
 
 namespace TerraScale.Engine.Storage;
@@ -198,6 +199,13 @@ internal static partial class SqliteAdapter
         }
     }
 
+    public static void DeleteWithSidecars(string path)
+    {
+        DeleteQuietly(path);
+        DeleteQuietly($"{path}-journal");
+        DeleteSidecars(path);
+    }
+
     private static async ValueTask<SqliteRestoreOutcome> RestoreByConsumingSourceAsync(
         string sourceSnapshotPath,
         string targetDbPath,
@@ -209,6 +217,7 @@ internal static partial class SqliteAdapter
             await using (var target = new SqliteConnection(BuildDirectConnectionString(sourceSnapshotPath, SqliteOpenMode.ReadWrite)))
             {
                 await target.OpenAsync(cancellationToken).ConfigureAwait(false);
+                await using var stop = cancellationToken.Register(static state => raw.sqlite3_interrupt((sqlite3)state!), SqliteRaw.GetHandle(target));
                 using (var prepPragma = target.CreateCommand())
                 {
                     prepPragma.CommandText = "PRAGMA synchronous = OFF; PRAGMA journal_mode = MEMORY;";

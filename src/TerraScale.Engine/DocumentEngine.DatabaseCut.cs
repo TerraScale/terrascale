@@ -1,5 +1,7 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using Microsoft.Data.Sqlite;
+using SQLitePCL;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Replication;
 using TerraScale.Engine.Schema;
@@ -10,6 +12,10 @@ namespace TerraScale.Engine;
 public sealed partial class DocumentEngine
 {
     private const int CutPage = 100;
+
+    private const long DiskReserveBytes = 128L * 1024 * 1024;
+
+    private static readonly TimeSpan ExchangeLimit = TimeSpan.FromSeconds(10);
 
     private const string CutNumberingSql = "SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name = '_ts_oplog'), 0);";
 
@@ -30,20 +36,23 @@ public sealed partial class DocumentEngine
 
     private const string NewerChangesSql = """
         SELECT seq, op_id, origin_node, hlc, kind, collection, doc_id, payload, created_at, epoch_hlc, epoch_origin
-        FROM _ts_oplog
-        WHERE hlc > @cut AND (superseded = 0 OR doc_id IS NULL) AND (hlc, seq) > (@hlc, @seq)
+        FROM _ts_oplog INDEXED BY idx_ts_oplog_hlc
+        WHERE hlc >= @hlc AND (hlc > @hlc OR seq > @seq) AND (superseded = 0 OR doc_id IS NULL)
         ORDER BY hlc, seq LIMIT @limit;
         """;
 
     private const string NewerWaitingSql = """
-        SELECT place, op_id, origin_node, hlc, kind, collection, doc_id, payload, created_at, epoch_hlc, epoch_origin FROM (
-            SELECT rowid * 2 AS place, op_id, origin_node, hlc, kind, collection, doc_id, payload, created_at, epoch_hlc, epoch_origin
-            FROM _ts_deferred_ops WHERE hlc > @cut
-            UNION ALL
-            SELECT rowid * 2 + 1, op_id, COALESCE(origin_node, ''), hlc, COALESCE(kind, ''), COALESCE(collection, ''), doc_id, COALESCE(payload, ''), COALESCE(created_at, first_attempt_at), epoch_hlc, epoch_origin
-            FROM _ts_dead_letters WHERE hlc > @cut AND reason_code = @invalid AND op_id <> '')
-        WHERE (hlc, place) > (@hlc, @seq)
-        ORDER BY hlc, place LIMIT @limit;
+        SELECT rowid, op_id, origin_node, hlc, kind, collection, doc_id, payload, created_at, epoch_hlc, epoch_origin
+        FROM _ts_deferred_ops INDEXED BY idx_ts_deferred_ops_hlc
+        WHERE hlc >= @hlc AND (hlc > @hlc OR rowid > @seq)
+        ORDER BY hlc, rowid LIMIT @limit;
+        """;
+
+    private const string NewerInvalidSql = $"""
+        SELECT rowid, op_id, COALESCE(origin_node, ''), hlc, COALESCE(kind, ''), COALESCE(collection, ''), doc_id, COALESCE(payload, ''), COALESCE(created_at, first_attempt_at), epoch_hlc, epoch_origin
+        FROM _ts_dead_letters INDEXED BY idx_ts_dead_letters_redrive
+        WHERE reason_code = '{DeadLetterReasons.Invalid}' AND op_id <> '' AND hlc >= @hlc AND (hlc > @hlc OR rowid > @seq)
+        ORDER BY hlc, rowid LIMIT @limit;
         """;
 
     private const string LostByCutSql = """
@@ -77,64 +86,131 @@ public sealed partial class DocumentEngine
 
     private readonly union CutStepOutcome(CutPlaced, CutNotSafe, StorageFailure);
 
+    private sealed class CutWork(string beside, TimeProvider time)
+    {
+        private readonly long _startedAt = time.GetTimestamp();
+
+        public string Beside { get; } = beside;
+
+        public bool IsLate => time.GetElapsedTime(_startedAt) >= ExchangeLimit;
+
+        public CompiledSchemaCatalog? Catalog { get; set; }
+
+        public CollectionHistoryCache Histories { get; private set; } = new();
+
+        public void ForgetSchema()
+        {
+            Catalog = null;
+            Histories = new CollectionHistoryCache();
+        }
+    }
+
+    private readonly ConcurrentDictionary<string, (long Cut, CutNotSafe Why)> _keptWhole = new(StringComparer.Ordinal);
+
     private async ValueTask<CutOutcome> CutAtDeletionAsync(string databaseKey, string path, long cut, CancellationToken cancellationToken)
+    {
+        if (_keptWhole.TryGetValue(databaseKey, out var kept) && kept.Cut == cut)
+        {
+            return kept.Why;
+        }
+
+        var outcome = await TryCutAsync(databaseKey, path, cut, cancellationToken).ConfigureAwait(false);
+        if (outcome is CutNotSafe why)
+        {
+            _keptWhole[databaseKey] = (cut, why);
+        }
+
+        return outcome;
+    }
+
+    private async ValueTask<CutOutcome> TryCutAsync(string databaseKey, string path, long cut, CancellationToken cancellationToken)
     {
         if (await KeepsOwnerOrderAsync(databaseKey, cancellationToken).ConfigureAwait(false))
         {
             return new CutNotSafe("one_server_decides", "Writes of this database are decided by one server.");
         }
 
-        var beside = $"{path}.restore-{Guid.NewGuid():N}.tmp";
+        var work = new CutWork($"{path}.restore-{Guid.NewGuid():N}.tmp", timeProvider);
+        using var timer = new CancellationTokenSource(ExchangeLimit, timeProvider);
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timer.Token);
         try
         {
-            var opened = await SqliteAdapter.OpenDirectAsync(path, cancellationToken).ConfigureAwait(false);
-            if (opened is not SqliteConnection before)
-            {
-                return CutReadFailure(opened);
-            }
-
-            var numbering = 0L;
-            await using (before)
-            {
-                var built = await BuildCutAsync(before, beside, cut, cancellationToken).ConfigureAwait(false);
-                switch (built)
-                {
-                    case CutMade made:
-                        numbering = made.LastSeq;
-                        break;
-                    case CutNotSafe unsafeCut:
-                        return unsafeCut;
-                    case StorageFailure failure:
-                        return failure;
-                }
-            }
-
-            if (await CompareCutAsync(path, beside, cut, cancellationToken).ConfigureAwait(false) is { } different)
-            {
-                return different switch
-                {
-                    CutPlaced => new StorageFailure("The comparison of the shortened database ended without a result."),
-                    CutNotSafe unsafeCut => unsafeCut,
-                    StorageFailure failure => failure,
-                };
-            }
-
-            await RegisterBeforeFirstParkAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-            LeaveHotForCut(databaseKey, path);
-            return await SqliteAdapter.RestoreFromFileAsync(beside, path, cancellationToken, prepareTarget: null, consumeSource: true).ConfigureAwait(false) switch
-            {
-                SqliteRestoreCompleted => new CutMade(numbering),
-                SqliteBusy busy => StorageFailure.Busy(busy.Detail),
-                SqliteStorageFailure failure => new StorageFailure(failure.Detail),
-            };
+            var made = await MakeCutAsync(work, databaseKey, path, cut, limit.Token).ConfigureAwait(false);
+            return made is StorageFailure failure
+                ? work.IsLate ? TookTooLong() : new CutNotSafe("storage_failed", failure.Detail)
+                : made;
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return TookTooLong();
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return new CutNotSafe("storage_failed", exception.Message);
         }
         finally
         {
-            DeleteFileIfExists(beside);
-            DeleteFileIfExists($"{beside}-journal");
-            DeleteFileIfExists($"{beside}-wal");
-            DeleteFileIfExists($"{beside}-shm");
+            SqliteAdapter.DeleteWithSidecars(work.Beside);
         }
+    }
+
+    private static CutNotSafe TookTooLong() =>
+        new("took_too_long", string.Create(CultureInfo.InvariantCulture, $"The newer changes could not be kept apart within {ExchangeLimit.TotalSeconds} seconds."));
+
+    private static CancellationTokenRegistration StopWith(SqliteConnection conn, CancellationToken limit) =>
+        limit.Register(static state => raw.sqlite3_interrupt((sqlite3)state!), SqliteRaw.GetHandle(conn));
+
+    private async ValueTask<CutOutcome> MakeCutAsync(CutWork work, string databaseKey, string path, long cut, CancellationToken limit)
+    {
+        var opened = await SqliteAdapter.OpenDirectAsync(path, limit).ConfigureAwait(false);
+        if (opened is not SqliteConnection before)
+        {
+            return CutReadFailure(opened);
+        }
+
+        var numbering = 0L;
+        await using (before)
+        {
+            SqliteAdapter.SkipCheckpointOnClose(SqliteRaw.GetHandle(before));
+            await using var stop = StopWith(before, limit);
+            var built = await BuildCutAsync(before, work, cut, limit).ConfigureAwait(false);
+            if (built is not CutMade made)
+            {
+                return built;
+            }
+
+            numbering = made.LastSeq;
+            var tidied = await SqliteAdapter.ScalarAsync(before, null, "PRAGMA wal_checkpoint(TRUNCATE);", [], limit).ConfigureAwait(false);
+            if (MapScalarFailure(tidied) is { } untidied)
+            {
+                return untidied;
+            }
+        }
+
+        if (await CompareCutAsync(path, work.Beside, cut, limit).ConfigureAwait(false) is { } different)
+        {
+            return different switch
+            {
+                CutPlaced => new StorageFailure("The comparison of the shortened database ended without a result."),
+                CutNotSafe unsafeCut => unsafeCut,
+                StorageFailure failure => failure,
+            };
+        }
+
+        await Task.Run(() => SqliteAdapter.FlushToDisk(work.Beside), CancellationToken.None).WaitAsync(limit).ConfigureAwait(false);
+        await RegisterBeforeFirstParkAsync(databaseKey, limit).ConfigureAwait(false);
+        if (work.IsLate)
+        {
+            return TookTooLong();
+        }
+
+        LeaveHotForCut(databaseKey, path);
+        return await SqliteAdapter.RestoreFromFileAsync(work.Beside, path, limit, prepareTarget: null, consumeSource: true).ConfigureAwait(false) switch
+        {
+            SqliteRestoreCompleted => new CutMade(numbering),
+            SqliteBusy busy => StorageFailure.Busy(busy.Detail),
+            SqliteStorageFailure failure => new StorageFailure(failure.Detail),
+        };
     }
 
     private void LeaveHotForCut(string databaseKey, string path)
@@ -162,7 +238,7 @@ public sealed partial class DocumentEngine
         SqliteStorageFailure failure => new StorageFailure(failure.Detail),
     };
 
-    private async ValueTask<CutOutcome> BuildCutAsync(SqliteConnection before, string beside, long cut, CancellationToken cancellationToken)
+    private async ValueTask<CutOutcome> BuildCutAsync(SqliteConnection before, CutWork work, long cut, CancellationToken cancellationToken)
     {
         switch (await QueueChangesAreGoneAsync(before, cut, cancellationToken).ConfigureAwait(false))
         {
@@ -180,16 +256,13 @@ public sealed partial class DocumentEngine
             return numbered;
         }
 
-        try
+        if (LacksSpace(work.Beside, LengthOf($"{before.DataSource}-wal")))
         {
-            await File.Create(beside).DisposeAsync().ConfigureAwait(false);
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            return new StorageFailure(exception.Message);
+            return DiskShort();
         }
 
-        var made = await SqliteAdapter.OpenDirectAsync(beside, cancellationToken).ConfigureAwait(false);
+        await File.Create(work.Beside).DisposeAsync().ConfigureAwait(false);
+        var made = await SqliteAdapter.OpenDirectAsync(work.Beside, cancellationToken).ConfigureAwait(false);
         if (made is not SqliteConnection after)
         {
             return CutReadFailure(made);
@@ -197,9 +270,17 @@ public sealed partial class DocumentEngine
 
         await using (after)
         {
-            return await FillCutAsync(before, after, numbering, cut, cancellationToken).ConfigureAwait(false);
+            await using var stop = StopWith(after, cancellationToken);
+            return await FillCutAsync(before, after, work, numbering, cut, cancellationToken).ConfigureAwait(false);
         }
     }
+
+    private static CutNotSafe DiskShort() => new("disk_nearly_full", "There is not enough free space for a second file.");
+
+    private static long LengthOf(string path) => new FileInfo(path) is { Exists: true } file ? file.Length : 0;
+
+    private static bool LacksSpace(string path, long needed) =>
+        new DriveInfo(Path.GetDirectoryName(Path.GetFullPath(path))!).AvailableFreeSpace < needed + DiskReserveBytes;
 
     private static async ValueTask<CutOutcome> ReadNumberingAsync(SqliteConnection conn, CancellationToken cancellationToken)
     {
@@ -227,19 +308,20 @@ public sealed partial class DocumentEngine
         return MapScalarFailure(answer) is { } failure ? failure : answer is SqliteScalarValue { Value: 1L };
     }
 
-    private async ValueTask<CutOutcome> FillCutAsync(SqliteConnection before, SqliteConnection after, long numbering, long cut, CancellationToken cancellationToken)
+    private async ValueTask<CutOutcome> FillCutAsync(SqliteConnection before, SqliteConnection after, CutWork work, long numbering, long cut, CancellationToken cancellationToken)
     {
         if (await PrepareCutAsync(after, numbering, cut, cancellationToken).ConfigureAwait(false) is { } unprepared)
         {
             return unprepared;
         }
 
-        return await CarryOverAsync(before, after, NewerChangesSql, cut, cancellationToken).ConfigureAwait(false)
-            ?? await CarryOverAsync(before, after, NewerWaitingSql, cut, cancellationToken).ConfigureAwait(false)
+        return await CarryOverAsync(before, after, work, NewerChangesSql, cut, cancellationToken).ConfigureAwait(false)
+            ?? await CarryOverAsync(before, after, work, NewerWaitingSql, cut, cancellationToken).ConfigureAwait(false)
+            ?? await CarryOverAsync(before, after, work, NewerInvalidSql, cut, cancellationToken).ConfigureAwait(false)
             ?? await ReadNumberingAsync(after, cancellationToken).ConfigureAwait(false);
     }
 
-    private async ValueTask<CutOutcome?> CarryOverAsync(SqliteConnection before, SqliteConnection after, string sql, long cut, CancellationToken cancellationToken)
+    private async ValueTask<CutOutcome?> CarryOverAsync(SqliteConnection before, SqliteConnection after, CutWork work, string sql, long cut, CancellationToken cancellationToken)
     {
         var last = (Hlc: cut, Seq: long.MaxValue);
         while (true)
@@ -248,7 +330,7 @@ public sealed partial class DocumentEngine
                 before,
                 null,
                 sql,
-                [("@cut", cut), ("@hlc", last.Hlc), ("@seq", last.Seq), ("@limit", (long)CutPage), ("@invalid", DeadLetterReasons.Invalid)],
+                [("@hlc", last.Hlc), ("@seq", last.Seq), ("@limit", (long)CutPage)],
                 static reader => OpLogApplier.ReadStoredEntry(reader),
                 cancellationToken).ConfigureAwait(false);
             if (page is not IReadOnlyList<OpLogEntry> entries)
@@ -266,7 +348,17 @@ public sealed partial class DocumentEngine
                 return null;
             }
 
-            if (await PlaceAllAsync(after, entries, cancellationToken).ConfigureAwait(false) is { } stopped)
+            if (work.IsLate)
+            {
+                return TookTooLong();
+            }
+
+            if (LacksSpace(work.Beside, 0))
+            {
+                return DiskShort();
+            }
+
+            if (await PlaceAllAsync(after, work, entries, cancellationToken).ConfigureAwait(false) is { } stopped)
             {
                 return stopped;
             }
@@ -292,9 +384,32 @@ public sealed partial class DocumentEngine
         return MapReplicationWriteFailure(continued) ?? await RaiseEpochFloorAsync(after, cut, cancellationToken).ConfigureAwait(false);
     }
 
-    private async ValueTask<CutOutcome?> PlaceAllAsync(SqliteConnection after, IReadOnlyList<OpLogEntry> entries, CancellationToken cancellationToken)
+    private async ValueTask<CutOutcome?> PlaceAllAsync(SqliteConnection after, CutWork work, IReadOnlyList<OpLogEntry> entries, CancellationToken cancellationToken)
     {
-        var placed = await PlaceTogetherAsync(after, entries, cancellationToken).ConfigureAwait(false);
+        var start = 0;
+        while (start < entries.Count)
+        {
+            var end = start;
+            while (end < entries.Count && IsDocumentKind(entries[end].Kind))
+            {
+                end++;
+            }
+
+            var run = entries.Skip(start).Take(Math.Max(1, end - start)).ToArray();
+            if (await PlaceRunAsync(after, work, run, cancellationToken).ConfigureAwait(false) is { } stopped)
+            {
+                return stopped;
+            }
+
+            start += run.Length;
+        }
+
+        return null;
+    }
+
+    private async ValueTask<CutOutcome?> PlaceRunAsync(SqliteConnection after, CutWork work, OpLogEntry[] run, CancellationToken cancellationToken)
+    {
+        var placed = await PlaceTogetherAsync(after, work, run, cancellationToken).ConfigureAwait(false);
         if (placed is StorageFailure broken)
         {
             return broken;
@@ -305,10 +420,12 @@ public sealed partial class DocumentEngine
             return null;
         }
 
-        for (var i = 0; i < entries.Count; i++)
+        work.ForgetSchema();
+        for (var i = 0; i < run.Length; i++)
         {
-            var outcome = await ApplyRemoteEntryAsync(after, entries[i], cancellationToken).ConfigureAwait(false);
-            if (await SettlePlacedAsync(after, entries[i], outcome, cancellationToken).ConfigureAwait(false) is { } stopped)
+            cancellationToken.ThrowIfCancellationRequested();
+            var outcome = await ApplyRemoteEntryAsync(after, run[i], cancellationToken).ConfigureAwait(false);
+            if (await SettlePlacedAsync(after, run[i], outcome, cancellationToken).ConfigureAwait(false) is { } stopped)
             {
                 return stopped;
             }
@@ -319,9 +436,9 @@ public sealed partial class DocumentEngine
 
     private readonly union CutQuestionOutcome(bool, StorageFailure);
 
-    private async ValueTask<CutQuestionOutcome> PlaceTogetherAsync(SqliteConnection after, IReadOnlyList<OpLogEntry> entries, CancellationToken cancellationToken)
+    private async ValueTask<CutQuestionOutcome> PlaceTogetherAsync(SqliteConnection after, CutWork work, OpLogEntry[] entries, CancellationToken cancellationToken)
     {
-        if (entries.Count < 2 || !entries.All(static entry => IsDocumentKind(entry.Kind)))
+        if (entries.Length < 2)
         {
             return false;
         }
@@ -333,17 +450,22 @@ public sealed partial class DocumentEngine
 
         await using (tx)
         {
-            var loaded = await LoadCatalogFromDbAsync(after, tx, cancellationToken).ConfigureAwait(false);
-            if (loaded is not CompiledSchemaCatalog catalog)
+            if (work.Catalog is not { } catalog)
             {
-                await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
-                return loaded is StorageFailure unread ? unread : false;
+                var loaded = await LoadCatalogFromDbAsync(after, tx, cancellationToken).ConfigureAwait(false);
+                if (loaded is not CompiledSchemaCatalog read)
+                {
+                    await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+                    return loaded is StorageFailure unread ? unread : false;
+                }
+
+                work.Catalog = catalog = read;
             }
 
             var now = QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow());
-            for (var i = 0; i < entries.Count; i++)
+            for (var i = 0; i < entries.Length; i++)
             {
-                var staged = await OpLogApplier.StageNewAsync(after, tx, catalog, OpLogApplier.WithPayloadEpoch(entries[i]), histories: null, now, nodeId, cancellationToken).ConfigureAwait(false);
+                var staged = await OpLogApplier.StageNewAsync(after, tx, catalog, OpLogApplier.WithPayloadEpoch(entries[i]), work.Histories, now, nodeId, cancellationToken).ConfigureAwait(false);
                 if (staged is not RemoteOpApplied)
                 {
                     await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
@@ -396,6 +518,8 @@ public sealed partial class DocumentEngine
 
         await using (after)
         {
+            SqliteAdapter.SkipCheckpointOnClose(SqliteRaw.GetHandle(after));
+            await using var stop = StopWith(after, cancellationToken);
             var attached = await SqliteAdapter.ExecuteAsync(after, null, "ATTACH DATABASE @before AS before_cut;", [("@before", path)], cancellationToken).ConfigureAwait(false);
             if (MapReplicationWriteFailure(attached) is { } unattached)
             {
