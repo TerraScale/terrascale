@@ -201,7 +201,7 @@ internal static partial class OpLogApplier
 
     private static bool HasSearchableFields(CollectionDefinition schema)
     {
-        if (schema.Mode != CollectionMode.Schema)
+        if (schema.Mode != CollectionMode.Schema && schema.SearchUndeclared != false)
         {
             return true;
         }

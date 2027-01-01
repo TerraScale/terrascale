@@ -170,6 +170,7 @@ internal static partial class SqliteAdapter
                 }
                 else
                 {
+                    if (!OpLogPayload.Register(handle)) { connection.Dispose(); entry = null; return false; }
                     state = new RawHandleState(cacheKb, isPooled: true);
                     ConfiguredHandles.AddOrUpdate(handle, state);
                     RegisterPooledHandle(poolPath, state);
@@ -205,7 +206,7 @@ internal static partial class SqliteAdapter
 
         var pragmas = ConnectionPragmas;
         var cacheSizeKb = CacheSizeKb;
-        if (raw.sqlite3_exec(db, pragmas) != raw.SQLITE_OK || (forWrites && !TryPrepareForWrites(db)))
+        if (!OpLogPayload.Register(db) || raw.sqlite3_exec(db, pragmas) != raw.SQLITE_OK || (forWrites && !TryPrepareForWrites(db)))
         {
             db.Dispose();
             entry = null;
@@ -248,6 +249,11 @@ internal static partial class SqliteAdapter
                     }
                     else
                     {
+                        if (!OpLogPayload.Register(handle))
+                        {
+                            connection.Dispose();
+                            return ValueTask.FromResult<SqliteOpenOutcome>(new SqliteStorageFailure("Replication codec unavailable."));
+                        }
                         var state = new RawHandleState(cacheKb, isPooled: poolPath is not null);
                         ConfiguredHandles.AddOrUpdate(handle, state);
                         if (poolPath is not null)

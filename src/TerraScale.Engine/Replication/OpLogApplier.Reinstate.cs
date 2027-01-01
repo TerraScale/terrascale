@@ -64,7 +64,7 @@ internal static partial class OpLogApplier
                 }
 
                 var path = fields[f] is "createdAt" or "updatedAt" ? $"$.{fields[f]}" : $"$.data.{fields[f]}";
-                parts.Add($"{expr} = json_extract(o.payload, '{path}')");
+                parts.Add($"{expr} = json_extract({OpLogPayload.ReadAliased}, '{path}')");
             }
 
             if (!ok || parts.Count == 0)
@@ -339,19 +339,19 @@ internal static partial class OpLogApplier
             {
                 var name = $"@g{f}";
                 var path = group.Fields[f] is "createdAt" or "updatedAt" ? $"$.{group.Fields[f]}" : $"$.data.{group.Fields[f]}";
-                parts.Add($"json_extract(o.payload, '{path}') = {name}");
+                parts.Add($"json_extract({OpLogPayload.ReadAliased}, '{path}') = {name}");
                 parameters.Add((name, group.Values[f]));
             }
 
             var sql = $"""
-                SELECT o.seq, o.op_id, o.origin_node, o.hlc, o.kind, o.collection, o.doc_id, o.payload, o.created_at, o.epoch_hlc, o.epoch_origin
+                SELECT o.seq, o.op_id, o.origin_node, o.hlc, o.kind, o.collection, o.doc_id, {OpLogPayload.ReadAliased}, o.created_at, o.epoch_hlc, o.epoch_origin
                 FROM _ts_oplog o
                 WHERE o.collection = @collection
                   AND o.kind IN (@insert, @update, @upsert)
                   AND o.doc_id IS NOT NULL
                   AND o.doc_id <> @displaced
                   AND o.doc_id <> @incoming
-                  AND json_valid(o.payload)
+                  AND json_valid({OpLogPayload.ReadAliased})
                   AND ({string.Join(" AND ", parts)})
                   AND {InCurrentIncarnationSql("o")}
                   AND NOT EXISTS (SELECT 1 FROM {table} t WHERE t.id = o.doc_id)

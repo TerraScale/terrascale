@@ -65,6 +65,7 @@ public sealed record CollectionDefinition(
     IReadOnlyList<RelationDefinition> Relations)
 {
     public string? Description { get; init; }
+    public bool? SearchUndeclared { get; init; }
 }
 
 public sealed record CreateCollectionRequest(
@@ -75,6 +76,7 @@ public sealed record CreateCollectionRequest(
     IReadOnlyList<RelationDefinition>? Relations = null)
 {
     public string? Description { get; init; }
+    public bool? SearchUndeclared { get; init; }
 }
 
 public sealed record CreateCollectionsRequest(IReadOnlyList<CreateCollectionRequest> Collections, bool SkipExisting = false);

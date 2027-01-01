@@ -106,7 +106,8 @@ public sealed record CollectionDefinition(
     IReadOnlyList<FieldDefinition> Fields,
     IReadOnlyList<IndexDefinition> Indexes,
     IReadOnlyList<RelationDefinition> Relations,
-    string? Description = null);
+    string? Description = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? SearchUndeclared = null);
 
 public sealed record CreateCollectionRequest(
     string Name,
@@ -114,7 +115,8 @@ public sealed record CreateCollectionRequest(
     IReadOnlyList<FieldDefinition>? Fields = null,
     IReadOnlyList<IndexDefinition>? Indexes = null,
     IReadOnlyList<RelationDefinition>? Relations = null,
-    string? Description = null);
+    string? Description = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? SearchUndeclared = null);
 
 public sealed record SetCollectionDescriptionRequest(string Description, string? ExpectedDescription = null);
 

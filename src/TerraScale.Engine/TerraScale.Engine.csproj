@@ -7,8 +7,10 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.Data.Sqlite" />
     <PackageReference Include="Ulid" />
+    <PackageReference Include="ZstdSharp.Port" />
   </ItemGroup>
   <ItemGroup>
+    <ProjectReference Include="../TerraScale.Storage/TerraScale.Storage.csproj" />
     <Compile Include="../TerraScale.Storage/DurableFiles.cs" Link="Storage/DurableFiles.cs" />
   </ItemGroup>
 </Project>

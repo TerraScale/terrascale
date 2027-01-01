@@ -159,18 +159,21 @@ public sealed partial class TieredStorageService
         var candidates = CollectCandidates();
         var hotBefore = candidates.Sum(static c => c.Bytes);
         var hotBytes = hotBefore;
+        var targetBytes = _config.HotMaxBytes - _config.HotMaxBytes / 100 * (100 - _config.HotTargetPercent);
+        var earlyIdle = TimeSpan.FromTicks(Math.Max(MinimumHotResidency.Ticks, _config.IdleAfter.Ticks / 2));
+        var minimumIdle = hotBefore > _config.HotMaxBytes ? MinimumHotResidency : earlyIdle;
         var evicted = new List<string>();
         var failed = 0;
         var deferred = 0;
         var scanned = candidates.Count;
         candidates.RemoveAll(candidate => candidate.IdleFor < _config.IdleAfter
-            && (hotBefore <= _config.HotMaxBytes || candidate.IdleFor < MinimumHotResidency));
+            && (hotBefore <= targetBytes || candidate.IdleFor < minimumIdle));
         if (candidates.Count == 0)
         {
             return new TierEvictionPassResult(scanned, 0, 0, hotBefore, hotBefore, []);
         }
 
-        if (hotBefore > _config.HotMaxBytes)
+        if (hotBefore > targetBytes)
         {
             candidates.Sort(static (a, b) => EvictionPriority(b).CompareTo(EvictionPriority(a)));
         }
@@ -219,11 +222,12 @@ public sealed partial class TieredStorageService
 
         for (var i = 0; i < budgetOnly.Count; i++)
         {
-            if (uploadsRefused || hotBytes <= _config.HotMaxBytes)
+            if (uploadsRefused || hotBytes <= targetBytes)
             {
                 break;
             }
 
+            if (hotBytes <= _config.HotMaxBytes && budgetOnly[i].IdleFor < earlyIdle && _config.HotTargetPercent < 100) { continue; }
             if (budget <= 0)
             {
                 hasMore = true;

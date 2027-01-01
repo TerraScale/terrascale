@@ -132,6 +132,7 @@ public sealed partial class DbLeaseSlot
     private static void CutLog(sqlite3 db)
     {
         _ = raw.sqlite3_busy_timeout(db, 0);
+        _ = raw.sqlite3_exec(db, "PRAGMA incremental_vacuum(128);");
         _ = raw.sqlite3_wal_checkpoint_v2(db, null, raw.SQLITE_CHECKPOINT_TRUNCATE, out _, out _);
         _ = raw.sqlite3_busy_timeout(db, SqliteAdapter.BusyTimeoutMilliseconds);
     }

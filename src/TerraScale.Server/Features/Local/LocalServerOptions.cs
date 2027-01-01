@@ -20,7 +20,7 @@ public sealed record LocalServerOptions(int Port, string DataDirectory, bool Tem
     private const int MaxKeyLength = 200;
 
     private static readonly string[] OutsidePrefixes = ["TS_", "AWS_", "STRIPE_", "BUCKET_NAME"];
-    private static readonly string[] KeptVariables = ["TS_INTERNAL_PORT", "TS_INTERNAL_BIND", "TS_RELEASE"];
+    private static readonly string[] KeptVariables = ["TS_INTERNAL_PORT", "TS_INTERNAL_BIND", "TS_RELEASE", "TS_OPLOG_COMPRESSION"];
 
     private static readonly (string Category, string Level)[] QuietLogs =
     [

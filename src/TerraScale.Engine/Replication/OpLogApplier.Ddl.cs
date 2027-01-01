@@ -48,7 +48,7 @@ internal static partial class OpLogApplier
         }
 
         var validated = SchemaCompiler.Validate(
-            new CreateCollectionRequest(def.Name, def.Mode, def.Fields, def.Indexes, def.Relations, def.Description),
+            new CreateCollectionRequest(def.Name, def.Mode, def.Fields, def.Indexes, def.Relations, def.Description, def.SearchUndeclared),
             schemas);
         return validated switch
         {
@@ -359,7 +359,7 @@ internal static partial class OpLogApplier
             ? [.. schema.Indexes, payload.Index]
             : [.. schema.Indexes.Where(i => !string.Equals(i.Name, payload.Index.Name, StringComparison.Ordinal)), payload.Index];
         var validated = SchemaCompiler.Validate(
-            new CreateCollectionRequest(schema.Name, schema.Mode, schema.Fields, nextIndexes, schema.Relations, schema.Description),
+            new CreateCollectionRequest(schema.Name, schema.Mode, schema.Fields, nextIndexes, schema.Relations, schema.Description, schema.SearchUndeclared),
             schemas);
         if (validated is SchemaValidationError err)
         {

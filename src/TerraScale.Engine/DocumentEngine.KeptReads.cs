@@ -13,12 +13,12 @@ public sealed partial class DocumentEngine
     private const string MetaValueSql = "SELECT value FROM _ts_meta WHERE key = @key LIMIT 1;";
 
     private const string PullBatchSql =
-        """
-        SELECT seq, op_id, origin_node, hlc, kind, collection, doc_id, payload, created_at, epoch_hlc, epoch_origin
+        $"""
+        SELECT seq, op_id, origin_node, hlc, kind, collection, doc_id, {OpLogPayload.Read}, created_at, epoch_hlc, epoch_origin
         FROM (
             SELECT *, SUM(bytes) OVER (ORDER BY seq ROWS UNBOUNDED PRECEDING) - bytes AS bytes_before
             FROM (
-                SELECT seq, op_id, origin_node, hlc, kind, collection, doc_id, payload, created_at, epoch_hlc, epoch_origin, LENGTH(CAST(payload AS BLOB)) AS bytes
+                SELECT seq, op_id, origin_node, hlc, kind, collection, doc_id, payload, created_at, epoch_hlc, epoch_origin, CASE WHEN typeof(payload)='blob' THEN ts_size(payload) ELSE LENGTH(CAST(payload AS BLOB)) END AS bytes
                 FROM _ts_oplog
                 WHERE seq > @after
                 ORDER BY seq ASC

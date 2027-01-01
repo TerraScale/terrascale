@@ -20,9 +20,9 @@ internal readonly union ExistingOpIdsOutcome(HashSet<string>, StorageFailure);
 
 internal static partial class OpLogApplier
 {
-    private const string InsertOpLogOnlySql = """
+    private static readonly string InsertOpLogOnlySql = $"""
         INSERT INTO _ts_oplog (op_id, origin_node, hlc, kind, collection, doc_id, payload, created_at, epoch_hlc, epoch_origin)
-        VALUES (@opId, @origin, @hlc, @kind, @collection, @docId, @payload, @createdAt, @epochHlc, @epochOrigin)
+        VALUES (@opId, @origin, @hlc, @kind, @collection, @docId, {OpLogPayload.Insert("@kind", "@payload")}, @createdAt, @epochHlc, @epochOrigin)
         RETURNING seq;
         """;
 
@@ -197,7 +197,7 @@ internal static partial class OpLogApplier
 
         List<RelationDefinition> nextRelations = [.. schema.Relations, payload.Relation];
         var validated = SchemaCompiler.Validate(
-            new CreateCollectionRequest(schema.Name, schema.Mode, schema.Fields, schema.Indexes, nextRelations, schema.Description),
+            new CreateCollectionRequest(schema.Name, schema.Mode, schema.Fields, schema.Indexes, nextRelations, schema.Description, schema.SearchUndeclared),
             schemas);
         return validated switch
         {

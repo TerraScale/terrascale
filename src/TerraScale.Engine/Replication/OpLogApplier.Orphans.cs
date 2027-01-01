@@ -374,7 +374,7 @@ internal static partial class OpLogApplier
                 conn,
                 tx,
                 $"""
-                SELECT o.seq, o.op_id, o.origin_node, o.hlc, o.kind, o.collection, o.doc_id, o.payload, o.created_at, o.epoch_hlc, o.epoch_origin
+                SELECT o.seq, o.op_id, o.origin_node, o.hlc, o.kind, o.collection, o.doc_id, {OpLogPayload.ReadAliased}, o.created_at, o.epoch_hlc, o.epoch_origin
                 FROM _ts_oplog o
                 WHERE o.collection = @collection AND o.doc_id = @docId AND o.kind IN (@insert, @update, @upsert)
                   AND {InCurrentIncarnationSql("o")}

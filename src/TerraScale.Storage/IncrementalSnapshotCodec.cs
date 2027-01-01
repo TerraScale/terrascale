@@ -56,17 +56,12 @@ public sealed class SnapshotBlockIndex
 
     public static int ChooseBlockSize(long rawBytes)
     {
-        if (rawBytes <= 64L * 1024 * 1024)
+        var size = MinBlockSize;
+        while (size < MaxBlockSize && rawBytes > (long)size * 32_768)
         {
-            return MinBlockSize;
+            size *= 2;
         }
-
-        if (rawBytes <= 256L * 1024 * 1024)
-        {
-            return 16_384;
-        }
-
-        return MaxBlockSize;
+        return size;
     }
 
     public static bool IsValidBlockSize(int blockSize) =>

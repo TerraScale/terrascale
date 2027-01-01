@@ -219,7 +219,7 @@ public sealed partial class DocumentEngine
         }
 
         var validated = SchemaCompiler.Validate(
-            new CreateCollectionRequest(current.Name, current.Mode, current.Fields, current.Indexes, [.. current.Relations, .. added], current.Description),
+            new CreateCollectionRequest(current.Name, current.Mode, current.Fields, current.Indexes, [.. current.Relations, .. added], current.Description, current.SearchUndeclared),
             known);
         return validated switch
         {

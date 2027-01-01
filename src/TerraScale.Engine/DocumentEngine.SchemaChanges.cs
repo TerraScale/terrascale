@@ -264,7 +264,7 @@ public sealed partial class DocumentEngine
         }
 
         return SchemaCompiler.Validate(
-            new CreateCollectionRequest(schema.Name, schema.Mode, [.. schema.Fields, field], schema.Indexes, schema.Relations, schema.Description),
+            new CreateCollectionRequest(schema.Name, schema.Mode, [.. schema.Fields, field], schema.Indexes, schema.Relations, schema.Description, schema.SearchUndeclared),
             schemas);
     }
 

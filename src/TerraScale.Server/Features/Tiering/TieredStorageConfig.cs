@@ -38,6 +38,8 @@ public sealed record TieredStorageConfig(
 
     public int MaxEvictionsPerPass { get; init; } = DefaultMaxEvictionsPerPass;
 
+    public int HotTargetPercent { get; init; } = 100;
+
     public bool DocumentIndexEnabled { get; init; }
 
     public TimeSpan DepartedGrace { get; init; } = TimeSpan.FromSeconds(DefaultDepartedGraceSeconds);
@@ -79,6 +81,7 @@ public sealed record TieredStorageConfig(
         {
             MaxLivePinnedDatabasesPerProject = (int)Math.Min(maxLivePinned, int.MaxValue),
             MaxEvictionsPerPass = (int)Math.Clamp(maxEvictionsPerPass, 1, 1000),
+            HotTargetPercent = (int)Math.Clamp(ParseLong(Read("TS_TIERED_HOT_TARGET_PERCENT"), 100, 50), 50, 100),
             DocumentIndexEnabled = enabled && ParseBool(Read("TS_TIERED_DOCUMENT_INDEX_ENABLED"), true),
             EvictionConcurrency = (int)Math.Clamp(evictionConcurrency, 1, 8),
             DepartedGrace = TimeSpan.FromSeconds(departedGrace),

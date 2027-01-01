@@ -293,7 +293,7 @@ internal static partial class DocumentCodec
                 if (searchBuf is not null && f.Searchable && typedValues[i].Kind != TypedSqlValue.KindNull) { AppendSearchTypedValueUtf8(searchBuf, f.Type, in typedValues[i], rawUtf8); }
             }
 
-            if (searchBuf is not null && extras is not null) { foreach (var kvp in extras) { AppendSearchElementUtf8(searchBuf, kvp.Value, includeScalars: false); } }
+            if (searchBuf is not null && compiled.Schema.SearchUndeclared != false && extras is not null) { foreach (var kvp in extras) { AppendSearchElementUtf8(searchBuf, kvp.Value, includeScalars: false); } }
             var extraJson = extras is null || extras.Count == 0 ? "{}" : EngineJson.SerializeObject(extras);
             var searchTextLen = searchBuf?.WrittenCount ?? 0; byte[]? searchTextUtf8 = searchTextLen > 0 ? CopySearchUtf8(searchBuf!.WrittenSpan, reuseScratch) : null;
             outcome = new PreparedDocument(id, EmptyColumns, extraJson, "{}", string.Empty)
@@ -730,12 +730,13 @@ internal static partial class DocumentCodec
     {
         if ((compiled is not null && !compiled.HasSearchableFields) || data.Count == 0) { return string.Empty; }
         var sb = new StringBuilder();
+        if (schema.Mode == CollectionMode.Schemaless && schema.SearchUndeclared == false) { return string.Empty; }
         if (schema.Mode == CollectionMode.Schemaless) { foreach (var kvp in data) { AppendSearchValue(sb, kvp.Value, includeScalars: false); } return sb.ToString(); }
         var declared = compiled?.FieldMap ?? BuildFieldMap(schema);
         foreach (var kvp in data)
         {
             if (declared.TryGetValue(kvp.Key, out var field)) { if (field.Searchable) { AppendSearchValue(sb, kvp.Value, includeScalars: true); } }
-            else if (schema.Mode == CollectionMode.Hybrid) { AppendSearchValue(sb, kvp.Value, includeScalars: false); }
+            else if (schema.Mode == CollectionMode.Hybrid && schema.SearchUndeclared != false) { AppendSearchValue(sb, kvp.Value, includeScalars: false); }
         }
         return sb.ToString();
     }

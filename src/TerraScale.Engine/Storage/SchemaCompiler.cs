@@ -204,7 +204,7 @@ internal static class SchemaCompiler
             }
         }
 
-        var definition = new CollectionDefinition(request.Name, request.Mode, fields, indexes, relations, CollectionDescription.Normalize(request.Description));
+        var definition = new CollectionDefinition(request.Name, request.Mode, fields, indexes, relations, CollectionDescription.Normalize(request.Description), request.SearchUndeclared);
 
         var seenIndexes = new HashSet<string>(StringComparer.Ordinal);
         for (var i = 0; i < indexes.Count; i++)

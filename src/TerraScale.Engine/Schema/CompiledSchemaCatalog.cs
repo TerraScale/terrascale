@@ -214,7 +214,7 @@ internal sealed class CompiledCollection
         HasDefault = new bool[fieldCount];
         DefaultElements = new JsonElement[fieldCount];
 
-        var hasSearchable = schema.Mode != CollectionMode.Schema;
+        var hasSearchable = schema.Mode != CollectionMode.Schema && schema.SearchUndeclared != false;
         for (var i = 0; i < fieldCount; i++)
         {
             var field = schema.Fields[i];

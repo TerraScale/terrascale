@@ -127,11 +127,11 @@ internal static partial class DefaultIndexes
     {
         var table = Identifiers.Quote(Identifiers.CollectionTable(schema.Name));
         var notBeaten = OpLogApplier.BuildNotBeatenByLiveSql(schema, table);
-        var values = string.Concat(fields.Select(static field => $", json_extract(o.payload, '{(field is "createdAt" or "updatedAt" ? "$." : "$.data.")}{field}')"));
-        return $"SELECT o.seq, o.op_id, o.origin_node, o.hlc, o.kind, o.collection, o.doc_id, o.payload, o.created_at, o.epoch_hlc, o.epoch_origin{values} FROM _ts_oplog o " +
+        var values = string.Concat(fields.Select(static field => $", json_extract({OpLogPayload.ReadAliased}, '{(field is "createdAt" or "updatedAt" ? "$." : "$.data.")}{field}')"));
+        return $"SELECT o.seq, o.op_id, o.origin_node, o.hlc, o.kind, o.collection, o.doc_id, {OpLogPayload.ReadAliased}, o.created_at, o.epoch_hlc, o.epoch_origin{values} FROM _ts_oplog o " +
             "WHERE o.collection = @collection AND o.kind IN (@insert, @update, @upsert) AND o.doc_id IS NOT NULL " +
             $"AND NOT EXISTS (SELECT 1 FROM {table} t WHERE t.id = o.doc_id) " +
-            "AND json_valid(o.payload) " +
+            $"AND json_valid({OpLogPayload.ReadAliased}) " +
             $"AND {OpLogApplier.InCurrentIncarnationSql("o")} " +
             $"AND NOT EXISTS (SELECT 1 FROM _ts_oplog n WHERE n.collection = o.collection AND n.doc_id = o.doc_id AND {OpLogApplier.InCurrentIncarnationSql("n")} AND (n.hlc, n.origin_node) > (o.hlc, o.origin_node)) " +
             $"AND NOT EXISTS (SELECT 1 FROM _ts_doc_versions v WHERE v.collection = o.collection AND v.doc_id = o.doc_id AND (v.hlc > o.hlc OR (v.hlc = o.hlc AND v.origin_node > o.origin_node))){notBeaten};";

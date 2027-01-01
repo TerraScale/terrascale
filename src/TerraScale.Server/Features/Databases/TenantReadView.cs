@@ -94,7 +94,7 @@ public sealed class TenantReadView(ReplicationCoordinator coordinator, SchemaTem
             stored.Name,
             stored.Version,
             [.. stored.Collections
-                .Select(static request => new CollectionDefinition(request.Name, request.Mode, request.Fields ?? [], request.Indexes ?? [], request.Relations ?? [], CollectionDescription.Normalize(request.Description)))
+                .Select(static request => new CollectionDefinition(request.Name, request.Mode, request.Fields ?? [], request.Indexes ?? [], request.Relations ?? [], CollectionDescription.Normalize(request.Description), request.SearchUndeclared))
                 .OrderBy(static collection => collection.Name, StringComparer.Ordinal)]);
         if (_views.Count >= MaxCachedViews)
         {

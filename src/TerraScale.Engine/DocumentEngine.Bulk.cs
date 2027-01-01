@@ -520,8 +520,8 @@ public sealed partial class DocumentEngine
 
                 if (ftsChanges is not null)
                 {
-                    var oldText = ComputeRawSearchText(fields, selectStmt, existingExtras, patchedByIndex: null);
-                    var newText = ComputeRawSearchText(fields, selectStmt, compiledPatch.TouchesExtras ? updatedExtras : existingExtras, patchedByIndex);
+                    var oldText = ComputeRawSearchText(fields, selectStmt, compiled.Schema.SearchUndeclared == false ? null : existingExtras, patchedByIndex: null);
+                    var newText = ComputeRawSearchText(fields, selectStmt, compiled.Schema.SearchUndeclared == false ? null : compiledPatch.TouchesExtras ? updatedExtras : existingExtras, patchedByIndex);
                     if (!string.Equals(oldText, newText, StringComparison.Ordinal))
                     {
                         ftsChanges.Add(new BulkFtsChange(rowid, id, newText));

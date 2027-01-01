@@ -297,6 +297,7 @@ export interface IndexDefinition {
 }
 
 export interface CollectionDefinition {
+  readonly searchUndeclared?: boolean;
   readonly name: string;
   readonly mode: WireCollectionMode;
   readonly fields: readonly FieldDefinition[];
@@ -305,6 +306,7 @@ export interface CollectionDefinition {
 }
 
 export interface CreateCollectionRequest {
+  readonly searchUndeclared?: boolean;
   readonly name: string;
   readonly mode?: WireCollectionMode;
   readonly fields?: readonly FieldDefinition[];

@@ -1,9 +1,30 @@
 import { Database } from "bun:sqlite";
 import { chmodSync, constants, copyFileSync, existsSync, linkSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { constants as zstd, zstdCompressSync, zstdDecompressSync } from "node:zlib";
 
-const [source, output] = Bun.argv.slice(2);
-if (!source || !output || Bun.argv.length !== 4) throw new Error("Usage: bun scripts/compact-snapshot.ts CLOSED_SNAPSHOT NEW_FILE");
+const [source, output, mode = "preserve"] = Bun.argv.slice(2);
+if (!source || !output || Bun.argv.length > 5 || !["preserve", "zstd", "plain"].includes(mode)) throw new Error("Usage: bun scripts/compact-snapshot.ts CLOSED_SNAPSHOT NEW_FILE [preserve|zstd|plain]");
+
+function unpack(value: Uint8Array) {
+  const bytes = Buffer.from(value);
+  if (bytes.length < 14 || bytes.toString("ascii", 0, 4) !== "TSZ1" || (bytes[12]! & 4) === 0) throw Error("Unknown log encoding.");
+  const size = bytes.readUInt32LE(4);
+  if (size < 128 || size > 4194304) throw Error("Unsupported payload size.");
+  const text = zstdDecompressSync(bytes.subarray(8), { maxOutputLength: size });
+  if (text.length !== size) throw Error("Damaged replication payload.");
+  return text;
+}
+
+function pack(value: Uint8Array) {
+  const bytes = Buffer.from(value);
+  const frame = zstdCompressSync(bytes, { params: { [zstd.ZSTD_c_compressionLevel]: 1, [zstd.ZSTD_c_checksumFlag]: 1 } });
+  if (frame.length + 8 > bytes.length - Math.floor(bytes.length / 8)) return null;
+  const header = Buffer.alloc(8);
+  header.write("TSZ1");
+  header.writeUInt32LE(bytes.length, 4);
+  return Buffer.concat([header, frame]);
+}
 
 function requireStandalone(path: string) {
   if (["-wal", "-shm", "-journal"].some((suffix) => existsSync(path + suffix))) throw new Error("Use a closed, standalone snapshot and a fresh output path.");
@@ -17,6 +38,10 @@ function verifyRows(db: Database, table: string, key: string) {
   const columns = db.query<{ name: string }, []>(`PRAGMA main.table_info(${table})`).all();
   if (!columns.length) throw new Error("Missing snapshot table.");
   const differences = columns.map(({ name }) => {
+    if (table === "_ts_oplog" && name === "payload") {
+      const decoded = (alias: string) => `CASE WHEN typeof(${alias}.payload)='blob' THEN unpack(${alias}.payload) ELSE CAST(${alias}.payload AS BLOB) END`;
+      return `(${decoded("a")}) IS NOT (${decoded("b")})`;
+    }
     const quoted = '"' + name.replaceAll('"', '""') + '"';
     return `a.${quoted} IS NOT b.${quoted}`;
   });
@@ -34,7 +59,16 @@ function compact(path: string) {
     if (db.query("PRAGMA user_version").values()[0]?.[0] !== 2 ||
         !db.query("SELECT 1 FROM _ts_meta WHERE key='fts_rowid_linked' AND value='1'").get()) throw new Error("Unsupported snapshot version.");
     const names = db.query<{ name: string }, []>("SELECT name FROM _ts_collections").all();
+    db.function("unpack", unpack);
+    db.function("pack", pack);
     db.transaction(() => {
+      if (mode === "plain") {
+        db.exec("UPDATE _ts_oplog SET payload=CAST(unpack(payload) AS TEXT) WHERE typeof(payload)='blob'");
+      } else if (mode === "zstd") {
+        db.exec(`UPDATE _ts_oplog SET payload=COALESCE(pack(CAST(payload AS BLOB)),payload)
+          WHERE kind IN ('doc_insert','doc_update','doc_upsert') AND typeof(payload)='text'
+            AND length(CAST(payload AS BLOB)) BETWEEN 128 AND 4194304`);
+      }
       for (const { name } of names) {
         if (!/^[a-z][a-z0-9_]{0,62}$/.test(name)) throw new Error("Invalid collection name.");
         const table = "fts_" + name;
@@ -65,7 +99,7 @@ function compact(path: string) {
       }
       db.exec("DROP INDEX idx_ts_oplog_collection_seq; CREATE INDEX idx_ts_oplog_collection_seq ON _ts_oplog(collection);");
     })();
-    db.exec("VACUUM");
+    db.exec("PRAGMA auto_vacuum=INCREMENTAL; VACUUM");
     check(db);
     for (const { name } of names) db.exec(`INSERT INTO fts_${name}(fts_${name}) VALUES('integrity-check')`);
     return names;
@@ -86,6 +120,7 @@ try {
   const names = compact(path);
   const original = new Database(source, { readonly: true });
   try {
+    original.function("unpack", unpack);
     original.run("ATTACH DATABASE ? AS packed", [path]);
     for (const { name } of names) {
       verifyRows(original, "col_" + name, "a.rowid=b.rowid");

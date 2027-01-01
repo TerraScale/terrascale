@@ -1,6 +1,7 @@
 import { checkRegionalRelay } from "./regional-relay.ts";
 import { checkFreshGrantElsewhere, checkOAuthRevocation, oauthLogin } from "./oauth.ts";
 import { checkInternalProjects } from "../internal-projects.ts";
+import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -102,6 +103,7 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     TS_MASTER_KEY_FILE: writeSecret("master_key", masterKey),
     TS_PEER_SECRET_FILE: writeSecret("peer_secret", peerSecret),
     TS_EDGE_READ_SIGNING_KEY: serverFeatures.edgeReadSigningKey,
+    TS_OPLOG_COMPRESSION: "zstd",
     TS_REPLICATION_INTERVAL_MS: "250", TS_REGION_PROXY_READ_LIMIT_MS: "4000",
     TS_INTERNAL_BIND: "127.0.0.1",
     TS_PEERS_FILE: peersFile,
@@ -524,21 +526,27 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
         }
       }, 50);
     const doc = `${dbBase}/collections/durable/documents/d_crash`;
-    const created = await h1.post(`${dbBase}/collections`, { name: "durable", mode: "Schemaless" }, { token });
+    const created = await h1.post(`${dbBase}/collections`, { name: "durable", mode: "Schemaless", searchUndeclared: false }, { token });
     expectJson(created, 201, "POST durable");
     const collectionBookmark = str(created.headers.get(bookmarkHeader), "durable collection bookmark");
     const baseline = await h2.post(`${dbBase}/collections/durable/query`, { limit: 1 }, { token, headers: { [bookmarkHeader]: collectionBookmark } });
     equal(expectJson(baseline, 200, "durable on fra-1 before partition")["items"], [], "fra-1 starts with an empty durable collection");
+    equal(expectJson(await h2.get(`${dbBase}/collections/durable`, { token }), 200, "replicated search setting")["searchUndeclared"], false, "search opt-out persists on the peer");
     const linked = fs.readFileSync(peersFile, "utf8");
     fs.writeFileSync(peersFile, "[]");
     let acked: JsonObject;
     try {
       await peersSeen(0);
-      acked = expectJson(await h1.post(`${dbBase}/collections/durable/documents`, { id: "d_crash", from: "gru-before-kill", n: 1 }, { token }), 201, "insert d_crash on gru-1");
+      acked = expectJson(await h1.post(`${dbBase}/collections/durable/documents`, { id: "d_crash", from: "gru-before-kill", n: 1, audit: "retainedevent ".repeat(200) }, { token }), 201, "insert d_crash on gru-1");
       equal((await n1.kill()).signal, "SIGKILL", "gru-1 ended by SIGKILL");
       n1.start();
       await n1.waitReady(startLimitMs);
       equal(expectJson(await h1.get(doc, { token }), 200, "d_crash on restarted gru-1"), acked, "restarted gru-1 serves the acknowledged body");
+      const key = `p_${dbBase.split("/")[2]}_main.db`;
+      const file = findFilesContaining(n1.spec.dataDir, key).find(name => path.basename(name) === key);
+      ok(file !== undefined, "database found after recovery");
+      const format = execFileSync("sqlite3", ["-readonly", file, "SELECT hex(substr(payload,1,4)) FROM _ts_oplog WHERE collection='durable' AND doc_id='d_crash' AND typeof(payload)='blob'"], { encoding: "utf8" });
+      equal(format.trim(), "54535A31", "recovered operation is stored in TSZ1 format");
       expectStatus(await h2.get(doc, { token }), 404, "fra-1 has not received d_crash while partitioned");
     } finally {
       fs.writeFileSync(peersFile, linked);
@@ -546,6 +554,7 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     await peersSeen(1);
     await eventually("fra-1 pulls d_crash from the restarted gru-1", 15_000, async () => {
       equal(expectJson(await h2.get(doc, { token }), 200, "d_crash on fra-1"), acked, "fra-1 holds the acknowledged body");
+      equal(expectJson(await h2.post(`${dbBase}/collections/durable/search`, { query: "retainedevent" }, { token }), 200, "opt-out search")["items"], [], "replication respects search coverage");
     });
   });
 

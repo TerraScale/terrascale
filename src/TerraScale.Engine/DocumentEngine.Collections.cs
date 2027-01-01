@@ -325,7 +325,7 @@ public sealed partial class DocumentEngine
         nextRelations.Add(relation);
 
         var validated = SchemaCompiler.Validate(
-            new CreateCollectionRequest(schema.Name, schema.Mode, schema.Fields, schema.Indexes, nextRelations, schema.Description),
+            new CreateCollectionRequest(schema.Name, schema.Mode, schema.Fields, schema.Indexes, nextRelations, schema.Description, schema.SearchUndeclared),
             existing);
 
         return validated switch
@@ -407,7 +407,7 @@ public sealed partial class DocumentEngine
         nextIndexes.Add(nextIndex);
 
         var validated = SchemaCompiler.Validate(
-            new CreateCollectionRequest(schema.Name, schema.Mode, schema.Fields, nextIndexes, schema.Relations, schema.Description),
+            new CreateCollectionRequest(schema.Name, schema.Mode, schema.Fields, nextIndexes, schema.Relations, schema.Description, schema.SearchUndeclared),
             existing);
 
         return validated switch

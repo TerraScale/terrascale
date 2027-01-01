@@ -53,8 +53,8 @@ public sealed partial class DocumentEngine
     public IDisposable AddDatabaseRestoredListener(Action<DatabaseRestoredEvent> listener) =>
         Subscribe(ref _restoredListeners, listener);
 
-    private const string DatabaseChangeFeedSql = """
-        SELECT seq, op_id, origin_node, hlc, kind, collection, doc_id, payload, created_at
+    private const string DatabaseChangeFeedSql = $"""
+        SELECT seq, op_id, origin_node, hlc, kind, collection, doc_id, {OpLogPayload.Read}, created_at
         FROM _ts_oplog
         WHERE seq > @after AND superseded = 0
           AND kind IN (@insert, @update, @upsert, @delete)
@@ -62,8 +62,8 @@ public sealed partial class DocumentEngine
         LIMIT @limit;
         """;
 
-    private const string CollectionChangeFeedSql = """
-        SELECT seq, op_id, origin_node, hlc, kind, collection, doc_id, payload, created_at
+    private const string CollectionChangeFeedSql = $"""
+        SELECT seq, op_id, origin_node, hlc, kind, collection, doc_id, {OpLogPayload.Read}, created_at
         FROM _ts_oplog
         WHERE collection = @collection AND seq > @after AND superseded = 0
           AND kind IN (@insert, @update, @upsert, @delete)

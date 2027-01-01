@@ -27,9 +27,9 @@ public sealed partial class DocumentEngine
         VALUES (?1, ?2, ?3, ?4, ?5)
         ON CONFLICT(collection, doc_id) DO UPDATE SET hlc = excluded.hlc, origin_node = excluded.origin_node, deleted = excluded.deleted;
         """;
-    private const string RawInsertOpLogSql = """
+    private static readonly string RawInsertOpLogSql = $"""
         INSERT INTO _ts_oplog (op_id, origin_node, hlc, kind, collection, doc_id, payload, created_at, epoch_hlc, epoch_origin)
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10);
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, {OpLogPayload.Insert("?4", "?7")}, ?8, ?9, ?10);
         """;
     private const string RawUpsertWatermarkSql = """
         INSERT INTO _ts_origin_watermarks (origin_node, max_seq, max_hlc, updated_at)

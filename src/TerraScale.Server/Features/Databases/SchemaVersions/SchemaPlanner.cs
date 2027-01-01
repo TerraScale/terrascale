@@ -81,6 +81,12 @@ public static class SchemaPlanner
                 continue;
             }
 
+            if (wanted.SearchUndeclared is { } search && search != (actual.SearchUndeclared ?? true))
+            {
+                blockers.Add($"Collection '{wanted.Name}' has different search settings. Changing search coverage requires rebuilding the collection.");
+                continue;
+            }
+
             var failure = await CompareFieldsAsync(engine, engineKey, wanted, actual, fields, blockers, notes, cancellationToken);
             if (failure is { } planFailure)
             {

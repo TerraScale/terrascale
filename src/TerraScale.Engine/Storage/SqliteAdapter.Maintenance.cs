@@ -145,6 +145,10 @@ internal static partial class SqliteAdapter
                 await using var target = new SqliteConnection(BuildDirectConnectionString(tempPath, SqliteOpenMode.ReadWriteCreate));
                 await source.OpenAsync(cancellationToken).ConfigureAwait(false);
                 await target.OpenAsync(cancellationToken).ConfigureAwait(false);
+                if (target.Handle is not { } handle || !OpLogPayload.Register(handle))
+                {
+                    return new SqliteStorageFailure("Replication codec unavailable during restore.");
+                }
                 using (var prepPragma = target.CreateCommand())
                 {
                     prepPragma.CommandText = "PRAGMA synchronous = OFF; PRAGMA journal_mode = MEMORY;";
@@ -218,6 +222,10 @@ internal static partial class SqliteAdapter
             {
                 await target.OpenAsync(cancellationToken).ConfigureAwait(false);
                 await using var stop = cancellationToken.Register(static state => raw.sqlite3_interrupt((sqlite3)state!), SqliteRaw.GetHandle(target));
+                if (target.Handle is not { } handle || !OpLogPayload.Register(handle))
+                {
+                    return new SqliteStorageFailure("Replication codec unavailable during restore.");
+                }
                 using (var prepPragma = target.CreateCommand())
                 {
                     prepPragma.CommandText = "PRAGMA synchronous = OFF; PRAGMA journal_mode = MEMORY;";

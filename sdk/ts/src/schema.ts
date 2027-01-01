@@ -56,6 +56,7 @@ export interface CollectionDef<
 > {
   readonly name: TName;
   readonly mode: TMode;
+  readonly searchUndeclared?: boolean;
   readonly fields: TFields;
   readonly indexes: readonly IndexSpec[];
   readonly relations: TRelations;
@@ -71,6 +72,7 @@ export interface DefineCollectionInput<
 > {
   readonly name: TName;
   readonly mode: TMode;
+  readonly searchUndeclared?: boolean;
   readonly fields?: TFields;
   readonly indexes?: readonly IndexSpec[];
   readonly relations?: TRelations;
@@ -217,6 +219,7 @@ export function defineCollection<
   return Object.freeze({
     name: input.name,
     mode: input.mode,
+    ...(input.searchUndeclared === undefined ? {} : { searchUndeclared: input.searchUndeclared }),
     fields: input.fields ?? ({} as TFields),
     indexes: input.indexes ?? [],
     relations: input.relations ?? ({} as TRelations),
@@ -288,6 +291,7 @@ export function toCreateRequest(def: AnyCollectionDef): CreateCollectionRequest 
   return {
     name: def.name,
     mode: collectionModeToWire[def.mode],
+    ...(def.searchUndeclared === undefined ? {} : { searchUndeclared: def.searchUndeclared }),
     ...(fields.length === 0 ? {} : { fields }),
     ...(indexes.length === 0 ? {} : { indexes }),
     ...(relations.length === 0 ? {} : { relations }),
