@@ -29,7 +29,8 @@ public sealed partial class DocumentEngine
 
             await using var held = gate.ConfigureAwait(false);
             if (_hot.Peek(hot.DatabaseKey) is { } slot
-                && slot.TryRest(() => !slot.IsSettling && !slot.IsGroupLeaderActive && slot.GroupWrites.IsEmpty && slot.LastAccessTimestamp <= quietSince))
+                && slot.TryRest(() => !slot.IsSettling && !slot.IsGroupLeaderActive && slot.GroupWrites.IsEmpty && slot.LastAccessTimestamp <= quietSince
+                    && Environment.TickCount64 - slot.LastWriteTick >= (long)quietFor.TotalMilliseconds))
             {
                 rested++;
             }

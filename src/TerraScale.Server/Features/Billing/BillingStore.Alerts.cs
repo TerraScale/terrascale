@@ -12,6 +12,7 @@ public sealed partial class BillingStore
     internal const string StorageAlertResource = "storage";
     private const int AlertRearmPoints = 5;
     private static readonly TimeSpan SameStorageMailAfter = TimeSpan.FromDays(7);
+    private static readonly TimeSpan FullStorageMailAfter = TimeSpan.FromHours(24);
 
     private readonly record struct UsageAlert(
         string UserId,
@@ -174,7 +175,7 @@ public sealed partial class BillingStore
             .Select(static mark => (Level: int.Parse(mark[0], CultureInfo.InvariantCulture), At: long.Parse(mark[1], CultureInfo.InvariantCulture)))
             .ToArray();
         var repeats = alert.Resource == StorageAlertResource
-            && marks.Any(mark => mark.Level == level && now - DateTimeOffset.FromUnixTimeSeconds(mark.At) < SameStorageMailAfter);
+            && marks.Any(mark => mark.Level == level && now - DateTimeOffset.FromUnixTimeSeconds(mark.At) < (level == 100 ? FullStorageMailAfter : SameStorageMailAfter));
         if (notices.IsConfigured && !repeats)
         {
             var projectName = alert.ProjectId is { } projectId && systemStore.TryGetCachedProject(projectId, out var project) ? project.Name : null;
