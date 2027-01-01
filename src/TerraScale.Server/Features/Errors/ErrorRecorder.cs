@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
@@ -12,15 +11,25 @@ public sealed class ErrorRecorder
     public const int MaxProjectGroups = 50;
     public const string ServiceName = "terrascale";
 
-    private static readonly GroupKeyComparer Comparer = GroupKeyComparer.Instance;
-
-    private readonly ConcurrentDictionary<GroupKey, Entry> _groups = new(Comparer);
     private readonly Lock _gate = new();
     private readonly TimeProvider _timeProvider;
-    private readonly Dictionary<string, int> _projectGroups = [with(StringComparer.Ordinal)];
-    private int _requestGroups;
-    private bool _infoClosed;
-    private long _droppedGroups;
+    private readonly Dictionary<GroupKey, Page> _index = [];
+    private readonly Queue<Page> _pages = [];
+    private Page? _current;
+    private long _sequence;
+
+    private sealed class Page(string id)
+    {
+        public string Id { get; } = id;
+        public Dictionary<GroupKey, ErrorGroup> Groups { get; } = [];
+        public Dictionary<string, int> Projects { get; } = [with(StringComparer.Ordinal)];
+        public int Requests { get; set; }
+        public long UpdatedAt { get; set; }
+        public int Reports { get; set; }
+
+        public bool HasRoom(string? projectId) =>
+            Groups.Count < MaxGroups && (projectId is null || (Requests < MaxRequestGroups && Projects.GetValueOrDefault(projectId) < MaxProjectGroups));
+    }
 
     public ErrorRecorder(TimeProvider timeProvider)
     {
@@ -38,13 +47,7 @@ public sealed class ErrorRecorder
         ArgumentNullException.ThrowIfNull(code);
         method = KnownMethod(method);
         var key = GroupKey.ForRequest(projectId, method, route, statusCode, code);
-        if (_groups.TryGetValue(key, out var existing))
-        {
-            existing.Touch(Now(), RequestLevel(method, statusCode));
-            return;
-        }
-
-        Insert(key, RequestLevel(method, statusCode), RequestTitle(method, route, statusCode, code));
+        Record(key, RequestLevel(method, statusCode), null);
     }
 
     public void RecordLog(ErrorLevel level, string category, int eventId, string title, string? exceptionType, string? culprit, string? subject = null)
@@ -57,36 +60,45 @@ public sealed class ErrorRecorder
         }
 
         var key = GroupKey.ForLog(category, eventId, eventId == 0 ? title : null, exceptionType, culprit, subject);
-        if (_groups.TryGetValue(key, out var existing))
-        {
-            existing.Touch(Now(), level);
-            return;
-        }
-
-        Insert(key, level, title);
+        Record(key, level, title);
     }
 
     public ErrorReport CreateReport(string version)
     {
         ArgumentNullException.ThrowIfNull(version);
-        var groups = new List<ErrorGroup>(_groups.Count);
-        foreach (var pair in _groups)
+        lock (_gate)
         {
-            groups.Add(pair.Value.ToGroup());
-        }
+            var now = Now();
+            if (!_pages.TryDequeue(out var page))
+            {
+                return new ErrorReport(ServiceName, BootId, version, now, 0, []);
+            }
 
-        groups.Sort(static (left, right) =>
-        {
-            var byTime = left.FirstAt.CompareTo(right.FirstAt);
-            return byTime != 0 ? byTime : string.CompareOrdinal(left.Fingerprint, right.Fingerprint);
-        });
-        return new ErrorReport(
-            ServiceName,
-            BootId,
-            version,
-            Now(),
-            Interlocked.Read(ref _droppedGroups),
-            groups);
+            var groups = page.Groups.Values.ToList();
+            groups.Sort(static (left, right) =>
+            {
+                var byTime = left.FirstAt.CompareTo(right.FirstAt);
+                return byTime != 0 ? byTime : string.CompareOrdinal(left.Fingerprint, right.Fingerprint);
+            });
+            if (++page.Reports >= 3 && now - page.UpdatedAt >= 600_000)
+            {
+                foreach (var key in page.Groups.Keys)
+                {
+                    _index.Remove(key);
+                }
+
+                if (_current == page)
+                {
+                    _current = null;
+                }
+            }
+            else
+            {
+                _pages.Enqueue(page);
+            }
+
+            return new ErrorReport(ServiceName, page.Id, version, now, 0, groups);
+        }
     }
 
     public static ErrorLevel RequestLevel(string method, int statusCode) => statusCode switch
@@ -104,70 +116,49 @@ public sealed class ErrorRecorder
 
     private long Now() => _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
 
-    private void Insert(GroupKey key, ErrorLevel level, string title)
+    private void Record(GroupKey key, ErrorLevel level, string? title)
     {
-        var now = Now();
         lock (_gate)
         {
-            if (_groups.TryGetValue(key, out var existing))
+            var now = Now();
+            if (_index.TryGetValue(key, out var page))
             {
-                existing.Touch(now, level);
-                return;
+                var previous = page.Groups[key];
+                page.Groups[key] = previous with
+                {
+                    Count = previous.Count + 1,
+                    LastAt = Math.Max(previous.LastAt, now),
+                    Level = level > previous.Level ? level : previous.Level,
+                };
+            }
+            else
+            {
+                if (_current is null || !_current.HasRoom(key.ProjectId))
+                {
+                    var id = _sequence == 0 ? BootId : string.Create(CultureInfo.InvariantCulture, $"{BootId}.{_sequence}");
+                    _sequence++;
+                    _current = new Page(id);
+                    _pages.Enqueue(_current);
+                }
+
+                page = _current;
+                if (key.ProjectId is { } owner)
+                {
+                    page.Requests++;
+                    page.Projects[owner] = page.Projects.GetValueOrDefault(owner) + 1;
+                }
+
+                page.Groups.Add(key, new ErrorGroup(
+                    Fingerprint(key), key.Kind, level, title ?? RequestTitle(key.Method!, key.Route!, key.StatusCode, key.Code!),
+                    1, now, now, key.Category, key.Kind == ErrorGroupKind.Log ? key.EventId : null, key.ExceptionType,
+                    key.Culprit, key.ProjectId, key.Method, key.Route, key.Kind == ErrorGroupKind.Request ? key.StatusCode : null,
+                    key.Code, key.Subject));
+                _index.Add(key, page);
             }
 
-            if (!MakeRoom(key, level))
-            {
-                Interlocked.Increment(ref _droppedGroups);
-                return;
-            }
-
-            var entry = new Entry(key, level, title, Fingerprint(key), now);
-            _groups[key] = entry;
-            if (key.ProjectId is { } projectId)
-            {
-                _requestGroups++;
-                _projectGroups[projectId] = _projectGroups.GetValueOrDefault(projectId) + 1;
-            }
+            page.UpdatedAt = now;
+            page.Reports = 0;
         }
-    }
-
-    private bool MakeRoom(in GroupKey key, ErrorLevel level)
-    {
-        if (level == ErrorLevel.Info && _infoClosed && key.ProjectId is not null)
-        {
-            return false;
-        }
-
-        if (key.ProjectId is { } projectId
-            && _projectGroups.GetValueOrDefault(projectId) >= MaxProjectGroups
-            && (level == ErrorLevel.Info || !EvictInfoGroup(projectId)))
-        {
-            return false;
-        }
-
-        if (key.ProjectId is not null && _requestGroups >= MaxRequestGroups && (level == ErrorLevel.Info || !EvictInfoGroup(null)))
-        {
-            return false;
-        }
-
-        return _groups.Count < MaxGroups || (level != ErrorLevel.Info && EvictInfoGroup(null));
-    }
-
-    private bool EvictInfoGroup(string? projectId)
-    {
-        _infoClosed = true;
-        foreach (var pair in _groups)
-        {
-            if (pair.Value.Level == ErrorLevel.Info && pair.Key.ProjectId is { } owner && (projectId is null || owner == projectId))
-            {
-                _groups.TryRemove(pair.Key, out _);
-                _requestGroups--;
-                _projectGroups[owner]--;
-                return true;
-            }
-        }
-
-        return false;
     }
 
     private static string RequestTitle(string method, string route, int statusCode, string code) =>
@@ -275,108 +266,5 @@ public sealed class ErrorRecorder
             hash.Add(Subject is null ? 0 : StringComparer.Ordinal.GetHashCode(Subject));
             return hash.ToHashCode();
         }
-    }
-
-    private sealed class GroupKeyComparer : IEqualityComparer<GroupKey>
-    {
-        public static readonly GroupKeyComparer Instance = new();
-
-        public bool Equals(GroupKey x, GroupKey y) => x.Equals(y);
-
-        public int GetHashCode(GroupKey obj) => obj.GetHashCode();
-    }
-
-    private sealed class Entry
-    {
-        private int _level;
-        private long _count;
-        private long _firstAt;
-        private long _lastAt;
-
-        public Entry(in GroupKey key, ErrorLevel level, string title, string fingerprint, long now)
-        {
-            Kind = key.Kind;
-            _level = (int)level;
-            Title = title;
-            Fingerprint = fingerprint;
-            Category = key.Category;
-            EventId = key.Kind == ErrorGroupKind.Log ? key.EventId : null;
-            ExceptionType = key.ExceptionType;
-            Culprit = key.Culprit;
-            ProjectId = key.ProjectId;
-            Method = key.Method;
-            Route = key.Route;
-            StatusCode = key.Kind == ErrorGroupKind.Request ? key.StatusCode : null;
-            Code = key.Code;
-            Subject = key.Subject;
-            _count = 1;
-            _firstAt = now;
-            _lastAt = now;
-        }
-
-        public ErrorGroupKind Kind { get; }
-
-        public ErrorLevel Level => (ErrorLevel)Volatile.Read(ref _level);
-
-        public string Title { get; }
-
-        public string Fingerprint { get; }
-
-        public string? Category { get; }
-
-        public int? EventId { get; }
-
-        public string? ExceptionType { get; }
-
-        public string? Culprit { get; }
-
-        public string? ProjectId { get; }
-
-        public string? Method { get; }
-
-        public string? Route { get; }
-
-        public int? StatusCode { get; }
-
-        public string? Code { get; }
-
-        public string? Subject { get; }
-
-        public void Touch(long now, ErrorLevel level)
-        {
-            var previous = Volatile.Read(ref _level);
-            while ((int)level > previous)
-            {
-                var observed = Interlocked.CompareExchange(ref _level, (int)level, previous);
-                if (observed == previous)
-                {
-                    break;
-                }
-
-                previous = observed;
-            }
-
-            Interlocked.Increment(ref _count);
-            Interlocked.Exchange(ref _lastAt, now);
-        }
-
-        public ErrorGroup ToGroup() => new(
-            Fingerprint,
-            Kind,
-            Level,
-            Title,
-            Interlocked.Read(ref _count),
-            Interlocked.Read(ref _firstAt),
-            Interlocked.Read(ref _lastAt),
-            Category,
-            EventId,
-            ExceptionType,
-            Culprit,
-            ProjectId,
-            Method,
-            Route,
-            StatusCode,
-            Code,
-            Subject);
     }
 }
