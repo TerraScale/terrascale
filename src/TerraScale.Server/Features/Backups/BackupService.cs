@@ -188,7 +188,8 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
             return UploadRefused();
         }
 
-        var local = await _engine.EnsureLocalAsync(databaseKey, cancellationToken);
+        var resting = scheduled && _tiering is { IsEnabled: true } && !_engine.DatabaseExists(databaseKey);
+        EnsureLocalOutcome local = resting ? new DbAlreadyLocal(databaseKey) : await _engine.EnsureLocalAsync(databaseKey, cancellationToken);
         BackupCreateOutcome? unavailable = local switch
         {
             DbAlreadyLocal or DbHydrated => null,
@@ -207,13 +208,18 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
         {
             var source = new FileInfo(_engine.ResolveDatabasePath(databaseKey));
             var wal = new FileInfo(source.FullName + "-wal");
-            var required = (source.Exists ? source.Length : 0) + (wal.Exists ? wal.Length : 0);
+            var required = resting
+                ? await EstimateUploadBytesAsync(databaseKey, cancellationToken)
+                : (source.Exists ? source.Length : 0) + (wal.Exists ? wal.Length : 0);
             if (!HasSnapshotSpace(_config.WorkDirectory, required))
             {
                 return new BackupStorageFailure("Insufficient free disk space for a safe database snapshot.");
             }
 
-            var exported = await _engine.ExportCustomerBackupAsync(databaseKey, rawPath, cancellationToken);
+            var pace = scheduled ? new DiskPace(_timeProvider) : null;
+            var exported = resting && _tiering is { } tiering
+                ? await CopyRestingAsync(tiering, databaseKey, rawPath, pace, cancellationToken)
+                : await _engine.ExportCustomerBackupAsync(databaseKey, rawPath, pace is null ? null : pace.WroteAsync, cancellationToken);
             return exported switch
             {
                 SnapshotExported snapshot when snapshot.SizeBytes > _config.MaxBytes =>
@@ -232,6 +238,26 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
         {
             StorageStreams.DeleteQuietly(rawPath);
         }
+    }
+
+    private static async ValueTask<ExportSnapshotOutcome> CopyRestingAsync(
+        TieredStorageService tiering, string databaseKey, string rawPath, DiskPace? pace, CancellationToken cancellationToken)
+    {
+        TierHydrateOutcome? source = null;
+        var copied = await EngineTieringWiring.HydrateAsync(tiering, databaseKey, rawPath, found => source = found, pace, cancellationToken);
+        if (copied is StorageFailure failure)
+        {
+            return new StorageFailure($"Its resting copy cannot be used: {failure.Detail}");
+        }
+
+        if (source is not TierHydrated copy)
+        {
+            return new Engine.Replication.SnapshotNotFound(databaseKey);
+        }
+
+        return await DocumentEngine.ForgetDeleteEffectsInCopyAsync(rawPath, cancellationToken) is { } unscrubbed
+            ? unscrubbed
+            : new SnapshotExported(rawPath, new FileInfo(rawPath).Length, copy.LastSeq, copy.Hlc, copy.RestoreEpoch);
     }
 
     private BackupUploadRefused UploadRefused() => new(_storage.Client.Uploads?.RetryAt ?? _timeProvider.GetUtcNow());

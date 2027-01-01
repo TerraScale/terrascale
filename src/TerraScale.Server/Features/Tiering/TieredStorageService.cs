@@ -360,6 +360,7 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
     public ValueTask<TierHydrateOutcome> HydrateUnderEngineLockAsync(
         string databaseKey,
         string destinationDbPath,
+        DiskPace? pace,
         CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrEmpty(destinationDbPath);
@@ -368,7 +369,7 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
             return ValueTask.FromResult<TierHydrateOutcome>(new TierDisabled("Tiered storage is disabled."));
         }
 
-        return HydrateUnlockedAsync(databaseKey, destinationDbPath, cancellationToken);
+        return HydrateUnlockedAsync(databaseKey, destinationDbPath, pace, cancellationToken);
     }
 
     public async ValueTask<TierHydrateOutcome> HydrateDatabaseAsync(string databaseKey, CancellationToken cancellationToken)
@@ -385,7 +386,7 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
 
         TierHydrateOutcome? fetched = null;
         var ensured = await _engine.EnsureLocalAsync(databaseKey,
-            (key, destination, ct) => EngineTieringWiring.HydrateAsync(this, key, destination, result => fetched = result, ct),
+            (key, destination, ct) => EngineTieringWiring.HydrateAsync(this, key, destination, result => fetched = result, null, ct),
             cancellationToken);
         if (fetched is { } source && source is TierSnapshotCorrupt or TierSnapshotStale or TierTombstoned)
         {
@@ -550,6 +551,7 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
     private async ValueTask<TierHydrateOutcome> HydrateUnlockedAsync(
         string databaseKey,
         string destinationDbPath,
+        DiskPace? pace,
         CancellationToken cancellationToken)
     {
         if (ValidateDatabaseKey(databaseKey) is { } invalid)
@@ -566,13 +568,13 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
         var manifestRead = await _s3.GetBytesAsync(ManifestKey(databaseKey), MaxManifestBytes, skipSidecar: true, cancellationToken);
         return manifestRead switch
         {
-            ObjectBytes bytes => await HydrateFromManifestAsync(databaseKey, destination, bytes.Content, LegacySnapshotKey(databaseKey), cancellationToken),
-            ObjectNotFound => await HydrateLegacyAsync(databaseKey, destination, cancellationToken),
+            ObjectBytes bytes => await HydrateFromManifestAsync(databaseKey, destination, bytes.Content, LegacySnapshotKey(databaseKey), pace, cancellationToken),
+            ObjectNotFound => await HydrateLegacyAsync(databaseKey, destination, pace, cancellationToken),
             StorageError error => new TierStorageFailure($"Reading the tier manifest failed: {error.Code} {error.Detail}"),
         };
     }
 
-    private async ValueTask<TierHydrateOutcome> HydrateLegacyAsync(string databaseKey, string destination, CancellationToken cancellationToken)
+    private async ValueTask<TierHydrateOutcome> HydrateLegacyAsync(string databaseKey, string destination, DiskPace? pace, CancellationToken cancellationToken)
     {
         var state = await _store.GetAsync(databaseKey, cancellationToken);
         var legacyCold = state switch
@@ -594,7 +596,7 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
         var manifestRead = await _s3.GetBytesAsync(LegacyManifestKey(databaseKey), MaxManifestBytes, skipSidecar: true, cancellationToken);
         return manifestRead switch
         {
-            ObjectBytes bytes => await HydrateFromManifestAsync(databaseKey, destination, bytes.Content, LegacySnapshotKey(databaseKey), cancellationToken),
+            ObjectBytes bytes => await HydrateFromManifestAsync(databaseKey, destination, bytes.Content, LegacySnapshotKey(databaseKey), pace, cancellationToken),
             ObjectNotFound => new TierSnapshotCorrupt(databaseKey, "The legacy cold manifest is missing."),
             StorageError error => new TierStorageFailure($"Reading the legacy tier manifest failed: {error.Code} {error.Detail}"),
         };
@@ -624,6 +626,7 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
         string destination,
         byte[] manifestBytes,
         string fallbackSnapshotKey,
+        DiskPace? pace,
         CancellationToken cancellationToken)
     {
         if (ParseManifest(databaseKey, manifestBytes) is not { } manifest)
@@ -696,6 +699,7 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
             manifest.RawBytes,
             manifest.CompressedBytes,
             durable: false,
+            pace,
             cancellationToken);
         return downloaded switch
         {
@@ -703,7 +707,7 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
                 RejectCompressedSize(manifest, info),
             DecompressedSnapshotInfo info when info.RawBytes != manifest.RawBytes =>
                 RejectInflated(manifest, info),
-            DecompressedSnapshotInfo info => CompleteHydration(manifest, info),
+            DecompressedSnapshotInfo info => CompleteHydration(manifest, info, pace is not null),
             Storage.SnapshotNotFound => new TierSnapshotCorrupt(databaseKey, "The tier manifest exists but the snapshot object is missing."),
             SnapshotCorrupt corrupt => new TierSnapshotCorrupt(databaseKey, corrupt.Reason),
             StorageError { Code: StorageError.TooLargeCode } =>
@@ -728,9 +732,13 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
             $"Decompressed snapshot is {info.RawBytes} bytes; manifest expects {manifest.RawBytes}.");
     }
 
-    private TierHydrated CompleteHydration(TieredManifest manifest, DecompressedSnapshotInfo info)
+    private TierHydrated CompleteHydration(TieredManifest manifest, DecompressedSnapshotInfo info, bool copyOnly)
     {
-        LogHydrated(_logger, manifest.DatabaseKey, info.RawBytes, manifest.CompressedBytes);
+        if (!copyOnly)
+        {
+            LogHydrated(_logger, manifest.DatabaseKey, info.RawBytes, manifest.CompressedBytes);
+        }
+
         return new TierHydrated(
             manifest.DatabaseKey,
             info.Path,

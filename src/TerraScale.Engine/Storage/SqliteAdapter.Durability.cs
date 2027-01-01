@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using Microsoft.Data.Sqlite;
+using Microsoft.Win32.SafeHandles;
 using SQLitePCL;
 using TerraScale.Storage;
 
@@ -115,6 +116,10 @@ internal static partial class SqliteAdapter
 {
     private const int BackupPagesPerStep = 4096;
 
+    private const int PacedPagesPerStep = 256;
+
+    private const long PacedStepBytes = PacedPagesPerStep * 4096L;
+
     private const int BackupBusyRetries = 500;
 
     private static readonly TimeSpan BackupBusyDelay = TimeSpan.FromMilliseconds(10);
@@ -186,7 +191,7 @@ internal static partial class SqliteAdapter
         TimeProvider timeProvider,
         bool durable,
         CancellationToken cancellationToken) =>
-        BackupSteppedAsync(source, destinationPath, timeProvider, durable, scrubSql: null, cancellationToken);
+        BackupSteppedAsync(source, destinationPath, timeProvider, durable, scrubSql: null, paced: null, cancellationToken);
 
     public static async ValueTask<SqliteBackupOutcome> BackupSteppedAsync(
         SqliteConnection source,
@@ -194,6 +199,7 @@ internal static partial class SqliteAdapter
         TimeProvider timeProvider,
         bool durable,
         string? scrubSql,
+        Func<SafeFileHandle, long, CancellationToken, ValueTask>? paced,
         CancellationToken cancellationToken)
     {
         var fullPath = Path.GetFullPath(destinationPath);
@@ -216,7 +222,7 @@ internal static partial class SqliteAdapter
                     await syncOff.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
                 }
 
-                var stepped = await StepBackupAsync(source, destination, timeProvider, cancellationToken).ConfigureAwait(false);
+                var stepped = await StepBackupAsync(source, destination, tempPath, timeProvider, paced, cancellationToken).ConfigureAwait(false);
                 if (stepped is { } failure)
                 {
                     return failure;
@@ -267,10 +273,40 @@ internal static partial class SqliteAdapter
         }
     }
 
+    public static async ValueTask<SqliteStorageFailure?> ScrubCopyAsync(string path, string table, string scrubSql, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await using var connection = new SqliteConnection(BuildDirectConnectionString(path, SqliteOpenMode.ReadWrite));
+            await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+            using var command = connection.CreateCommand();
+            command.CommandText = $"SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = '{table}';";
+            if (await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is not > 0L)
+            {
+                return null;
+            }
+
+            command.CommandText = $"SELECT EXISTS (SELECT 1 FROM {table});";
+            if (await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is > 0L)
+            {
+                command.CommandText = $"PRAGMA synchronous = OFF; PRAGMA journal_mode = MEMORY; PRAGMA secure_delete = ON; {scrubSql}";
+                await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            return null;
+        }
+        catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException)
+        {
+            return new SqliteStorageFailure(ex.Message);
+        }
+    }
+
     private static async ValueTask<SqliteBackupOutcome?> StepBackupAsync(
         SqliteConnection source,
         SqliteConnection destination,
+        string destinationPath,
         TimeProvider timeProvider,
+        Func<SafeFileHandle, long, CancellationToken, ValueTask>? paced,
         CancellationToken cancellationToken)
     {
         var backup = raw.sqlite3_backup_init(destination.Handle, "main", source.Handle, "main");
@@ -281,11 +317,12 @@ internal static partial class SqliteAdapter
 
         try
         {
+            using var written = paced is null ? null : File.OpenHandle(destinationPath, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
             var busyRetries = 0;
             while (true)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var rc = raw.sqlite3_backup_step(backup, BackupPagesPerStep);
+                var rc = raw.sqlite3_backup_step(backup, paced is null ? BackupPagesPerStep : PacedPagesPerStep);
                 if (rc == raw.SQLITE_DONE)
                 {
                     return null;
@@ -294,6 +331,11 @@ internal static partial class SqliteAdapter
                 if (rc == raw.SQLITE_OK)
                 {
                     await Task.Yield();
+                    if (paced is not null && written is not null)
+                    {
+                        await paced(written, PacedStepBytes, cancellationToken).ConfigureAwait(false);
+                    }
+
                     continue;
                 }
 

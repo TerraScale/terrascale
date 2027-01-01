@@ -561,6 +561,7 @@ public sealed partial class BackupService
             rawLimit,
             info.CompressedBytes,
             durable: false,
+            pace: null,
             cancellationToken);
         return downloaded switch
         {

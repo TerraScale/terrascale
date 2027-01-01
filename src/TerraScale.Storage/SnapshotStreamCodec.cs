@@ -264,6 +264,7 @@ public sealed partial class SnapshotStreamCodec
         long maxRawBytes,
         long maxCompressedBytes,
         bool durable,
+        DiskPace? pace = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(store);
@@ -319,6 +320,7 @@ public sealed partial class SnapshotStreamCodec
                         maxRawBytes,
                         maxCompressedBytes,
                         durable,
+                        pace,
                         cancellationToken).ConfigureAwait(false);
                 }
 
@@ -331,6 +333,7 @@ public sealed partial class SnapshotStreamCodec
                     maxRawBytes,
                     maxCompressedBytes,
                     durable,
+                    pace,
                     cancellationToken).ConfigureAwait(false);
             }
             catch (StorageLimitExceededException ex)
@@ -369,6 +372,7 @@ public sealed partial class SnapshotStreamCodec
         long maxRawBytes,
         long maxCompressedBytes,
         bool durable,
+        DiskPace? pace,
         CancellationToken cancellationToken)
     {
         var readCap = (int)Math.Min(maxCompressedBytes, SmallSnapshotFastPathBytes);
@@ -406,6 +410,7 @@ public sealed partial class SnapshotStreamCodec
                     maxRawBytes,
                     maxCompressedBytes,
                     durable,
+                    pace,
                     cancellationToken).ConfigureAwait(false);
             }
 
@@ -518,6 +523,7 @@ public sealed partial class SnapshotStreamCodec
                 maxRawBytes,
                 maxCompressedBytes,
                 durable,
+                pace,
                 cancellationToken).ConfigureAwait(false);
         }
         finally
@@ -535,6 +541,7 @@ public sealed partial class SnapshotStreamCodec
         long maxRawBytes,
         long maxCompressedBytes,
         bool durable,
+        DiskPace? pace,
         CancellationToken cancellationToken)
     {
         var rented = ArrayPool<byte>.Shared.Rent(BufferBytes);
@@ -573,6 +580,11 @@ public sealed partial class SnapshotStreamCodec
                     rawHash.AppendData(rented, 0, read);
                     await output.WriteAsync(rented.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
                     rawBytes += read;
+                    if (pace is not null)
+                    {
+                        await output.FlushAsync(cancellationToken).ConfigureAwait(false);
+                        await pace.WroteAsync(output.SafeFileHandle, read, cancellationToken).ConfigureAwait(false);
+                    }
                 }
 
                 await output.FlushAsync(cancellationToken).ConfigureAwait(false);

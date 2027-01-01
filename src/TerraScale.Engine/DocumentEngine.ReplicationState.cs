@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using Microsoft.Data.Sqlite;
+using Microsoft.Win32.SafeHandles;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Replication;
 using TerraScale.Engine.Storage;
@@ -281,6 +282,7 @@ public sealed partial class DocumentEngine
         string destinationFilePath,
         bool durable,
         string? scrubSql,
+        Func<SafeFileHandle, long, CancellationToken, ValueTask>? paced,
         CancellationToken cancellationToken)
     {
         if (!Identifiers.IsValidDatabaseKey(databaseKey))
@@ -292,7 +294,7 @@ public sealed partial class DocumentEngine
         return openOutcome switch
         {
             DatabaseNotLocal => new SnapshotNotFound(databaseKey),
-            SqliteConnection conn => await RunExportSnapshotAsync(conn, destinationFilePath, durable, scrubSql, cancellationToken).ConfigureAwait(false),
+            SqliteConnection conn => await RunExportSnapshotAsync(conn, destinationFilePath, durable, scrubSql, paced, cancellationToken).ConfigureAwait(false),
             SqliteBusy b => new StorageFailure(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
@@ -303,6 +305,7 @@ public sealed partial class DocumentEngine
         string destinationFilePath,
         bool durable,
         string? scrubSql,
+        Func<SafeFileHandle, long, CancellationToken, ValueTask>? paced,
         CancellationToken cancellationToken)
     {
         await using (conn)
@@ -314,7 +317,7 @@ public sealed partial class DocumentEngine
             {
                 OpLogStats s => epoch switch
                 {
-                    long restoreEpoch => await BackupSnapshotAsync(conn, destinationFilePath, s, restoreEpoch, durable, scrubSql, cancellationToken).ConfigureAwait(false),
+                    long restoreEpoch => await BackupSnapshotAsync(conn, destinationFilePath, s, restoreEpoch, durable, scrubSql, paced, cancellationToken).ConfigureAwait(false),
                     StorageFailure f => f,
                 },
                 StorageFailure f => f,
@@ -331,9 +334,10 @@ public sealed partial class DocumentEngine
         long restoreEpoch,
         bool durable,
         string? scrubSql,
+        Func<SafeFileHandle, long, CancellationToken, ValueTask>? paced,
         CancellationToken cancellationToken)
     {
-        var backup = await SqliteAdapter.BackupSteppedAsync(conn, destinationFilePath, timeProvider, durable, scrubSql, cancellationToken).ConfigureAwait(false);
+        var backup = await SqliteAdapter.BackupSteppedAsync(conn, destinationFilePath, timeProvider, durable, scrubSql, paced, cancellationToken).ConfigureAwait(false);
         return backup switch
         {
             SqliteBackupCompleted done => new SnapshotExported(done.FilePath, done.SizeBytes, stats.LastSeq, stats.MaxHlc, restoreEpoch),

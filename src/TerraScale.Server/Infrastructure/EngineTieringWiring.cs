@@ -4,6 +4,7 @@ using TerraScale.Engine.Replication;
 using TerraScale.Server.Features.Backups;
 using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Features.Tiering;
+using TerraScale.Storage;
 
 namespace TerraScale.Server.Infrastructure;
 
@@ -33,7 +34,7 @@ public static class EngineTieringWiring
         ArgumentNullException.ThrowIfNull(coordinator);
 
         engine.SetColdHydrator(
-            (databaseKey, destinationPath, ct) => HydrateAsync(tiering, databaseKey, destinationPath, null, ct),
+            (databaseKey, destinationPath, ct) => HydrateAsync(tiering, databaseKey, destinationPath, null, null, ct),
             (hydrated, ct) => tiering.MarkHydratedHotAsync(hydrated.DatabaseKey, ct));
         engine.SetColdReader((key, request, ct) => tiering.ReadColdAsync(coordinator, key, request, ct));
         engine.AddRemoteApplyListener(batch => SyncRemoteSystemState(backupStore, tiering, coordinator, batch, stopping));
@@ -82,6 +83,7 @@ public static class EngineTieringWiring
         string databaseKey,
         string destinationPath,
         Action<TierHydrateOutcome>? observe,
+        DiskPace? pace,
         CancellationToken cancellationToken)
     {
         if (PlatformStorage.IsPlatformEngineKey(databaseKey))
@@ -96,7 +98,7 @@ public static class EngineTieringWiring
         }
 
         var coldRecorded = state is DatabaseStorageState { Tier: StorageTier.Cold };
-        var outcome = await tiering.HydrateUnderEngineLockAsync(databaseKey, destinationPath, cancellationToken);
+        var outcome = await tiering.HydrateUnderEngineLockAsync(databaseKey, destinationPath, pace, cancellationToken);
         if (coldRecorded && outcome is TierNotInColdStore)
         {
             outcome = new TierSnapshotCorrupt(databaseKey, "The recorded cold snapshot manifest is missing.");

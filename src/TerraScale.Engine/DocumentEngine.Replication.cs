@@ -373,7 +373,7 @@ public sealed partial class DocumentEngine
         string destinationFilePath,
         bool durable,
         CancellationToken cancellationToken = default) =>
-        ExportSnapshotAsync(databaseKey, destinationFilePath, durable, scrubSql: null, cancellationToken);
+        ExportSnapshotAsync(databaseKey, destinationFilePath, durable, scrubSql: null, paced: null, cancellationToken);
 
     public async ValueTask<ImportSnapshotOutcome> ImportSnapshotAsync(
         string databaseKey,

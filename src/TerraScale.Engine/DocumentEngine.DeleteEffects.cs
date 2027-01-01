@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using Microsoft.Data.Sqlite;
+using Microsoft.Win32.SafeHandles;
 using TerraScale.Engine.Replication;
 using TerraScale.Engine.Storage;
 
@@ -118,8 +119,14 @@ public sealed partial class DocumentEngine
     public ValueTask<ExportSnapshotOutcome> ExportCustomerBackupAsync(
         string databaseKey,
         string destinationFilePath,
+        Func<SafeFileHandle, long, CancellationToken, ValueTask>? paced,
         CancellationToken cancellationToken = default) =>
-        ExportSnapshotAsync(databaseKey, destinationFilePath, durable: false, OpLogApplier.ForgetAllDeleteEffectsSql, cancellationToken);
+        ExportSnapshotAsync(databaseKey, destinationFilePath, durable: false, OpLogApplier.ForgetAllDeleteEffectsSql, paced, cancellationToken);
+
+    public static async ValueTask<StorageFailure?> ForgetDeleteEffectsInCopyAsync(string path, CancellationToken cancellationToken) =>
+        await SqliteAdapter.ScrubCopyAsync(path, "_ts_delete_effects", OpLogApplier.ForgetAllDeleteEffectsSql, cancellationToken).ConfigureAwait(false) is { } failure
+            ? new StorageFailure(failure.Detail)
+            : null;
 
     public async ValueTask<SplitCascadeOutcome> CountSplitCascadeChildrenAsync(string databaseKey, CancellationToken cancellationToken = default)
     {
