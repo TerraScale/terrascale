@@ -17,6 +17,8 @@ public sealed partial class DocumentEngine
 
     private static readonly TimeSpan ExchangeLimit = TimeSpan.FromSeconds(10);
 
+    private const string SpaceForWaitingSql = "SELECT COUNT(*) * 131072 + COALESCE(SUM(LENGTH(payload)), 0) * 4 FROM _ts_deferred_ops;";
+
     private const string CutNumberingSql = "SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name = '_ts_oplog'), 0);";
 
     private const string ContinueNumberingSql = """
@@ -275,6 +277,17 @@ public sealed partial class DocumentEngine
         }
     }
 
+    private static async ValueTask<CutOutcome?> LeavesSpaceForWaitingAsync(SqliteConnection after, CutWork work, CancellationToken cancellationToken)
+    {
+        var needed = await SqliteAdapter.ScalarAsync(after, null, SpaceForWaitingSql, [], cancellationToken).ConfigureAwait(false);
+        if (needed is not SqliteScalarValue { Value: long bytes })
+        {
+            return MapScalarFailure(needed) ?? new StorageFailure("The space for the waiting changes could not be read.");
+        }
+
+        return LacksSpace(work.Beside, bytes) ? DiskShort() : null;
+    }
+
     private static CutNotSafe DiskShort() => new("disk_nearly_full", "There is not enough free space for a second file.");
 
     private static long LengthOf(string path) => new FileInfo(path) is { Exists: true } file ? file.Length : 0;
@@ -318,6 +331,7 @@ public sealed partial class DocumentEngine
         return await CarryOverAsync(before, after, work, NewerChangesSql, cut, cancellationToken).ConfigureAwait(false)
             ?? await CarryOverAsync(before, after, work, NewerWaitingSql, cut, cancellationToken).ConfigureAwait(false)
             ?? await CarryOverAsync(before, after, work, NewerInvalidSql, cut, cancellationToken).ConfigureAwait(false)
+            ?? await LeavesSpaceForWaitingAsync(after, work, cancellationToken).ConfigureAwait(false)
             ?? await ReadNumberingAsync(after, cancellationToken).ConfigureAwait(false);
     }
 

@@ -416,7 +416,7 @@ async function giveUps(cluster: Cluster, step: Step, small: string | undefined):
   }
 
   await step("a nearly full disk does not keep a database from taking writes, whether it fills up before or while the second file is made", async () => {
-    await givesUp("short", "disk_nearly_full", () => leave(100_000_000));
+    await givesUp("short", "disk_nearly_full", () => leave(300_000_000));
     await givesUp("filled", "disk_nearly_full", () => undefined, () => Promise.resolve(leave(20_000_000)));
   });
 }
