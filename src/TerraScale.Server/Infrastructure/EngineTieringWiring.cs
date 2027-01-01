@@ -149,7 +149,7 @@ public static class EngineTieringWiring
         var lookup = await systemStore.GetDatabaseByNameAsync(projectId, databaseName, cancellationToken);
         return lookup switch
         {
-            DatabaseInfo info => new DatabaseRecorded(databaseKey, info.Id, info.Regions, Features.Databases.SchemaVersions.SchemaRolloutService.IsCatalogPending(info) && info.Use is not DatabaseUse.Used),
+            DatabaseInfo info => new DatabaseRecorded(databaseKey, info.Id, info.Regions, Features.Databases.SchemaVersions.SchemaRolloutService.IsCatalogPending(info) && info.Use is not DatabaseUse.Used, info.Use is DatabaseUse.Unused),
             SystemNotFound => new DatabaseUnrecorded(databaseKey),
             SystemStorageError failure => new StorageFailure(failure.Message),
         };
@@ -228,6 +228,7 @@ public static class EngineTieringWiring
                 }
 
                 backupStore.UpdateCachedRestoreEpoch(parsed.DatabaseKey, parsed.Epoch);
+                coordinator.ForgetOutdatedCopies(parsed.DatabaseKey);
                 coordinator.NoteAuthoritativeRestoreEpoch(parsed.DatabaseKey, parsed.Epoch, parsed.RestoredByNode);
                 ResolveEpochTie(backupStore, coordinator, backupStore.ObserveRemoteEpoch(parsed), stopping);
             }

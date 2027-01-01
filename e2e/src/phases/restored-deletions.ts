@@ -4,6 +4,7 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { gunzipSync } from "node:zlib";
 import { equal, obj, ok, str, type JsonObject } from "../assert.ts";
 import { ClusterNode } from "../cluster.ts";
@@ -21,6 +22,8 @@ const about = (request: http.IncomingMessage, body: Buffer): string => {
   return `${decodeURIComponent(request.url ?? "")} ${encoding === "gzip" ? gunzipSync(body).toString("utf8") : body.toString("utf8")}`;
 };
 
+const copiesSent: string[] = [];
+
 async function openGate(target: number, closedFor: (text: string) => boolean): Promise<Link> {
   const server = http.createServer((request, response) => {
     const chunks: Buffer[] = [];
@@ -36,6 +39,7 @@ async function openGate(target: number, closedFor: (text: string) => boolean): P
         response.writeHead(503).end();
         return;
       }
+      if ((request.url ?? "").startsWith("/internal/replication/snapshot/")) copiesSent.push(decodeURIComponent(request.url ?? ""));
       const forwarded = http.request({ host: "127.0.0.1", port: target, method: request.method, path: request.url, headers: request.headers }, (answer) => {
         response.writeHead(answer.statusCode ?? 502, answer.headers);
         answer.pipe(response);
@@ -266,6 +270,105 @@ export async function restoredDeletionsPhase(_ctx: Context, step: Step): Promise
       await patient(() => insert(c, 0, "large", "new1"), 201, "new1");
       c.hold(false);
       await everywhere(c, "large", ["late1", "new1"]);
+    });
+
+    await step("a database that an earlier version already gave its old copy back: a server without a copy takes it after a minute", async () => {
+      await restoredBefore(c, 1, "hit");
+      await restoredBefore(c, 1, "onesided");
+      const many = Array.from({ length: 700 }, (_, i) => `old-${i}`);
+      await make(c, "hitlarge", []);
+      expectStatus(await c.clients[0]!.post(`${c.base}/hitlarge/collections/items/bulk/insert`, { documents: many.map((id) => ({ id, tag: id })) }, { token: c.token }), 201, "old documents");
+      await everywhere(c, "hitlarge", many);
+      const filesOf = (node: ClusterNode): string[] => fs.readdirSync(path.join(node.spec.dataDir, "dbs"), { recursive: true }).map(String)
+        .filter((file) => /_(hit|hitlarge|onesided)\.db(-wal|-shm)?$/.test(file)).map((file) => path.join(node.spec.dataDir, "dbs", file));
+      const withIndex = <T,>(node: ClusterNode, work: (index: DatabaseSync) => T): T => {
+        const index = new DatabaseSync(path.join(node.spec.dataDir, "replication", "change-index.db"));
+        try {
+          index.exec("PRAGMA busy_timeout = 5000;");
+          return work(index);
+        } finally {
+          index.close();
+        }
+      };
+      const stopped = async (work: () => void): Promise<void> => {
+        await Promise.all(c.nodes.map((node) => node.stop()));
+        work();
+        for (const node of c.nodes) node.start();
+        await Promise.all(c.nodes.map((node) => node.waitReady(startLimitMs)));
+      };
+      await stopped(() => { for (const node of c.nodes) for (const file of filesOf(node)) fs.copyFileSync(file, `${file}.kept`); });
+      for (const name of ["hit", "hitlarge", "onesided"]) {
+        await remove(c, name);
+        await make(c, name, ["new1"]);
+        await everywhere(c, name, ["new1"]);
+      }
+      await stopped(() => {
+        for (const node of c.nodes) {
+          const keepsNew = (file: string): boolean => file.includes("_onesided.") && node !== c.nodes[1];
+          for (const file of filesOf(node)) if (!keepsNew(file)) fs.rmSync(file);
+          for (const kept of fs.readdirSync(path.join(node.spec.dataDir, "dbs"), { recursive: true }).map(String).filter((file) => file.endsWith(".kept"))) {
+            const from = path.join(node.spec.dataDir, "dbs", kept);
+            if (keepsNew(kept)) fs.rmSync(from);
+            else fs.renameSync(from, from.slice(0, -".kept".length));
+          }
+          withIndex(node, (index) => index.exec(`UPDATE index_rows SET restore_epoch = 1 WHERE db_key LIKE '%\\_hit' ESCAPE '\\'${node === c.nodes[1] ? " OR db_key LIKE '%\\_onesided' ESCAPE '\\'" : ""};`));
+        }
+      });
+      for (const name of ["hit", "hitlarge"]) await patient(() => insert(c, 0, name, "later1"), 201, `${name} is in use`);
+      await everywhere(c, "hit", [...old, "later1"]);
+      await everywhere(c, "hitlarge", [...many, "later1"]);
+      await everywhere(c, "onesided", ["new1"], [0, 2]);
+      await everywhere(c, "onesided", old, [1]);
+      for (const node of c.nodes.slice(0, 2)) {
+        equal(withIndex(node, (index) => index.prepare("SELECT restore_epoch AS n FROM index_rows WHERE db_key LIKE '%\\_hit' ESCAPE '\\'").get()?.["n"]), 1, `${node.spec.name} tells the others that hit was restored`);
+      }
+      const third = c.nodes[2]!;
+      await third.stop();
+      copiesSent.length = 0;
+      for (const file of fs.readdirSync(third.spec.dataDir)) fs.rmSync(path.join(third.spec.dataDir, file), { recursive: true, force: true });
+      const began = Date.now();
+      third.start();
+      await third.waitReady(startLimitMs);
+      console.log(`      the replaced server is ready after ${Date.now() - began} ms`);
+      ok(Date.now() - began < 40_000, "databases that wait for a copy do not hold up the whole server");
+      for (const [name, ids] of [["hit", old], ["hitlarge", many]] as const) {
+        const wanted = [...ids, "later1"].sort().join(",");
+        for (const deadline = Date.now() + 150_000; await shown(c, 2, name) !== wanted && Date.now() < deadline;) await delay(1_000);
+        equal((await shown(c, 2, name)).slice(0, 200), wanted.slice(0, 200), `${name} at the server that was replaced`);
+        await patient(() => insert(c, 2, name, "fromThird"), 201, `a write to ${name} at the server that was replaced`);
+        await everywhere(c, name, [...ids, "later1", "fromThird"]);
+      }
+      for (const name of ["hit", "hitlarge"]) {
+        const sent = copiesSent.filter((url) => url.includes(`_${name}`) && !url.includes(`_${name}large`)).length;
+        console.log(`      whole copies of ${name} sent: ${sent}`);
+        ok(sent > 0 && sent <= 16, `a refused copy is not sent again and again: ${sent}`);
+      }
+      await everywhere(c, "onesided", ["new1"], [0, 2]);
+      await patient(() => insert(c, 2, "onesided", "fromThird"), 201, "a write to the right copy");
+      await everywhere(c, "onesided", ["fromThird", "new1"], [0, 2]);
+      ok(third.logs.dump().includes("every other server answered that it has no newer one"), "the log names it");
+    });
+
+    await step("while a server is down, one without a copy waits and does not take the old one, and everything else works there", async () => {
+      const [first, , third] = c.nodes;
+      ok(first !== undefined && third !== undefined, "three servers");
+      await Promise.all([first.stop(), third.stop()]);
+      for (const file of fs.readdirSync(third.spec.dataDir)) fs.rmSync(path.join(third.spec.dataDir, file), { recursive: true, force: true });
+      const began = Date.now();
+      third.start();
+      await third.waitReady(startLimitMs);
+      console.log(`      ready after ${Date.now() - began} ms while gru-1 is down`);
+      ok(Date.now() - began < 40_000, "a database that waits does not hold up the whole server");
+      await everywhere(c, "quiet0", ["new1", "new2", "new3"], [1, 2]);
+      while (Date.now() - began < 85_000) {
+        equal(await shown(c, 2, "onesided"), "503", "gru-3 waits for gru-1");
+        await delay(1_000);
+      }
+      first.start();
+      await first.waitReady(startLimitMs);
+      await everywhere(c, "onesided", ["fromThird", "new1"], [0, 2]);
+      await patient(() => insert(c, 2, "onesided", "afterWait"), 201, "a write after the wait");
+      await everywhere(c, "onesided", ["afterWait", "fromThird", "new1"], [0, 2]);
     });
 
     await step("the server that restored it was away and writes its number down again: the new database stays in use", async () => {

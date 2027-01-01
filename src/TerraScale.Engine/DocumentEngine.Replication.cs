@@ -379,6 +379,7 @@ public sealed partial class DocumentEngine
         string databaseKey,
         string sourceSnapshotPath,
         string? sourcePeerNode = null,
+        bool takesOlder = false,
         CancellationToken cancellationToken = default)
     {
         if (!Identifiers.IsValidDatabaseKey(databaseKey))
@@ -387,7 +388,7 @@ public sealed partial class DocumentEngine
         }
 
         await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-        var tombstoned = await SnapshotPredatesTombstoneAsync(databaseKey, sourceSnapshotPath, cancellationToken, holdsOlder: true).ConfigureAwait(false);
+        var tombstoned = await SnapshotPredatesTombstoneAsync(databaseKey, sourceSnapshotPath, cancellationToken).ConfigureAwait(false);
         var tombstoneVerdict = tombstoned switch
         {
             bool predates => predates ? (ImportSnapshotOutcome?)new SnapshotImportRejected(databaseKey, 0) : null,
@@ -396,6 +397,15 @@ public sealed partial class DocumentEngine
         if (tombstoneVerdict is { } rejected)
         {
             return rejected;
+        }
+
+        if (!takesOlder || DatabaseExists(databaseKey))
+        {
+            var older = await SnapshotPredatesTombstoneAsync(databaseKey, sourceSnapshotPath, cancellationToken, holdsOlder: true).ConfigureAwait(false);
+            if (older is not false)
+            {
+                return older is StorageFailure unread ? unread : new SnapshotOutdated(databaseKey);
+            }
         }
 
         var local = await ReadLocalLastSeqAsync(databaseKey, cancellationToken).ConfigureAwait(false);

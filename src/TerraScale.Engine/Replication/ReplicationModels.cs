@@ -293,7 +293,9 @@ public readonly record struct SnapshotImported(string DatabaseKey, long LastSeq,
 
 public readonly record struct SnapshotImportRejected(string DatabaseKey, long LocalLastSeq);
 
-public readonly union ImportSnapshotOutcome(SnapshotImported, SnapshotImportRejected, StorageFailure);
+public readonly record struct SnapshotOutdated(string DatabaseKey);
+
+public readonly union ImportSnapshotOutcome(SnapshotImported, SnapshotImportRejected, SnapshotOutdated, StorageFailure);
 
 public readonly union CheckWatermarkOutcome(bool, StorageFailure);
 

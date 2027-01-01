@@ -442,6 +442,11 @@ public sealed partial class ReplicationCoordinator
         string databaseKey,
         CancellationToken cancellationToken)
     {
+        if (HoldsOutdatedCopy(peer.Node, databaseKey, 0) && !_engine.DatabaseExists(databaseKey))
+        {
+            return -1L;
+        }
+
         await using var lease = await _bootstrapGates.AcquireAsync(databaseKey, cancellationToken);
         if (!await HasNeverSyncedAsync(databaseKey, cancellationToken))
         {
@@ -483,14 +488,21 @@ public sealed partial class ReplicationCoordinator
 
     private async ValueTask<long> ImportSnapshotAsync(PeerDescriptor peer, string databaseKey, SnapshotDownloaded file, CancellationToken cancellationToken)
     {
-        var imported = await _engine.ImportSnapshotAsync(databaseKey, file.FilePath, peer.Node, cancellationToken);
+        var imported = await _engine.ImportSnapshotAsync(databaseKey, file.FilePath, peer.Node, TakesOlder(databaseKey), cancellationToken);
         PeerHttpClient.DiscardFile(file.FilePath);
         var since = imported switch
         {
             SnapshotImported ok => ok.LastSeq,
             SnapshotImportRejected => 0L,
+            SnapshotOutdated when _engine.DatabaseExists(databaseKey) => 0L,
+            SnapshotOutdated => RefuseOutdated(peer.Node, databaseKey),
             StorageFailure => -1L,
         };
+
+        if (imported is SnapshotOutdated)
+        {
+            return since;
+        }
 
         if (since < 0)
         {

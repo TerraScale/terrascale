@@ -76,14 +76,14 @@ public sealed partial class ReplicationCoordinator
     {
         if (!queuesOnly)
         {
-            switch (await _engine.ImportSnapshotAsync(databaseKey, path, peer.Node, cancellationToken))
+            switch (await _engine.ImportSnapshotAsync(databaseKey, path, peer.Node, cancellationToken: cancellationToken))
             {
                 case SnapshotImported imported:
                     Pulse(databaseKey);
                     return new PullStep(imported.LastSeq, Continue: false, CaughtUp: true, response.OriginMaxHlc ?? -1, response.Exists == true);
                 case SnapshotImportRejected { LocalLastSeq: > 0 }:
                     break;
-                case SnapshotImportRejected:
+                case SnapshotImportRejected or SnapshotOutdated:
                     return PullStep.Stopped(since);
                 case StorageFailure failure:
                     return QueuesNotCopied(peer, databaseKey, since, failure.Detail);

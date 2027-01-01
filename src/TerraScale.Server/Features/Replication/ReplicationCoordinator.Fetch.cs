@@ -11,7 +11,8 @@ public readonly record struct DatabaseRecorded(
     string DatabaseKey,
     string RecordId,
     IReadOnlyList<string>? Regions = null,
-    bool PendingTemplate = false);
+    bool PendingTemplate = false,
+    bool NeverUsed = false);
 
 public readonly record struct DatabaseUnrecorded(string DatabaseKey);
 
@@ -28,6 +29,8 @@ public readonly union PeerHoldAnswer(PeerHolds, PeerHoldsNothing, PeerCannotTell
 public sealed partial class ReplicationCoordinator
 {
     public static readonly TimeSpan HoldsQuestionTimeout = TimeSpan.FromSeconds(2);
+
+    private static readonly TimeSpan OlderCopyAfter = TimeSpan.FromMinutes(1);
 
     private readonly UnfinishedCopies _unfinished;
     private string? _startupFailure;
@@ -263,6 +266,11 @@ public sealed partial class ReplicationCoordinator
         }
 
         await abandon.CancelAsync();
+        if (run.CompletedFrom is null && MayTakeOlder(run))
+        {
+            await TakeNewestOlderAsync(run, cancellationToken);
+        }
+
         return run.CompletedFrom is { } holder
             ? await FinishFetchAsync(run, holder, deletes, cancellationToken)
             : await EndWithoutCopyAsync(run, cancellationToken);
@@ -296,6 +304,11 @@ public sealed partial class ReplicationCoordinator
 
         if (!await CatchUpRowAsync(holds.Peer, databaseKey, holds.Row, cancellationToken))
         {
+            if (RefusedCopyOf(holds.Peer.Node, databaseKey))
+            {
+                run.Outdated.Add(holds);
+            }
+
             return run.Unanswer(holds.Peer.Node);
         }
 
@@ -303,6 +316,47 @@ public sealed partial class ReplicationCoordinator
         run.HolderIsEmpty = holds.Row.LastSeq == 0;
         return holds.Peer;
     }
+
+    private bool MayTakeOlder(FetchRun run)
+    {
+        var databaseKey = run.Record.DatabaseKey;
+        var before = _timeProvider.GetUtcNow() - OlderCopyAfter;
+        return run.Outdated.Count > 0
+            && !run.Record.NeverUsed
+            && !_engine.DatabaseExists(databaseKey)
+            && !(Ulid.TryParse(run.Record.RecordId, out var recorded) && recorded.Time > before)
+            && _outdatedCopies.TryGetValue(databaseKey, out var copies)
+            && copies.Values.Any(copy => copy.Since <= before)
+            && run.Unanswered.TrueForAll(node => run.Outdated.Exists(copy => string.Equals(copy.Peer.Node, node, StringComparison.Ordinal)));
+    }
+
+    private async ValueTask TakeNewestOlderAsync(FetchRun run, CancellationToken cancellationToken)
+    {
+        var databaseKey = run.Record.DatabaseKey;
+        var newest = run.Outdated.MaxBy(static copy => copy.Row.MaxHlc);
+        _takingOlder[databaseKey] = 0;
+        try
+        {
+            run.CompletedFrom = await FetchFromHolderAsync(run, newest, cancellationToken);
+        }
+        finally
+        {
+            _takingOlder.TryRemove(databaseKey, out _);
+        }
+
+        if (run.CompletedFrom is not null)
+        {
+            run.Unanswered.RemoveAll(node => string.Equals(node, newest.Peer.Node, StringComparison.Ordinal));
+        }
+
+        if (_engine.DatabaseExists(databaseKey))
+        {
+            LogOlderTaken(_logger, databaseKey, newest.Peer.Node);
+        }
+    }
+
+    [LoggerMessage(EventId = 7199, Level = LogLevel.Warning, Message = "{DatabaseKey} is taken from {Node} although that copy was restored or begun before a deletion of this name: this server has no copy of its own and every other server answered that it has no newer one")]
+    private static partial void LogOlderTaken(ILogger logger, string databaseKey, string node);
 
     private PeerDescriptor? HoldsNothing(FetchRun run, PeerHoldsNothing nothing)
     {
@@ -634,6 +688,8 @@ public sealed partial class ReplicationCoordinator
         public HashSet<string> Seen { get; } = new(StringComparer.Ordinal);
 
         public List<string> Unanswered { get; } = [];
+
+        public List<PeerHolds> Outdated { get; } = [];
 
         public int Holders { get; set; }
 

@@ -15,7 +15,9 @@ public sealed partial class ReplicationCoordinator
 
     private readonly ConcurrentDictionary<string, ConcurrentDictionary<(string Node, long Epoch), AdoptionRetry>> _outdatedCopies = new(StringComparer.Ordinal);
 
-    private readonly record struct AdoptionRetry(int Attempts, DateTimeOffset NotBefore);
+    private readonly ConcurrentDictionary<string, byte> _takingOlder = new(StringComparer.Ordinal);
+
+    private readonly record struct AdoptionRetry(int Attempts, DateTimeOffset NotBefore, DateTimeOffset Since = default);
 
     public int ActiveDatabaseCount => _active.Count;
 
@@ -271,6 +273,12 @@ public sealed partial class ReplicationCoordinator
 
             if (HoldsOutdatedCopy(peer.Node, databaseKey, remote.RestoreEpoch))
             {
+                if (!_engine.DatabaseExists(databaseKey) && !current.LocallyCold)
+                {
+                    NoteRemoteRow(peer.Node, row);
+                    return false;
+                }
+
                 _index.RemoveBehind(databaseKey, peer.Node);
                 return true;
             }
@@ -364,16 +372,30 @@ public sealed partial class ReplicationCoordinator
         _adoptionRetries[databaseKey] = NextAdoptionRetry(_adoptionRetries.TryGetValue(databaseKey, out var previous) ? previous.Attempts + 1 : 1);
     }
 
+    private bool TakesOlder(string databaseKey) => _takingOlder.ContainsKey(databaseKey);
+
     private bool HoldsOutdatedCopy(string node, string databaseKey, long restoreEpoch) =>
-        _outdatedCopies.TryGetValue(databaseKey, out var copies)
+        !TakesOlder(databaseKey)
+        && _outdatedCopies.TryGetValue(databaseKey, out var copies)
         && copies.TryGetValue((node, restoreEpoch), out var retry)
         && _timeProvider.GetUtcNow() < retry.NotBefore;
+
+    private bool RefusedCopyOf(string node, string databaseKey) =>
+        _outdatedCopies.TryGetValue(databaseKey, out var copies)
+        && copies.Any(copy => string.Equals(copy.Key.Node, node, StringComparison.Ordinal) && _timeProvider.GetUtcNow() < copy.Value.NotBefore);
 
     private void NoteOutdatedCopy(string node, string databaseKey, long restoreEpoch)
     {
         var copies = _outdatedCopies.GetOrAdd(databaseKey, static _ => new());
-        copies[(node, restoreEpoch)] = NextAdoptionRetry(copies.TryGetValue((node, restoreEpoch), out var previous) ? previous.Attempts + 1 : 1);
+        var known = copies.TryGetValue((node, restoreEpoch), out var previous);
+        copies[(node, restoreEpoch)] = NextAdoptionRetry(previous.Attempts + 1) with { Since = known ? previous.Since : _timeProvider.GetUtcNow() };
         ForgetPendingTie(databaseKey);
+    }
+
+    private long RefuseOutdated(string node, string databaseKey)
+    {
+        NoteOutdatedCopy(node, databaseKey, 0);
+        return -1L;
     }
 
     private AdoptionRetry NextAdoptionRetry(int attempts) =>
@@ -441,7 +463,7 @@ public sealed partial class ReplicationCoordinator
                 return false;
             }
 
-            var restored = await _engine.RestoreFromBackupAsync(databaseKey, file.FilePath, restoreEpoch, RestoreAdmission.Adoption(tieWinner: force), cancellationToken);
+            var restored = await _engine.RestoreFromBackupAsync(databaseKey, file.FilePath, restoreEpoch, RestoreAdmission.Adoption(tieWinner: force) with { TakesOlder = TakesOlder(databaseKey) }, cancellationToken);
             if (restored is RestoreOutdated)
             {
                 NoteOutdatedCopy(peer.Node, databaseKey, restoreEpoch);

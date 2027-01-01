@@ -241,7 +241,7 @@ public sealed partial class ReplicationCoordinator
         var pending = 0;
         foreach (var databaseKey in _index.BehindKeys)
         {
-            if (!_failing.ContainsKey(databaseKey))
+            if (!_failing.ContainsKey(databaseKey) && !_outdatedCopies.ContainsKey(databaseKey))
             {
                 pending++;
             }

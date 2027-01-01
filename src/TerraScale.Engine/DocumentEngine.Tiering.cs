@@ -50,6 +50,8 @@ public enum RestoreKind
 
 public readonly record struct RestoreAdmission(RestoreKind Kind, bool ReplacesSameEpoch, bool CountsDiscardedWrites)
 {
+    public bool TakesOlder { get; init; }
+
     public static RestoreAdmission Operator => new(RestoreKind.OperatorRestore, ReplacesSameEpoch: false, CountsDiscardedWrites: false);
 
     public static RestoreAdmission Adoption(bool tieWinner) => new(tieWinner ? RestoreKind.TieWinnerAdoption : RestoreKind.Adoption, ReplacesSameEpoch: tieWinner, CountsDiscardedWrites: true);
@@ -210,7 +212,7 @@ public sealed partial class DocumentEngine
         }
 
         await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-        if (admission.Kind != RestoreKind.OperatorRestore)
+        if (admission.Kind != RestoreKind.OperatorRestore && (!admission.TakesOlder || DatabaseExists(databaseKey)))
         {
             var older = await SnapshotPredatesTombstoneAsync(databaseKey, sourcePath, cancellationToken, holdsOlder: true).ConfigureAwait(false);
             if (older is not false)
