@@ -88,7 +88,7 @@ public sealed partial class DocumentEngine
         }
 
         return !_pendingRemoteDeletes.IsEmpty && _pendingRemoteDeletes.TryGetValue(databaseKey, out var deletedAt)
-            ? new SqliteStorageFailure(
+            ? new SqliteBusy(
                 $"Database '{databaseKey}' was deleted on another node (HLC {deletedAt}); the delete is still being applied here, so new writes are refused.")
             : null;
     }

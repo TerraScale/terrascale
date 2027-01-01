@@ -38,6 +38,10 @@ public sealed partial class ReplicationBacklogWorker
                     named++;
                     open.Add(key);
                     LogGivenUp(logger, change.DatabaseKey, change.Kind, change.Collection, change.ReasonCode, change.Reason, change.OriginNode, change.MadeAt, change.GivenUpAt, change.Attempts);
+                    if (string.Equals(change.ReasonCode, DeadLetterReasons.DatabaseNewerOps, StringComparison.Ordinal))
+                    {
+                        LogDeleteNotCarriedOut(logger, change.DatabaseKey, change.Reason);
+                    }
                 }
             }
         }
@@ -52,6 +56,9 @@ public sealed partial class ReplicationBacklogWorker
 
     [LoggerMessage(EventId = 7164, Level = LogLevel.Warning, Message = "Replication gave up a change in {DatabaseKey}: kind={Kind}, collection={Collection}, code={ReasonCode}, reason={Reason}, writtenBy={Node}, madeAt={MadeAt}, givenUpAt={GivenUpAt}, tries={Tries}")]
     private static partial void LogGivenUp(ILogger logger, string databaseKey, string kind, string collection, string reasonCode, string reason, string node, string madeAt, string givenUpAt, int tries);
+
+    [LoggerMessage(EventId = 7166, Level = LogLevel.Warning, Message = "{DatabaseKey} was deleted on another server and still holds what is older than that here, because newer writes came in and could not be kept apart safely ({Reason}). To remove it, delete the database once more while nothing writes to it, and wait 10 minutes before you create it again")]
+    private static partial void LogDeleteNotCarriedOut(ILogger logger, string databaseKey, string reason);
 
     [LoggerMessage(EventId = 7165, Level = LogLevel.Warning, Message = "Replication gave up {Count} more change(s) that are not named here")]
     private static partial void LogGivenUpUnnamed(ILogger logger, int count);

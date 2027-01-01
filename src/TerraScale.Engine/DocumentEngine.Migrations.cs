@@ -49,6 +49,11 @@ public sealed partial class DocumentEngine
             return seedFailure;
         }
 
+        if (await TryGivenUpDeletesAgainAsync(conn, cancellationToken).ConfigureAwait(false) is { } againFailure)
+        {
+            return againFailure;
+        }
+
         if (await LoadPendingRemoteDeletesAsync(conn, cancellationToken).ConfigureAwait(false) is { } loadFailure)
         {
             return loadFailure;

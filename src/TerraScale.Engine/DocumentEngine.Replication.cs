@@ -423,19 +423,6 @@ public sealed partial class DocumentEngine
         };
     }
 
-    private static async ValueTask<PeerCursorOutcome> RunReadLocalLastSeqAsync(SqliteConnection conn, CancellationToken cancellationToken)
-    {
-        await using (conn)
-        {
-            var stats = await ReadOpLogStatsAsync(conn, cancellationToken).ConfigureAwait(false);
-            return stats switch
-            {
-                OpLogStats s => s.LastSeq,
-                StorageFailure f => f,
-            };
-        }
-    }
-
     private async ValueTask<ImportSnapshotOutcome> RestoreSnapshotAsync(
         string databaseKey,
         string sourceSnapshotPath,

@@ -75,7 +75,8 @@ public sealed partial class DocumentEngine
     }
 
     private static string GivenUpReason(string reason) =>
-        reason.StartsWith("Unique ", StringComparison.OrdinalIgnoreCase) ? "unique"
+        reason.StartsWith(GivenUpDeletePrefix, StringComparison.Ordinal) ? reason[GivenUpDeletePrefix.Length..].Split('.', 2)[0]
+        : reason.StartsWith("Unique ", StringComparison.OrdinalIgnoreCase) ? "unique"
         : reason.Contains("constraint", StringComparison.OrdinalIgnoreCase) ? "constraint"
         : reason.StartsWith("Unknown op kind", StringComparison.Ordinal) ? "unknown_kind"
         : "other";
