@@ -66,7 +66,7 @@ internal static class ReplicationSchema
             origin_node TEXT NOT NULL,
             deleted INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY (collection, doc_id)
-        );
+        ) WITHOUT ROWID;
         CREATE INDEX IF NOT EXISTS idx_ts_doc_versions_deleted ON _ts_doc_versions (origin_node) WHERE deleted = 1;
         CREATE TABLE IF NOT EXISTS _ts_deferred_ops (
             op_id TEXT PRIMARY KEY,

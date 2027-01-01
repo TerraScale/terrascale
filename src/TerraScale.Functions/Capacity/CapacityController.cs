@@ -32,7 +32,9 @@ public sealed record FunctionCapacityReport(
     long SentTotalCpuMilli,
     int FrozenRunners,
     DateTimeOffset? LimitsSentAt,
-    GuardSnapshot Guard);
+    GuardSnapshot Guard,
+    long StopRefused,
+    long StopDeferred);
 
 public sealed partial class CapacityController(
     FunctionAdmission admission,
@@ -95,7 +97,9 @@ public sealed partial class CapacityController(
                 sent?.TotalCpuMilli ?? 0,
                 sent?.FrozenRunners.Count ?? 0,
                 sentAtTime,
-                guard.Snapshot());
+                guard.Snapshot(),
+                snapshot.StopRefused,
+                snapshot.StopDeferred);
         }
     }
 
@@ -225,13 +229,22 @@ public sealed partial class CapacityController(
             case null:
                 return;
             case { To: GuardLevel.Stopped }:
-                LogStopped(logger, step.From, step.Reason);
+                if (guard.Snapshot().StopCause == "memory_pressure")
+                {
+                    LogMemoryStop(logger, step.From, step.Reason);
+                }
+                else
+                {
+                    LogStopped(logger, step.From, step.Reason);
+                }
+
                 return;
             case { } lowered when lowered.To > lowered.From:
                 LogLowered(logger, lowered.From, lowered.To, lowered.Reason);
                 return;
             case { } restored:
-                LogRestored(logger, restored.From, restored.To, restored.Reason);
+                var counts = admission.Snapshot();
+                LogRestored(logger, restored.From, restored.To, restored.Reason, counts.StopRefused, counts.StopDeferred);
                 return;
         }
     }
@@ -242,12 +255,15 @@ public sealed partial class CapacityController(
         return Math.Round(sorted[(int)Math.Ceiling(0.95 * sorted.Length) - 1], 3);
     }
 
-    [LoggerMessage(EventId = 8530, Level = LogLevel.Critical, Message = "Functions stopped by the database latency guard (from level {From}): {Reason}")]
+    [LoggerMessage(EventId = 8533, Level = LogLevel.Warning, Message = "Functions paused for database latency (from level {From}): {Reason}")]
     private static partial void LogStopped(ILogger logger, GuardLevel from, string reason);
+
+    [LoggerMessage(EventId = 8534, Level = LogLevel.Warning, Message = "Functions paused for memory pressure (from level {From}): {Reason}")]
+    private static partial void LogMemoryStop(ILogger logger, GuardLevel from, string reason);
 
     [LoggerMessage(EventId = 8531, Level = LogLevel.Warning, Message = "Functions lowered by the database latency guard from {From} to {To}: {Reason}")]
     private static partial void LogLowered(ILogger logger, GuardLevel from, GuardLevel to, string reason);
 
-    [LoggerMessage(EventId = 8532, Level = LogLevel.Information, Message = "Functions restored by the database latency guard from {From} to {To}: {Reason}")]
-    private static partial void LogRestored(ILogger logger, GuardLevel from, GuardLevel to, string reason);
+    [LoggerMessage(EventId = 8532, Level = LogLevel.Information, Message = "Function capacity restored from {From} to {To}: {Reason}. During the last pause {Refused} interactive requests were refused and {Deferred} background attempts deferred")]
+    private static partial void LogRestored(ILogger logger, GuardLevel from, GuardLevel to, string reason, long refused, long deferred);
 }

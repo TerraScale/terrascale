@@ -265,6 +265,7 @@ export async function functionsCapacityPhase(_ctx: Context, step: Step): Promise
       await slowdown(3_000);
       await level(2, 20_000);
       const refused = await run(projectId(), "pro", "whoami", 5_000);
+      equal((await guard())["stopCause"], "database_latency", "latency explains the pause");
       equal([refused.status, refused.body["reason"]], [503, "guard_stopped"], "a stopped guard admits nothing new");
       ok(refused.elapsedMs < 1_500, `the stopped answer is immediate (${refused.elapsedMs} ms)`);
       await until("the background runner to be frozen", 10_000, async () =>
@@ -308,8 +309,11 @@ export async function functionsCapacityPhase(_ctx: Context, step: Step): Promise
       fs.writeFileSync(pressureFile, "some avg10=14.50 avg60=3.00 avg300=1.00 total=100\nfull avg10=12.00 avg60=2.00 avg300=1.00 total=50\n");
       await level(2, 10_000);
       equal((await run(projectId(), "pro", "whoami", 5_000)).body["reason"], "guard_stopped", "memory pressure stops new invocations");
+      equal((await guard())["stopCause"], "memory_pressure", "memory pressure explains the pause");
+      ok(Number((await capacity())["stopRefused"]) >= 1, "the pause reports refused attempts");
       fs.writeFileSync(pressureFile, "some avg10=0.10 avg60=3.00 avg300=1.00 total=100\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=10\n");
       await level(0, 30_000);
+      ok(!(await guard())["stopCause"], "the pause clears after recovery");
     });
 
     await step("functions capacity: a production-mode server routes the test routes like a missing path and ignores the test values, even with the test variable set", async () => {

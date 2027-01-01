@@ -11,7 +11,7 @@ public sealed partial class ReplicationCoordinator
 
     private readonly ConcurrentDictionary<string, QueueCopyFailure> _queueCopyFailures = new(StringComparer.Ordinal);
 
-    private sealed record QueueCopyFailure(string Reason, int Attempts, DateTimeOffset NotBefore, DateTimeOffset LoggedAt);
+    private sealed record QueueCopyFailure(string Reason, int Attempts, DateTimeOffset NotBefore, DateTimeOffset LoggedAt, bool WaitingForPeer);
 
     private static string QueueCopyKey(PeerDescriptor peer, string databaseKey) => $"{peer.Node}\n{databaseKey}";
 
@@ -98,7 +98,7 @@ public sealed partial class ReplicationCoordinator
                 LogQueuesCopied(_logger, done.Queues, databaseKey, peer.Node);
                 return null;
             case QueueChangesUnseen unseen:
-                return QueuesNotCopied(peer, databaseKey, since, $"Queue '{unseen.Queue}' has changes of this server that {unseen.PeerNode} has not read yet.");
+                return QueuesNotCopied(peer, databaseKey, since, $"Queue '{unseen.Queue}' has changes of this server that {unseen.PeerNode} has not read yet.", waitingForPeer: true);
             case StorageFailure failure:
                 return QueuesNotCopied(peer, databaseKey, since, failure.Detail);
         }
@@ -106,7 +106,17 @@ public sealed partial class ReplicationCoordinator
         return PullStep.Stopped(since);
     }
 
-    private PullStep QueuesNotCopied(PeerDescriptor peer, string databaseKey, long since, string reason)
+    internal void PeerReadQueueChanges(PeerDescriptor peer, string databaseKey)
+    {
+        var key = QueueCopyKey(peer, databaseKey);
+        if (_queueCopyFailures.TryGetValue(key, out var failure) && failure.WaitingForPeer
+            && _queueCopyFailures.TryUpdate(key, failure with { NotBefore = DateTimeOffset.MinValue, WaitingForPeer = false }, failure))
+        {
+            RequestCatchUp(databaseKey);
+        }
+    }
+
+    private PullStep QueuesNotCopied(PeerDescriptor peer, string databaseKey, long since, string reason, bool waitingForPeer = false)
     {
         var now = _timeProvider.GetUtcNow();
         var key = QueueCopyKey(peer, databaseKey);
@@ -114,7 +124,7 @@ public sealed partial class ReplicationCoordinator
         var attempts = (known?.Attempts ?? 0) + 1;
         var logs = known is null || !string.Equals(known.Reason, reason, StringComparison.Ordinal) || now - known.LoggedAt >= QueueCopyLogEvery;
         var delay = TimeSpan.FromSeconds(Math.Min(MaxQueueCopyDelay.TotalSeconds, Math.Pow(2, Math.Min(attempts, 10))));
-        _queueCopyFailures[key] = new QueueCopyFailure(reason, attempts, now + delay, logs ? now : known!.LoggedAt);
+        _queueCopyFailures[key] = new QueueCopyFailure(reason, attempts, now + delay, logs ? now : known!.LoggedAt, waitingForPeer);
         if (logs)
         {
             LogQueuesNotCopied(_logger, databaseKey, peer.Node, reason, attempts);

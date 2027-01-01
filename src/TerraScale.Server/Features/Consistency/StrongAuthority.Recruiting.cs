@@ -46,10 +46,10 @@ public sealed partial class StrongAuthority
         return await running.ConfigureAwait(false);
     }
 
-    private async ValueTask<bool> ReadsAllOfAsync(StrongDatabase state, PeerDescriptor peer) =>
-        await CopyApartAsync(
+    private ValueTask<StrongPeerAnswer?> ReadPeerChangesAsync(StrongDatabase state, PeerDescriptor peer) =>
+        CopyApartAsync(
             $"read\n{peer.Node}\n{state.EngineKey}",
-            async token => new StrongPeerAnswer(await _replication.PullQueueGapsFromPeerAsync(peer.Node, state.EngineKey, token).ConfigureAwait(false))).ConfigureAwait(false) is not null;
+            async token => new StrongPeerAnswer(await _replication.PullQueueGapsFromPeerAsync(peer.Node, state.EngineKey, token).ConfigureAwait(false)));
 
     private void WatchCopy(StrongDatabase state)
     {

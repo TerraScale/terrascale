@@ -17,7 +17,8 @@ public sealed record GuardSnapshot(
     DateTimeOffset? LevelSince,
     IReadOnlyList<GuardEvent> Events,
     double? PressureFullAvg10 = null,
-    double? MemoryUtilization = null);
+    double? MemoryUtilization = null,
+    string? StopCause = null);
 
 public sealed class LatencyGuard
 {
@@ -40,6 +41,7 @@ public sealed class LatencyGuard
     private PressureReading? pressure;
     private bool pressureHigh;
     private bool stoppedByPressure;
+    private string? stopCause;
     private int pressureHighTicks;
     private int pressureLowTicks;
     private long levelSince;
@@ -84,7 +86,8 @@ public sealed class LatencyGuard
                 levelSinceAt,
                 [.. events],
                 pressure?.FullAvg10,
-                pressure?.MemoryUtilization);
+                pressure?.MemoryUtilization,
+                stopCause);
         }
     }
 
@@ -269,6 +272,15 @@ public sealed class LatencyGuard
     private GuardEvent StepLocked(GuardLevel target, string reason)
     {
         var step = new GuardEvent(time.GetUtcNow(), level, target, reason);
+        if (target == GuardLevel.Stopped)
+        {
+            stopCause = stoppedByPressure ? "memory_pressure" : "database_latency";
+        }
+        else if (target == GuardLevel.Normal)
+        {
+            stopCause = null;
+        }
+
         level = target;
         levelSince = time.GetTimestamp();
         levelSinceAt = step.At;

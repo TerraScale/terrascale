@@ -27,6 +27,8 @@ public sealed record AdmissionSnapshot(
     long BusyProjectConcurrency,
     long BusyGuardStopped,
     long DeferredTotal,
+    long StopRefused,
+    long StopDeferred,
     double? QueueWaitP95Ms);
 
 public sealed class FunctionAdmission : IFunctionAdmission
@@ -51,6 +53,8 @@ public sealed class FunctionAdmission : IFunctionAdmission
     private long busyProjectConcurrency;
     private long busyGuardStopped;
     private long deferred;
+    private long stopRefused;
+    private long stopDeferred;
 
     public FunctionAdmission(TimeProvider time)
     {
@@ -79,6 +83,12 @@ public sealed class FunctionAdmission : IFunctionAdmission
     {
         lock (gate)
         {
+            if (next?.Level == GuardLevel.Stopped && policy?.Level != GuardLevel.Stopped)
+            {
+                stopRefused = 0;
+                stopDeferred = 0;
+            }
+
             policy = next;
             switch (next)
             {
@@ -156,6 +166,8 @@ public sealed class FunctionAdmission : IFunctionAdmission
                 busyProjectConcurrency,
                 busyGuardStopped,
                 deferred,
+                stopRefused,
+                stopDeferred,
                 p95);
         }
     }
@@ -462,8 +474,13 @@ public sealed class FunctionAdmission : IFunctionAdmission
                 break;
             case AdmissionBusy { Reason: AdmissionBusyReason.GuardStopped }:
                 busyGuardStopped++;
+                stopRefused++;
                 break;
             case AdmissionBusy:
+                break;
+            case AdmissionDeferred { Reason: AdmissionDeferredReason.GuardStopped }:
+                stopDeferred++;
+                deferred++;
                 break;
             case AdmissionDeferred:
                 deferred++;

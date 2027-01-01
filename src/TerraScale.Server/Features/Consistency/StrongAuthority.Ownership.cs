@@ -478,7 +478,8 @@ public sealed partial class StrongAuthority
 
     private async ValueTask<bool> PrepareBackupAsync(StrongDatabase state, PeerDescriptor peer, CancellationToken cancellationToken)
     {
-        if (!await ReadsAllOfAsync(state, peer).ConfigureAwait(false))
+        var read = await ReadPeerChangesAsync(state, peer).ConfigureAwait(false);
+        if (read is null)
         {
             state.NoCopyReason = $"this server still reads the changes of {peer.Node}";
             return false;
@@ -501,12 +502,24 @@ public sealed partial class StrongAuthority
                 peer, "sync", new StrongSyncRequest(state.Key, entry, lastSeq, state.SequenceFloor, state.RestoreEpoch, 0, Join: false, life, reread), StrongPeerClient.SyncTimeout, cancellationToken).ConfigureAwait(false);
             if (answer is { Ok: true })
             {
-                return await FollowLogAsync(peer.Node, state.EngineKey, answer.LogLife, cancellationToken).ConfigureAwait(false);
+                if (!await FollowLogAsync(peer.Node, state.EngineKey, answer.LogLife, cancellationToken).ConfigureAwait(false))
+                {
+                    return false;
+                }
+
+                if (!read.Ok)
+                {
+                    _replication.PeerReadQueueChanges(peer, state.EngineKey);
+                    state.NoCopyReason = $"this server has not caught up with {peer.Node} yet";
+                    return false;
+                }
+
+                return true;
             }
 
             if (answer is { Reason: StrongReasons.CursorAhead } moved && await LastSeqAsync(state, cancellationToken).ConfigureAwait(false) is { } now && moved.Cursor <= now)
             {
-                return true;
+                return read.Ok;
             }
 
             if (answer is not { Reason: StrongReasons.CursorAhead } ahead
