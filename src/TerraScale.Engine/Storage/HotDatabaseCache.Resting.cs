@@ -15,8 +15,11 @@ public sealed partial class DbLeaseSlot
     private readonly Lock _closingSpares = new();
     private bool _closesSpares;
     private bool _resting;
+    private long _writtenBeforeRest;
 
     internal bool IsResting => Volatile.Read(ref _resting);
+
+    internal bool RestsWithEmptyLog => IsResting && LastWriteTick == Volatile.Read(ref _writtenBeforeRest);
 
     internal void WakeUp() => Volatile.Write(ref _resting, false);
 
@@ -122,6 +125,7 @@ public sealed partial class DbLeaseSlot
             _rawPool[0] = kept;
         }
 
+        Volatile.Write(ref _writtenBeforeRest, LastWriteTick);
         Volatile.Write(ref _resting, true);
     }
 

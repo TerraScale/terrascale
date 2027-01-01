@@ -16,7 +16,7 @@ public sealed partial class DocumentEngine
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (IsPlatformDatabaseKey(hot.DatabaseKey)
-                || _hot.Peek(hot.DatabaseKey) is not { IsResting: false } quiet
+                || _hot.Peek(hot.DatabaseKey) is not { RestsWithEmptyLog: false } quiet
                 || quiet.LastAccessTimestamp > quietSince)
             {
                 continue;
