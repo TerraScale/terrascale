@@ -1,0 +1,43 @@
+name: Measure many databases on arm64
+on:
+  push:
+    branches: ["check/arm-many-databases"]
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 350
+    env:
+      BENCH: /mnt/bench
+      REPO: ${{ github.workspace }}
+      DOTNET_CLI_TELEMETRY_OPTOUT: "true"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - uses: oven-sh/setup-bun@v2
+      - name: Room for the databases
+        run: |
+          nproc; free -m; df -h / /mnt || true; uname -r
+          sudo mkdir -p /mnt/bench
+          sudo truncate -s 90G /bench.img
+          sudo mkfs.xfs -q -m reflink=1 /bench.img
+          sudo mount -o loop,noatime /bench.img /mnt/bench
+          sudo chown "$(id -u):$(id -g)" /mnt/bench
+          mkdir -p /mnt/bench/run
+          dotnet tool install dotnet-counters --tool-path /mnt/bench/tools
+      - name: Publish the versions
+        run: bash check/publish.sh
+      - name: Dependencies of the test client
+        run: |
+          (cd sdk/ts && bun install --frozen-lockfile && bun run build)
+          (cd e2e && bun install --frozen-lockfile)
+      - name: Create the databases
+        run: ulimit -c 0; timeout 5400 bun check/make.ts main "$(cat check/count)" p500
+      - name: Measure
+        run: bash check/measure.sh
