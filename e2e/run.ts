@@ -48,7 +48,7 @@ import { quietDatabasesPhase } from "./src/phases/quiet-databases.ts";
 import { retirementPhase } from "./src/phases/retirement.ts";
 import { retiredBackupsPhase } from "./src/phases/retired-backups.ts";
 import { givenUpChangesPhase } from "./src/phases/given-up-changes.ts";
-import { remadeDatabasesPhase, remadeQueues } from "./src/phases/remade-databases.ts";
+import { givenUpByTheLiveServer, remadeDatabasesPhase, remadeQueues } from "./src/phases/remade-databases.ts";
 import { startAfterKillPhase } from "./src/phases/start-after-kill.ts";
 import { ownershipTransferPhase } from "./src/phases/ownership-transfer.ts";
 import { rollingUpgradePhase } from "./src/phases/rolling-upgrade.ts";
@@ -139,7 +139,10 @@ const phases = {
   slow_uploads: slowUploadsPhase,
   app_payments: appPaymentsPhase,
   usage_alerts: usageAlertsPhase,
-  rolling_upgrade: rollingUpgradePhase,
+  rolling_upgrade: async (ctx, step) => {
+    await rollingUpgradePhase(ctx, step);
+    await givenUpByTheLiveServer(step);
+  },
   local_server: localServerPhase,
   large_transactions: largeTransactionsPhase,
   schema_exchange: schemaExchangePhase,

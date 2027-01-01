@@ -17,6 +17,12 @@ public sealed partial class DocumentEngine
 
     private static readonly TimeSpan ExchangeLimit = TimeSpan.FromSeconds(10);
 
+    private const string DiskNearlyFull = "disk_nearly_full";
+
+    private const string TookTooLongWord = "took_too_long";
+
+    private const string StorageFailedWord = "storage_failed";
+
     private const string SpaceForWaitingSql = "SELECT COUNT(*) * 131072 + COALESCE(SUM(LENGTH(payload)), 0) * 4 FROM _ts_deferred_ops;";
 
     private const string CutNumberingSql = "SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name = '_ts_oplog'), 0);";
@@ -139,7 +145,7 @@ public sealed partial class DocumentEngine
         {
             var made = await MakeCutAsync(work, databaseKey, path, cut, limit.Token).ConfigureAwait(false);
             return made is StorageFailure failure
-                ? work.IsLate ? TookTooLong() : new CutNotSafe("storage_failed", failure.Detail)
+                ? work.IsLate ? TookTooLong() : new CutNotSafe(StorageFailedWord, failure.Detail)
                 : made;
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
@@ -148,7 +154,7 @@ public sealed partial class DocumentEngine
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            return new CutNotSafe("storage_failed", exception.Message);
+            return new CutNotSafe(StorageFailedWord, exception.Message);
         }
         finally
         {
@@ -157,7 +163,7 @@ public sealed partial class DocumentEngine
     }
 
     private static CutNotSafe TookTooLong() =>
-        new("took_too_long", string.Create(CultureInfo.InvariantCulture, $"The newer changes could not be kept apart within {ExchangeLimit.TotalSeconds} seconds."));
+        new(TookTooLongWord, string.Create(CultureInfo.InvariantCulture, $"The newer changes could not be kept apart within {ExchangeLimit.TotalSeconds} seconds."));
 
     private static CancellationTokenRegistration StopWith(SqliteConnection conn, CancellationToken limit) =>
         limit.Register(static state => raw.sqlite3_interrupt((sqlite3)state!), SqliteRaw.GetHandle(conn));
@@ -288,7 +294,7 @@ public sealed partial class DocumentEngine
         return LacksSpace(work.Beside, bytes) ? DiskShort() : null;
     }
 
-    private static CutNotSafe DiskShort() => new("disk_nearly_full", "There is not enough free space for a second file.");
+    private static CutNotSafe DiskShort() => new(DiskNearlyFull, "There is not enough free space for a second file.");
 
     private static long LengthOf(string path) => new FileInfo(path) is { Exists: true } file ? file.Length : 0;
 

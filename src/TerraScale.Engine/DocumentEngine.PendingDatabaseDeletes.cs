@@ -35,12 +35,16 @@ public sealed partial class DocumentEngine
 
     private const string ForgetGivenUpDeleteSql = $"DELETE FROM _ts_dead_letters WHERE letter_id = '{DeadLetterReasons.DatabaseNewerOps}:' || @key AND hlc <= @hlc;";
 
+    private const string GivenUpDeletePrefix = "Kept after a delete: ";
+
+    private const string PostponedDeletesSql = $"reason_code = '{DeadLetterReasons.DatabaseNewerOps}' AND (reason LIKE '{GivenUpDeletePrefix}{DiskNearlyFull}.%' OR reason LIKE '{GivenUpDeletePrefix}{TookTooLongWord}.%' OR reason LIKE '{GivenUpDeletePrefix}{StorageFailedWord}.%')";
+
     private const string TryGivenUpDeletesAgainSql = $"""
         INSERT INTO _ts_pending_db_deletes (database_key, op_id, hlc, origin_node, reason, attempts, first_attempt_at, last_attempt_at, next_attempt_at, seeded)
         SELECT SUBSTR(letter_id, LENGTH(reason_code) + 2), op_id, hlc, COALESCE(origin_node, ''), reason, 0, first_attempt_at, last_attempt_at, '', 0
-        FROM _ts_dead_letters WHERE reason_code = '{DeadLetterReasons.DatabaseNewerOps}'
+        FROM _ts_dead_letters WHERE {PostponedDeletesSql}
         ON CONFLICT(database_key) DO NOTHING;
-        DELETE FROM _ts_dead_letters WHERE reason_code = '{DeadLetterReasons.DatabaseNewerOps}';
+        DELETE FROM _ts_dead_letters WHERE {PostponedDeletesSql};
         """;
 
     private const string DeletePendingRowSql = "DELETE FROM _ts_pending_db_deletes WHERE database_key = @key AND hlc = @hlc;";
@@ -514,8 +518,6 @@ public sealed partial class DocumentEngine
         };
         return await WithSystemConnectionAsync(conn => StoreNewerOpsLetterAsync(conn, pending, parameters, cancellationToken), cancellationToken).ConfigureAwait(false);
     }
-
-    private const string GivenUpDeletePrefix = "Kept after a delete: ";
 
     private static async ValueTask<StorageFailure?> TryGivenUpDeletesAgainAsync(SqliteConnection conn, CancellationToken cancellationToken)
     {

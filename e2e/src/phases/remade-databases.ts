@@ -13,7 +13,8 @@ import type { Context } from "../context.ts";
 import { expectJson, expectStatus, HttpClient, type HttpResponse } from "../http.ts";
 import { SseStream } from "../sse.ts";
 import type { Step } from "../runner.ts";
-import { reservePorts, resolveDotnetRoot, resolveServerBinary, serverLimits, startLimitMs } from "../server.ts";
+import { resolvePreviousServerBinary, resolveRuntimeOf } from "../previous-server.ts";
+import { reservePorts, resolveServerBinary, serverLimits, startLimitMs } from "../server.ts";
 import { upgradeToPro } from "./files-billing.ts";
 import { startNatsCluster } from "./queue-replication.ts";
 import type { Link } from "./retired-backups.ts";
@@ -66,12 +67,13 @@ type Cluster = {
   readonly token: string;
   readonly base: string;
   hold(on: boolean): void;
+  swap(server: number, binary: string): Promise<void>;
 };
 
-const names = ["gru-1", "gru-2", "gru-3"] as const;
+const allNames = ["gru-1", "gru-2", "gru-3"];
 const old = ["old1", "old2", "old3"];
 
-async function withCluster(extra: Readonly<Record<string, string>>, withBrokers: boolean, work: (cluster: Cluster) => Promise<void>, secondDir?: string): Promise<void> {
+async function withCluster(extra: Readonly<Record<string, string>>, withBrokers: boolean, work: (cluster: Cluster) => Promise<void>, secondDir?: string, names: readonly string[] = allNames, binary = resolveServerBinary()): Promise<void> {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "terrascale-remade-"));
   const nodes: ClusterNode[] = [];
   const links: Link[] = [];
@@ -107,7 +109,7 @@ async function withCluster(extra: Readonly<Record<string, string>>, withBrokers:
       fs.mkdirSync(dataDir, { recursive: true });
       const peersFile = path.join(root, `${name}-peers.json`);
       fs.writeFileSync(peersFile, JSON.stringify(names.map((nodeId, k) => ({ nodeId, region: "gru", host: "127.0.0.1", internalHttpPort: k === i ? port(k * 2 + 1) : links[k]!.port }))));
-      nodes.push(new ClusterNode(resolveServerBinary(), resolveDotnetRoot(), { name, region: "gru", port: port(i * 2), internalPort: port(i * 2 + 1), dataDir, env: { ...shared, TS_PEERS_FILE: peersFile, TS_INTERNAL_PORT: String(port(i * 2 + 1)) } }));
+      nodes.push(new ClusterNode(binary, resolveRuntimeOf(binary), { name, region: "gru", port: port(i * 2), internalPort: port(i * 2 + 1), dataDir, env: { ...shared, TS_PEERS_FILE: peersFile, TS_INTERNAL_PORT: String(port(i * 2 + 1)) } }));
     });
     const clients = nodes.map((node) => new HttpClient(node.url));
     nodes.forEach((node) => node.start());
@@ -116,7 +118,12 @@ async function withCluster(extra: Readonly<Record<string, string>>, withBrokers:
     const token = str(registered["token"], "token");
     await upgradeToPro(clients[0]!, str(obj(registered["user"], "user")["id"], "user id"));
     const project = str(expectJson(await clients[0]!.post("/projects", { name: "remade" }, { token }), 201, "project")["id"], "project id");
-    await work({ nodes, clients, token, base: `/projects/${project}/databases`, hold: (on) => { held = on; } });
+    await work({ nodes, clients, token, base: `/projects/${project}/databases`, hold: (on) => { held = on; }, swap: async (server, next) => {
+      await nodes[server]!.stop();
+      nodes[server] = new ClusterNode(next, resolveRuntimeOf(next), nodes[server]!.spec);
+      nodes[server]!.start();
+      await nodes[server]!.waitReady(startLimitMs);
+    } });
   } finally {
     await Promise.all(nodes.map((node) => node.stop()));
     for (const link of links) link.close();
@@ -223,6 +230,42 @@ export async function remadeDatabasesPhase(_ctx: Context, step: Step): Promise<v
     if (mounted) command("umount", "-l", small);
     fs.rmSync(small, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
+}
+
+export async function givenUpByTheLiveServer(step: Step): Promise<void> {
+  const previous = resolvePreviousServerBinary();
+  if (previous === undefined) return;
+  await withCluster({}, false, (cluster) => step("a deletion that the live server gave up is not tried again by this build: both servers stay equal, and deleting once more removes the database", async () => {
+    const { nodes, clients, token, base } = cluster;
+    const [a, b] = [clients[0]!, clients[1]!];
+    const many = Array.from({ length: 700 }, (_, i) => `many${i}`);
+    await fill(cluster, 0, "large", ["items"], many);
+    await allShow(cluster, "large", only(many));
+    cluster.hold(true);
+    await accepted(() => a.delete(`${base}/large`, { token }), 200, "delete large");
+    equal(await put(cluster, 1, "large", "late1"), 201, "a write at gru-2 that does not know the deletion");
+    await accepted(() => a.post(base, { name: "large" }, { token }), 201, "create large again");
+    await delay(6_000);
+    cluster.hold(false);
+    await delay(8_000);
+    const system = path.join(nodes[1]!.spec.dataDir, "dbs", "_system.db");
+    const givenUp = Number(read(system, "SELECT COUNT(*) AS n FROM _ts_dead_letters WHERE reason_code = 'db_newer_ops'"));
+    const before = await Promise.all([0, 1].map((server) => view(cluster, server, "large")));
+    console.log(`      on the live server: given up ${givenUp}, documents ${before.map((each) => /count=(\d+)/.exec(each)?.[1] ?? each).join(" and ")}`);
+    await cluster.swap(0, resolveServerBinary());
+    await cluster.swap(1, resolveServerBinary());
+    await delay(5_000);
+    if (!(await view(cluster, 0, "large")).startsWith("items ")) await accepted(() => a.post(`${base}/large/collections`, { name: "items", mode: "Schemaless" }, { token }), 201, "large.items");
+    await accepted(() => a.post(`${base}/large/collections/items/documents`, { id: "k1" }, { token }), 201, "write at gru-1");
+    await until("gru-2 has the collection", 40_000, async () => (await view(cluster, 1, "large")).startsWith("items "));
+    await accepted(() => b.post(`${base}/large/collections/items/documents`, { id: "k2" }, { token }), 201, "write at gru-2");
+    const shown = before[0]!.startsWith("items ") ? before[0]!.split("ids=")[1]!.split(",") : ["late1"];
+    await allShow(cluster, "large", only([...new Set([...shown, "k1", "k2"])]));
+    if (givenUp > 0) await until("the log names the deletion and what helps", 60_000, () => lines(nodes[1]!, "delete the database once more").some((line) => line.includes("_large ")));
+    await accepted(() => a.delete(`${base}/large`, { token }), 200, "delete large once more");
+    await allShow(cluster, "large", "404");
+    await until("the entry is gone from the list", 60_000, () => Number(read(system, "SELECT COUNT(*) AS n FROM _ts_dead_letters WHERE reason_code = 'db_newer_ops'")) === 0);
+  }), undefined, allNames.slice(0, 2), previous);
 }
 
 export async function remadeQueues(step: Step): Promise<void> {
