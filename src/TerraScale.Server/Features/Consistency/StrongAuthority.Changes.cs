@@ -115,7 +115,7 @@ public sealed partial class StrongAuthority
         }
 
         return await _engine.ReadLogLifeAsync(engineKey, cancellationToken: cancellationToken).ConfigureAwait(false) is long life
-            && await _engine.GetHeldReplicationSummaryAsync(engineKey, cancellationToken).ConfigureAwait(false) is DatabaseReplicationSummary summary
+            && await _engine.GetHeldLastPositionAsync(engineKey, cancellationToken).ConfigureAwait(false) is DatabaseReplicationSummary summary
             ? new StrongPeerAnswer(true, Cursor: summary.LastSeq, LogLife: life, RestoreEpoch: summary.RestoreEpoch, Serves: serves)
             : new StrongPeerAnswer(false, StrongReasons.Refused);
     }

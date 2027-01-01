@@ -7,7 +7,7 @@ namespace TerraScale.Server.Features.Consistency;
 public sealed partial class StrongAuthority
 {
     private const int RecruitsAtOnce = 8;
-    private static readonly TimeSpan CopiesWait = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan CopiesWait = TimeSpan.FromSeconds(120);
     private static readonly TimeSpan CopyAnswerWait = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan NoCopyLimit = TimeSpan.FromMinutes(3);
     private static readonly TimeSpan NoCopyLogEvery = TimeSpan.FromMinutes(10);

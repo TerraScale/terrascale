@@ -369,7 +369,7 @@ public sealed partial class StrongAuthority
                 }
             }
 
-            var summary = await _engine.GetHeldReplicationSummaryAsync(state.EngineKey, cancellationToken).ConfigureAwait(false);
+            var summary = await _engine.GetHeldLastPositionAsync(state.EngineKey, cancellationToken).ConfigureAwait(false);
             if (summary is not DatabaseReplicationSummary held)
             {
                 return false;
@@ -618,7 +618,7 @@ public sealed partial class StrongAuthority
     }
 
     private async ValueTask<long?> LastSeqAsync(StrongDatabase state, CancellationToken cancellationToken) =>
-        await _engine.GetHeldReplicationSummaryAsync(state.EngineKey, cancellationToken).ConfigureAwait(false) switch
+        await _engine.GetHeldLastPositionAsync(state.EngineKey, cancellationToken).ConfigureAwait(false) switch
         {
             DatabaseReplicationSummary summary => summary.LastSeq,
             StorageFailure => null,

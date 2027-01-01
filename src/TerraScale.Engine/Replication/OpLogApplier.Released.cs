@@ -19,12 +19,8 @@ internal static partial class OpLogApplier
         SELECT CASE
             WHEN EXISTS (SELECT 1 FROM _ts_meta WHERE key = 'has_displaced_uniques' AND value = '1') THEN 1
             WHEN EXISTS (SELECT 1 FROM _ts_oplog WHERE superseded = 1) THEN 1
-            WHEN EXISTS (
-                SELECT 1 FROM _ts_doc_versions v
-                WHERE v.deleted = 1
-                  AND (v.origin_node <> (SELECT MIN(origin_node) FROM _ts_oplog)
-                    OR v.origin_node <> (SELECT MAX(origin_node) FROM _ts_oplog))
-            ) THEN 1
+            WHEN EXISTS (SELECT 1 FROM _ts_doc_versions WHERE deleted = 1 AND origin_node < (SELECT MAX(origin_node) FROM _ts_oplog)) THEN 1
+            WHEN EXISTS (SELECT 1 FROM _ts_doc_versions WHERE deleted = 1 AND origin_node > (SELECT MIN(origin_node) FROM _ts_oplog)) THEN 1
             ELSE 0
         END;
         """;

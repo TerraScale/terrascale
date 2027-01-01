@@ -60,7 +60,7 @@ public sealed partial class ReplicationCoordinator
 
     public async ValueTask<(long LastSeq, long RestoreEpoch)?> GetLocalQueueWatermarkAsync(string databaseKey, CancellationToken cancellationToken)
     {
-        var summary = await _engine.GetHeldReplicationSummaryAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var summary = await _engine.GetHeldLastPositionAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return summary switch
         {
             DatabaseReplicationSummary found => (found.LastSeq, found.RestoreEpoch),
@@ -91,7 +91,7 @@ public sealed partial class ReplicationCoordinator
 
     private async ValueTask<bool> HoldsLogThroughAsync(string databaseKey, string originNode, long minSeq, long restoreEpoch, CancellationToken cancellationToken)
     {
-        var local = await _engine.GetHeldReplicationSummaryAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var local = await _engine.GetHeldLastPositionAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         if (local is not DatabaseReplicationSummary summary || summary.RestoreEpoch != restoreEpoch)
         {
             return false;

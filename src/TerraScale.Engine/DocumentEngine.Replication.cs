@@ -294,9 +294,17 @@ public sealed partial class DocumentEngine
         };
     }
 
-    public async ValueTask<DatabaseSummaryOutcome> GetHeldReplicationSummaryAsync(
+    public ValueTask<DatabaseSummaryOutcome> GetHeldReplicationSummaryAsync(
         string databaseKey,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        ReadHeldSummaryAsync(databaseKey, withOrigins: true, cancellationToken);
+
+    public ValueTask<DatabaseSummaryOutcome> GetHeldLastPositionAsync(
+        string databaseKey,
+        CancellationToken cancellationToken = default) =>
+        ReadHeldSummaryAsync(databaseKey, withOrigins: false, cancellationToken);
+
+    private async ValueTask<DatabaseSummaryOutcome> ReadHeldSummaryAsync(string databaseKey, bool withOrigins, CancellationToken cancellationToken)
     {
         if (!Identifiers.IsValidDatabaseKey(databaseKey))
         {
@@ -307,7 +315,7 @@ public sealed partial class DocumentEngine
         return openOutcome switch
         {
             DatabaseNotLocal => new DatabaseReplicationSummary(databaseKey, 0, 0, []) { Origins = new Dictionary<string, long>(StringComparer.Ordinal) },
-            SqliteConnection conn => await RunGetHeldSummaryAsync(conn, databaseKey, cancellationToken).ConfigureAwait(false),
+            SqliteConnection conn => await RunGetHeldSummaryAsync(conn, databaseKey, withOrigins, cancellationToken).ConfigureAwait(false),
             SqliteBusy b => new StorageFailure(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };

@@ -70,6 +70,7 @@ public sealed partial class DocumentEngine
     private static async ValueTask<DatabaseSummaryOutcome> RunGetHeldSummaryAsync(
         SqliteConnection conn,
         string databaseKey,
+        bool withOrigins,
         CancellationToken cancellationToken)
     {
         await using (conn)
@@ -83,6 +84,7 @@ public sealed partial class DocumentEngine
             };
             DatabaseSummaryOutcome outcome = summary switch
             {
+                DatabaseReplicationSummary found when !withOrigins => found,
                 DatabaseReplicationSummary found => await WithOriginsAsync(conn, tx, found, cancellationToken).ConfigureAwait(false),
                 StorageFailure f => f,
             };

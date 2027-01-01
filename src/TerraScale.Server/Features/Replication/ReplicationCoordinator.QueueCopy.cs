@@ -34,7 +34,7 @@ public sealed partial class ReplicationCoordinator
         }
 
         var path = Path.Combine(_config.TempDirectory, $"{databaseKey}.{Ulid.NewUlid(_timeProvider.GetUtcNow())}.snapshot");
-        var summary = await _engine.GetHeldReplicationSummaryAsync(databaseKey, cancellationToken);
+        var summary = await _engine.GetHeldLastPositionAsync(databaseKey, cancellationToken);
         if (summary is StorageFailure unavailable)
         {
             return QueuesNotCopied(peer, databaseKey, since, unavailable.Detail);

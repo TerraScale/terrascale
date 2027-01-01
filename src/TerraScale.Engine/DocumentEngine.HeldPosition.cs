@@ -73,7 +73,7 @@ public sealed partial class DocumentEngine
                 return null;
             }
 
-            var summary = await RunGetHeldSummaryAsync(conn, databaseKey, cancellationToken).ConfigureAwait(false);
+            var summary = await RunGetHeldSummaryAsync(conn, databaseKey, withOrigins: true, cancellationToken).ConfigureAwait(false);
             return summary switch
             {
                 DatabaseReplicationSummary found => found,

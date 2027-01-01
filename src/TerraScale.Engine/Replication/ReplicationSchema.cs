@@ -22,6 +22,7 @@ internal static class ReplicationSchema
         CREATE INDEX IF NOT EXISTS idx_ts_oplog_collection_kind ON _ts_oplog (collection, kind) WHERE kind NOT IN ('doc_insert', 'doc_update', 'doc_upsert', 'doc_delete');
         CREATE INDEX IF NOT EXISTS idx_ts_oplog_collection_seq ON _ts_oplog (collection, seq);
         CREATE INDEX IF NOT EXISTS idx_ts_oplog_doc ON _ts_oplog (collection, doc_id, hlc);
+        CREATE INDEX IF NOT EXISTS idx_ts_oplog_superseded ON _ts_oplog (seq) WHERE superseded = 1;
         CREATE INDEX IF NOT EXISTS idx_ts_oplog_collection_ddl ON _ts_oplog (collection, kind, {OpLogApplier.MarkedDdlSql}, hlc, origin_node) WHERE {OpLogApplier.DdlKindsSql};
         CREATE TABLE IF NOT EXISTS _ts_delete_effects (
             parent_collection TEXT NOT NULL,
@@ -66,6 +67,7 @@ internal static class ReplicationSchema
             deleted INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY (collection, doc_id)
         );
+        CREATE INDEX IF NOT EXISTS idx_ts_doc_versions_deleted ON _ts_doc_versions (origin_node) WHERE deleted = 1;
         CREATE TABLE IF NOT EXISTS _ts_deferred_ops (
             op_id TEXT PRIMARY KEY,
             source_peer TEXT NOT NULL,
