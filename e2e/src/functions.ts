@@ -91,7 +91,7 @@ export async function startFunctionsNode(name: string, extraEnv: Readonly<Record
   const peerSecret = member?.peerSecret ?? `functions-peer-${randomBytes(24).toString("hex")}`;
   const secretFile = path.join(root, "peer_secret");
   fs.writeFileSync(secretFile, peerSecret, { mode: 0o600 });
-  const dataDir = path.join(root, "data");
+  const dataDir = path.join(root, member === undefined ? "data" : `data-${randomUUID()}`);
   const mailDir = path.join(root, "mail");
   fs.mkdirSync(dataDir);
   fs.mkdirSync(mailDir);

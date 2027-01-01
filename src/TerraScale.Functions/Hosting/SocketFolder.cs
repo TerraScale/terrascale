@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using TerraScale.Functions.Runner;
 
 namespace TerraScale.Functions.Hosting;
@@ -38,7 +40,7 @@ public static class SocketFolder
             }
 
             var socket = Path.Combine(candidate, SocketName);
-            if (System.Text.Encoding.UTF8.GetByteCount(socket) > MaxSocketPathBytes)
+            if (Encoding.UTF8.GetByteCount(socket) > MaxSocketPathBytes)
             {
                 problems.Add($"{socket} is longer than {MaxSocketPathBytes} bytes");
                 continue;
@@ -63,7 +65,8 @@ public static class SocketFolder
             yield return Path.Combine(parent, "." + name + ".functions");
         }
 
-        yield return Path.Combine(Path.GetTempPath(), "terrascale-functions-" + owner.ToString(CultureInfo.InvariantCulture));
+        var suffix = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(data)), 0, 10);
+        yield return Path.Combine(Path.GetTempPath(), $"ts-fn-{owner.ToString(CultureInfo.InvariantCulture)}-{suffix}");
     }
 
     private static bool Inside(string candidate, string data) =>
