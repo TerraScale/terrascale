@@ -38,6 +38,8 @@ async function until<T>(label: string, timeoutMs: number, probe: () => Promise<T
   throw new Error(`${label}: not reached within ${timeoutMs}ms`);
 }
 
+const restsAfterMs = 11_000;
+
 export async function usageAlertsPhase(_ctx: Context, step: Step): Promise<void> {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "terrascale-alerts-e2e-"));
   const nodes: ClusterNode[] = [];
@@ -180,6 +182,7 @@ async function usageAlertsStep(step: Step, cluster: UsageAlertsCluster): Promise
         equal(mails().sort(), [...subjects].sort(), `${label}: mails`);
       };
 
+      await delay(restsAfterMs);
       const before = num((await usage(h2))["storageBytes"], "stored bytes");
       const top = Math.floor(storageLimit * 0.93) - before;
       ok(before < storageLimit * 0.8 && top > 0, "below 80% before the 93% upload");

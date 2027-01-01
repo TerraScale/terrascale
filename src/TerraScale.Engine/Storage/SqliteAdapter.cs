@@ -88,6 +88,7 @@ internal static partial class SqliteAdapter
     public const long DefaultMmapSizeBytes = 67108864;
 
     public const int DefaultWalAutoCheckpoint = 0;
+    internal const int BusyTimeoutMilliseconds = 5000;
 
     public static readonly TimeSpan ReadCommandTimeout = TimeSpan.FromSeconds(CommandTimeoutSeconds);
 
@@ -116,7 +117,7 @@ internal static partial class SqliteAdapter
     public static string ConnectionPragmas => Volatile.Read(ref _cachedPragmas);
 
     private static string BuildConnectionPragmas(int cacheSizeKb) =>
-        $"PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -{cacheSizeKb.ToString(CultureInfo.InvariantCulture)}; PRAGMA mmap_size = {DefaultMmapSizeBytes.ToString(CultureInfo.InvariantCulture)}; PRAGMA wal_autocheckpoint = {DefaultWalAutoCheckpoint.ToString(CultureInfo.InvariantCulture)}; PRAGMA journal_size_limit = 67108864;";
+        $"PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = {BusyTimeoutMilliseconds.ToString(CultureInfo.InvariantCulture)}; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -{cacheSizeKb.ToString(CultureInfo.InvariantCulture)}; PRAGMA mmap_size = {DefaultMmapSizeBytes.ToString(CultureInfo.InvariantCulture)}; PRAGMA wal_autocheckpoint = {DefaultWalAutoCheckpoint.ToString(CultureInfo.InvariantCulture)}; PRAGMA journal_size_limit = 67108864;";
 
     public static void ConfigureCacheSizeKb(int kilobytes)
     {

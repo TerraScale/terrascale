@@ -108,6 +108,11 @@ public sealed partial class DbLeaseSlot
         }
 
         SqliteAdapter.ClearPool(Path);
+        if (kept is not null)
+        {
+            CutLog(kept.Handle);
+        }
+
         if (kept is { ForWrites: true })
         {
             _rawWriter = kept;
@@ -118,6 +123,13 @@ public sealed partial class DbLeaseSlot
         }
 
         Volatile.Write(ref _resting, true);
+    }
+
+    private static void CutLog(sqlite3 db)
+    {
+        _ = raw.sqlite3_busy_timeout(db, 0);
+        _ = raw.sqlite3_wal_checkpoint_v2(db, null, raw.SQLITE_CHECKPOINT_TRUNCATE, out _, out _);
+        _ = raw.sqlite3_busy_timeout(db, SqliteAdapter.BusyTimeoutMilliseconds);
     }
 
     private bool EndsLeftTransaction(RawHotEntry entry)

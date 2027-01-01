@@ -26,6 +26,9 @@ const openFiles = (pid: number): string[] =>
 const connections = (node: ClusterNode, project: string, database = "store"): number =>
   openFiles(node.pid ?? 0).filter((file) => file.endsWith(".db-wal") && path.basename(file).startsWith(`p_${project}_${database}.`)).length;
 
+const logBytes = (node: ClusterNode, project: string): number =>
+  openFiles(node.pid ?? 0).filter((file) => path.basename(file) === `p_${project}_store.db-wal`).reduce((total, file) => total + fs.statSync(file).size, 0);
+
 export async function quietDatabasesPhase(_ctx: Context, step: Step): Promise<void> {
   if (process.platform !== "linux") return;
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "terrascale-quiet-databases-"));
@@ -78,6 +81,7 @@ async function run(nodes: readonly ClusterNode[], step: Step): Promise<void> {
   const quiet = async (label: string): Promise<void> => {
     for (const node of nodes) {
       await until(`${label}: ${node.spec.name} keeps one connection`, () => connections(node, project) === 1, () => `, it has ${connections(node, project)}`);
+      await until(`${label}: ${node.spec.name} has an empty log`, () => logBytes(node, project) === 0, () => `, it has ${logBytes(node, project)} bytes`);
     }
   };
 
