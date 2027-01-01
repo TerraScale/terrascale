@@ -248,7 +248,9 @@ public sealed partial class QueuesViewModel(TimeProvider timeProvider)
         }
 
         var queueClient = db.Queue(query.Queue);
-        var statsTask = queueClient.GetAsync(cancellationToken);
+        var statsTask = query.Tab == QueuesRoutes.DeadTab
+            ? queueClient.GetWithDeadReasonsAsync(cancellationToken)
+            : queueClient.GetAsync(cancellationToken);
         var metricsTask = queueClient.GetMetricsAsync(new AnalyticsRange(query.Range), cancellationToken);
         var errorsTask = queueClient.GetErrorsAsync(cancellationToken);
         var listState = query.Tab == QueuesRoutes.DeadTab ? QueueText.DeadState : query.State;

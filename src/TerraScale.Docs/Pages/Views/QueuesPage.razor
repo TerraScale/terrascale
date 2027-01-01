@@ -159,7 +159,8 @@
 <CodeSnippet Title="Browse dead letters, replay and purge" Language="Shell" Code="@QueuesSnippets.DeadLetters" Id="queues-code-dead" />
 <p><code>POST .../queues/{queue}/purge</code> removes <code>ready</code>, <code>delayed</code>, or <code>dead</code> messages and never touches messages that are <code>in_flight</code>. <code>DELETE .../queues/{queue}</code> requires <code>force=true</code> when messages remain.</p>
 <p>To clean up failed messages but keep the recent ones, send <code>{ "state": "dead", "olderThanSeconds": 604800 }</code>: it deletes those that died more than 7 days ago. The age is checked while deleting, so you can repeat the call. With <code>limit</code> (1 to 100,000) one call deletes at most that many; repeat it while the answer has <code>"more": true</code>.</p>
-<p>Before you delete, <code>GET .../queues/{queue}?deadReasons=true</code> shows in <code>deadReasons</code> how many messages died for each reason: <code>max_attempts</code>, <code>expired</code>, <code>rejected</code> or the text that your worker gave.</p>
+<p>In the console, open <strong>Dead letters</strong> to see the counts by reason. Administrators can choose <strong>Purge dead letters by age</strong>, set the age in days and the maximum number to remove, then type the queue name to confirm. Repeat for the next batch if more messages remain.</p>
+<p>Before you delete, <code>GET .../queues/{queue}?deadReasons=true</code> shows in <code>deadReasons</code> the counts for up to 50 of the most common reasons, including <code>max_attempts</code>, <code>expired</code>, <code>rejected</code> or the text that your worker gave.</p>
 
 <DocsHeadingAnchor Level="3" Id="queue-settings" Text="Queue settings" />
 <p><code>PATCH .../queues/{queue}</code> creates the queue if absent and changes only the settings you send.</p>

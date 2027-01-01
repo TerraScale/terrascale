@@ -7,12 +7,13 @@ export type QueueCalls = {
   readonly step: Step;
   readonly base: string;
   readonly token: string;
+  readonly tenant: { readonly projectId: string; readonly userToken: string };
   readonly post: (path: string, json: unknown) => Promise<HttpResponse>;
   readonly patch: (path: string, json: unknown) => Promise<HttpResponse>;
   readonly stats: (queue: string) => Promise<JsonObject>;
 };
 
-export async function queueCleanupStep({ http, step, base, token, post, patch, stats }: QueueCalls): Promise<void> {
+export async function queueCleanupStep({ http, step, base, token, tenant, post, patch, stats }: QueueCalls): Promise<void> {
   const receive = async (label: string): Promise<readonly JsonObject[]> =>
     arr(expectJson(await post("/queues/tidy/receive", {}), 200, label)["messages"], label).map((item, i) => obj(item, `${label}[${i}]`));
   const receiveOne = async (label: string): Promise<JsonObject> => {
@@ -50,5 +51,17 @@ export async function queueCleanupStep({ http, step, base, token, post, patch, s
     equal((await receiveOne("receive fresh"))["body"], { fresh: true }, "expired messages do not hold up the next one");
     const after = await stats("tidy");
     equal([after["ready"], after["inFlight"], after["dead"]], [0, 1, 1], "dropped messages leave no trace in the counts");
+
+    const cookie = `ts_session=${tenant.userToken}`;
+    const query = `projectId=${tenant.projectId}&db=qdb&queue=tidy&tab=dead`;
+    const page = await http.get(`/app/queues?${query}`, { headers: { cookie } });
+    ok(page.status === 200 && page.text.includes("Dead letters by reason") && page.text.includes("queue-purge-days"), "the console shows the reason counts and age filter");
+    const purge = (days: string, confirmName: string) => http.form(`/app/_/queues/purge?${query}`, {
+      db: "qdb", queue: "tidy", state: "dead-by-age", olderThanDays: days, limit: "10", confirmName,
+    }, { headers: { cookie, origin: http.baseUrl, "datastar-request": "true" } });
+    ok((await purge("", "tidy")).text.includes("Choose an age"), "an empty age cannot purge all messages");
+    ok((await purge("7", "wrong")).text.includes("Type tidy"), "a purge requires the queue name");
+    ok((await purge("7", "tidy")).text.includes("Removed 0 from tidy"), "the console preserves recent dead letters");
+    equal(await reasons(), { max_attempts: 1 }, "the recent dead letter remains after console cleanup");
   });
 }

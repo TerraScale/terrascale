@@ -5,6 +5,51 @@
     var hasInspector = Data.InspectedMessage is not null || Data.MessageNotFoundId is { Length: > 0 };
 }
 
+@if (stats.DeadReasons is { Count: > 0 } reasons)
+{
+    <section class="ts-stack" aria-label="Dead letters by reason">
+        <h3>Dead letters by reason</h3>
+        <div class="ts-row" style="flex-wrap: wrap">
+            @foreach (var reason in reasons.OrderByDescending(pair => pair.Value))
+            {
+                <span class="ts-row" style="min-width: 0">
+                    <span class="mono" style="overflow-wrap: anywhere">@reason.Key</span>
+                    <strong class="tabular-nums">@DashboardFormat.Count(reason.Value)</strong>
+                </span>
+            }
+        </div>
+        @if (reasons.Count == 50)
+        {
+            <p class="ts-hint">Showing the 50 most common reasons.</p>
+        }
+    </section>
+}
+@if (Model.CanAdminister && stats.Dead > 0)
+{
+    <details class="ts-stack">
+        <summary>Purge dead letters by age</summary>
+        <form method="post" action="@Model.ActionUrl("purge")" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("purge"))" class="ts-stack">
+            <input type="hidden" name="db" value="@Model.Query.Database" />
+            <input type="hidden" name="queue" value="@stats.Name" />
+            <input type="hidden" name="state" value="dead-by-age" />
+            <div class="ts-db-publish-grid">
+                <FormField Label="Dead for more than (days)" For="queue-purge-days">
+                    <input class="ts-input input tabular-nums" id="queue-purge-days" name="olderThanDays" type="number" min="1" max="366" step="1" required value="7" />
+                </FormField>
+                <FormField Label="Maximum messages to remove" For="queue-purge-limit">
+                    <input class="ts-input input tabular-nums" id="queue-purge-limit" name="limit" type="number" min="1" max="100000" step="1" required value="1000" />
+                </FormField>
+            </div>
+            <FormField Label="@($"Type {stats.Name} to confirm")" For="queue-purge-age-confirm" Hint="Matching dead letters will be permanently deleted. This cannot be undone.">
+                <input class="ts-input input mono" id="queue-purge-age-confirm" name="@DashboardConfirm.NameField" required autocomplete="off" spellcheck="false" autocapitalize="off" />
+            </FormField>
+            <div>
+                <button type="submit" class="ts-btn ts-btn-danger btn btn-danger">Purge older dead letters</button>
+            </div>
+        </form>
+    </details>
+}
+
 @if (Data.Errors.Groups.Count > 0)
 {
     <section class="ts-q-list-pane" aria-label="Error groups" id="queue-error-groups">

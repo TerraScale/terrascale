@@ -209,7 +209,7 @@ export async function queuesRealtimePhase(ctx: Context, step: Step): Promise<voi
     equal([final["ready"], final["inFlight"], final["dead"]], [0, 0, 0], "lease queue empty");
   });
 
-  await queueCleanupStep({ http, step, base, token, post, patch, stats });
+  await queueCleanupStep({ http, step, base, token, tenant, post, patch, stats });
 
   await step("queue: bulk replay, purge preserves in-flight, delete and recreate without old messages", async () => {
     expectJson(await patch("/queues/ops", { maxAttempts: 1, visibilitySeconds: 30 }), 200, "PATCH ops");

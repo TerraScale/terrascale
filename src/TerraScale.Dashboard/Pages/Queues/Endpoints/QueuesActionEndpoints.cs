@@ -145,7 +145,7 @@ public sealed class QueuePurgeEndpoint(DashboardTabScopes scopes, QueuesViewMode
     protected override bool CloseDialogs => true;
 
     protected override ValueTask<QueueActionOutcome> RunAsync(DashboardTabScope scope, string projectId, DashboardForm form, WorkspaceView view, CancellationToken cancellationToken) =>
-        QueuesViewModel.PurgeAsync(scope.Client, projectId, form["db"], form["queue"], form["state"], form[DashboardConfirm.NameField], cancellationToken);
+        QueuesViewModel.PurgeAsync(scope.Client, projectId, form["db"], form["queue"], form["state"], form["olderThanDays"], form["limit"], form[DashboardConfirm.NameField], cancellationToken);
 }
 
 public sealed class QueueDeleteEndpoint(DashboardTabScopes scopes, QueuesViewModel viewModel) : QueueActionEndpoint(scopes, viewModel)

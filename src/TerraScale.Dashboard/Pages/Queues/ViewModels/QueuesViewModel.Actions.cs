@@ -308,6 +308,8 @@ public sealed partial class QueuesViewModel
         string database,
         string queue,
         string state,
+        string olderThanDays,
+        string limit,
         string confirmName,
         CancellationToken cancellationToken)
     {
@@ -316,7 +318,8 @@ public sealed partial class QueuesViewModel
             return new QueueActionInvalid("Select a queue.");
         }
 
-        if (!QueueText.IsPurgeableState(state))
+        var byAge = state == "dead-by-age";
+        if (!byAge && (!QueueText.IsPurgeableState(state) || olderThanDays.Length > 0 || limit.Length > 0))
         {
             return new QueueActionInvalid("Only ready, delayed, or dead messages can be purged.");
         }
@@ -326,7 +329,29 @@ public sealed partial class QueuesViewModel
             return new QueueActionInvalid($"Type {queue} to confirm purge.");
         }
 
-        return await sdk.Database(projectId, database).Queue(queue).PurgeAsync(state, cancellationToken) switch
+        var client = sdk.Database(projectId, database).Queue(queue);
+        if (byAge)
+        {
+            if (!int.TryParse(olderThanDays, NumberStyles.None, CultureInfo.InvariantCulture, out var days) || days is < 1 or > 366)
+            {
+                return new QueueActionInvalid("Choose an age between 1 and 366 days.");
+            }
+            if (!int.TryParse(limit, NumberStyles.None, CultureInfo.InvariantCulture, out var batchSize) || batchSize is < 1 or > 100_000)
+            {
+                return new QueueActionInvalid("Choose a limit between 1 and 100,000 messages.");
+            }
+            return await client.PurgeDeadAsync(TimeSpan.FromDays(days), batchSize, cancellationToken) switch
+            {
+                QueuePurgeResponse r => new QueueActionSuccess(
+                    "Dead letters purged",
+                    $"Removed {DashboardFormat.Count(r.Purged)} from {queue}." + (r.More ? " More may remain. Repeat to remove another batch." : string.Empty),
+                    database,
+                    queue),
+                ApiFailure failure => new QueueActionApiError(failure),
+            };
+        }
+
+        return await client.PurgeAsync(state, cancellationToken) switch
         {
             QueuePurgeResponse r => new QueueActionSuccess(
                 "Messages purged",
