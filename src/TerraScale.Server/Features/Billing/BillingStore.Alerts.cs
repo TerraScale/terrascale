@@ -1,4 +1,5 @@
 using System.Collections.Frozen;
+using System.Globalization;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
 using TerraScale.Server.Infrastructure;
@@ -10,6 +11,7 @@ public sealed partial class BillingStore
     internal const string OperationsAlertResource = "operations";
     internal const string StorageAlertResource = "storage";
     private const int AlertRearmPoints = 5;
+    private static readonly TimeSpan SameStorageMailAfter = TimeSpan.FromDays(7);
 
     private readonly record struct UsageAlert(
         string UserId,
@@ -21,9 +23,9 @@ public sealed partial class BillingStore
         long Used,
         long Limit);
 
-    private readonly record struct AlertState(string Period, string PlanSlug, int Level, long Sent);
+    private readonly record struct AlertState(string Period, string PlanSlug, int Level, long Sent, string Mailed);
 
-    private static readonly AlertState UnreadableAlertState = new(string.Empty, string.Empty, -1, -1);
+    private static readonly AlertState UnreadableAlertState = new(string.Empty, string.Empty, -1, -1, string.Empty);
 
     internal async ValueTask CheckRequestAlertAsync(
         string userId, string period, BillingEmailService notices, CancellationToken cancellationToken)
@@ -133,7 +135,8 @@ public sealed partial class BillingStore
                 OptionalString(doc.Data, "period") ?? string.Empty,
                 OptionalString(doc.Data, "plan_slug") ?? string.Empty,
                 (int)(OptionalLong(doc.Data, "threshold") ?? 0),
-                OptionalLong(doc.Data, "sent") ?? 0),
+                OptionalLong(doc.Data, "sent") ?? 0,
+                OptionalString(doc.Data, "mailed") ?? string.Empty),
             CollectionNotFound or DocumentNotFound => (AlertState?)null,
             EngineValidationFailure or StorageFailure => UnreadableAlertState,
         };
@@ -145,26 +148,34 @@ public sealed partial class BillingStore
 
         if (state is not { } current)
         {
-            await SaveAlertStateAsync(alert, level, 0, cancellationToken);
+            await SaveAlertStateAsync(alert, level, 0, string.Empty, cancellationToken);
             return;
         }
 
         var prior = current.PlanSlug == alert.Plan.Slug && (alert.Resource == StorageAlertResource || current.Period == alert.Period)
             ? current.Level
             : 0;
+        var mailed = current.PlanSlug == alert.Plan.Slug && current.Period == alert.Period ? current.Mailed : string.Empty;
         if (level > prior)
         {
-            await SendAlertAsync(alert, level, current.Sent + 1, notices, cancellationToken);
+            await SendAlertAsync(alert, level, current.Sent + 1, mailed, notices, cancellationToken);
         }
         else if (level < prior && alert.Used * 100m < (prior - AlertRearmPoints) * (decimal)alert.Limit)
         {
-            await SaveAlertStateAsync(alert, level, current.Sent, cancellationToken);
+            await SaveAlertStateAsync(alert, level, current.Sent, mailed, cancellationToken);
         }
     }
 
-    private async ValueTask SendAlertAsync(UsageAlert alert, int level, long sent, BillingEmailService notices, CancellationToken cancellationToken)
+    private async ValueTask SendAlertAsync(UsageAlert alert, int level, long sent, string mailed, BillingEmailService notices, CancellationToken cancellationToken)
     {
-        if (notices.IsConfigured)
+        var now = timeProvider.GetUtcNow();
+        var marks = mailed.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+            .Select(static mark => mark.Split('@'))
+            .Select(static mark => (Level: int.Parse(mark[0], CultureInfo.InvariantCulture), At: long.Parse(mark[1], CultureInfo.InvariantCulture)))
+            .ToArray();
+        var repeats = alert.Resource == StorageAlertResource
+            && marks.Any(mark => mark.Level == level && now - DateTimeOffset.FromUnixTimeSeconds(mark.At) < SameStorageMailAfter);
+        if (notices.IsConfigured && !repeats)
         {
             var projectName = alert.ProjectId is { } projectId && systemStore.TryGetCachedProject(projectId, out var project) ? project.Name : null;
             var notice = new UsageNotice(
@@ -179,7 +190,11 @@ public sealed partial class BillingStore
                 alert.Limit);
             switch (await notices.NotifyUsageAsync(alert.UserId, FormattableString.Invariant($"{alert.StateId}_{sent}"), notice, cancellationToken))
             {
-                case BillingEmailsQueued or BillingEmailsSkipped:
+                case BillingEmailsQueued:
+                    mailed = string.Join(' ', marks.Where(mark => mark.Level > level).Append((Level: level, At: now.ToUnixTimeSeconds()))
+                        .Select(static mark => FormattableString.Invariant($"{mark.Level}@{mark.At}")));
+                    break;
+                case BillingEmailsSkipped:
                     break;
                 case SystemStorageError:
                     LogAlertQueueFailure(logger);
@@ -187,7 +202,7 @@ public sealed partial class BillingStore
             }
         }
 
-        if (!await SaveAlertStateAsync(alert, level, sent, cancellationToken))
+        if (!await SaveAlertStateAsync(alert, level, sent, mailed, cancellationToken))
         {
             return;
         }
@@ -210,11 +225,11 @@ public sealed partial class BillingStore
             alert.Limit,
             alert.Period,
             alert.ProjectId is not null,
-            timeProvider.GetUtcNow(),
+            now,
             targets));
     }
 
-    private async ValueTask<bool> SaveAlertStateAsync(UsageAlert alert, int level, long sent, CancellationToken cancellationToken)
+    private async ValueTask<bool> SaveAlertStateAsync(UsageAlert alert, int level, long sent, string mailed, CancellationToken cancellationToken)
     {
         var data = BuildObject(writer =>
         {
@@ -224,6 +239,7 @@ public sealed partial class BillingStore
             writer.WriteString("plan_slug", alert.Plan.Slug);
             writer.WriteNumber("threshold", level);
             writer.WriteNumber("sent", sent);
+            writer.WriteString("mailed", mailed);
         });
         return await engine.UpsertDocumentAsync(Db, RequestAlerts, alert.StateId, data, cancellationToken) switch
         {

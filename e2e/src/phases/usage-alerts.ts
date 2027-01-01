@@ -184,9 +184,10 @@ async function usageAlertsStep(step: Step, cluster: UsageAlertsCluster): Promise
 
       await delay(restsAfterMs);
       const before = num((await usage(h2))["storageBytes"], "stored bytes");
+      const topObject = `/projects/${projectId}/buckets/blobs/objects/top.bin`;
       const top = Math.floor(storageLimit * 0.93) - before;
       ok(before < storageLimit * 0.8 && top > 0, "below 80% before the 93% upload");
-      expectStatus(await h2.send("PUT", `/projects/${projectId}/buckets/blobs/objects/top.bin`, { ...customer, body: new Uint8Array(top) }), 200, "93% upload");
+      expectStatus(await h2.send("PUT", topObject, { ...customer, body: new Uint8Array(top) }), 200, "93% upload");
       const storage90 = { resource: "storage", percent: 90, assignedPlan: true };
       const storageMail = "You've reached 90% of your TerraScale storage allowance";
       await until("storage alert", 90_000, async () => {
@@ -196,8 +197,24 @@ async function usageAlertsStep(step: Step, cluster: UsageAlertsCluster): Promise
       });
       await expectAlerts("a jump from 50% to 93% sends only 90%", [storage90], [storageMail]);
 
+      for (let i = 0; i < 2; i += 1) {
+        for (const [level, change] of [
+          [0, () => h2.delete(topObject, customer)],
+          [90, () => h2.send("PUT", topObject, { ...customer, body: new Uint8Array(top) })],
+        ] as const) {
+          ok([200, 204].includes((await change()).status), `storage change towards ${level}%`);
+          await until(`storage state ${level}`, 90_000, async () => {
+            await query();
+            await delay(1_500);
+            return obj(await state("storage"), "storage state")["threshold"] === level ? true : undefined;
+          });
+        }
+      }
+      await until("one webhook for each time over the level", 90_000, async () => (alerts().length === 3 ? true : undefined));
+      await expectAlerts("storage goes over 90% three times, one mail", [storage90, storage90, storage90], [storageMail]);
+
       const opsMail = (percent: number): string => `You've reached ${String(percent)}% of your TerraScale database operation allowance`;
-      const expected: Alert[] = [storage90];
+      const expected: Alert[] = [storage90, storage90, storage90];
       const subjects = [storageMail];
       const settled = (least: number): Promise<number> => {
         let [count, since] = [-1, 0];
