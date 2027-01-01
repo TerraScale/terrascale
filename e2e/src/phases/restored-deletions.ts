@@ -83,6 +83,7 @@ async function withCluster(work: (cluster: Cluster) => Promise<void>): Promise<v
       TS_PEER_SECRET: randomBytes(24).toString("hex"),
       TS_INTERNAL_BIND: "127.0.0.1",
       TS_REPLICATION_INTERVAL_MS: "250",
+      TS_OPLOG_COMPRESSION: "zstd",
       TS_OIDC_ISSUER: "http://restored.test",
       TS_TENANCY_AUTHORITY_NODE: "gru-1",
       TS_AUTH_RATE_LIMIT_PER_MINUTE: "6000",

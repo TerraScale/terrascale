@@ -97,6 +97,7 @@ function compact(path: string) {
           ALTER TABLE _ts_compact_versions RENAME TO _ts_doc_versions;
         `);
       }
+      db.exec("CREATE INDEX IF NOT EXISTS idx_ts_doc_versions_deleted ON _ts_doc_versions (origin_node) WHERE deleted = 1");
       db.exec("DROP INDEX idx_ts_oplog_collection_seq; CREATE INDEX idx_ts_oplog_collection_seq ON _ts_oplog(collection);");
     })();
     db.exec("PRAGMA auto_vacuum=INCREMENTAL; VACUUM");

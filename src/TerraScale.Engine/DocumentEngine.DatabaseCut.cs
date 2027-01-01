@@ -42,8 +42,8 @@ public sealed partial class DocumentEngine
                 OR EXISTS (SELECT 1 FROM _ts_meta WHERE key = '{BookmarksPrunedBelowMetaKey}' AND CAST(value AS INTEGER) > @cut));
         """;
 
-    private const string NewerChangesSql = """
-        SELECT seq, op_id, origin_node, hlc, kind, collection, doc_id, payload, created_at, epoch_hlc, epoch_origin
+    private const string NewerChangesSql = $"""
+        SELECT seq, op_id, origin_node, hlc, kind, collection, doc_id, {OpLogPayload.Read}, created_at, epoch_hlc, epoch_origin
         FROM _ts_oplog INDEXED BY idx_ts_oplog_hlc
         WHERE hlc >= @hlc AND (hlc > @hlc OR seq > @seq) AND (superseded = 0 OR doc_id IS NULL)
         ORDER BY hlc, seq LIMIT @limit;

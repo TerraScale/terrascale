@@ -27,19 +27,9 @@ const peerHeader = "x-terrascale-peer-secret";
 const bookmarkHeader = "x-terrascale-bookmark";
 const regionsHeader = "x-terrascale-regions";
 function findFilesContaining(dir: string, needle: string): string[] {
-  const hits: string[] = [];
-  const walk = (current: string): void => {
-    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
-      const full = path.join(current, entry.name);
-      if (entry.isDirectory()) {
-        walk(full);
-      } else if (entry.name.includes(needle)) {
-        hits.push(full);
-      }
-    }
-  };
-  walk(dir);
-  return hits;
+  return fs.readdirSync(dir, { recursive: true, withFileTypes: true })
+    .filter(entry => !entry.isDirectory() && entry.name.includes(needle))
+    .map(entry => path.join(entry.parentPath, entry.name));
 }
 
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));

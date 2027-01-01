@@ -28,8 +28,8 @@ export function measureDatabase(path: string) {
       replicationMetadataBytes: logContent - log.storedPayloadBytes,
       replicationPageOverheadBytes: logBytes - logContent,
       replicationIndexBytes: sum(/^(idx_ts_oplog_|sqlite_autoindex__ts_oplog_)/),
-      versionBytes: sum(/^(_ts_doc_versions$|sqlite_autoindex__ts_doc_versions_)/),
-      searchBytes: sum(/^fts_/), secondaryIndexBytes: sum(/^(idx_(?!ts_oplog_)|uq_|ts_auto\.|sqlite_autoindex_col_)/),
+      versionBytes: sum(/^(_ts_doc_versions$|idx_ts_doc_versions_|sqlite_autoindex__ts_doc_versions_)/),
+      searchBytes: sum(/^fts_/), secondaryIndexBytes: sum(/^(idx_(?!ts_oplog_|ts_doc_versions_)|uq_|ts_auto\.|sqlite_autoindex_col_)/),
       freeBytes, unusedWithinPages: sum(/./, "unused"), ...log,
     };
   } finally {
