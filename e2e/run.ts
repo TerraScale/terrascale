@@ -241,7 +241,15 @@ async function main(): Promise<number> {
       }
     };
     const serial = process.env["TS_E2E_SERIAL"] === "1";
-    if (!serial) isolatedChecks = Promise.all(isolatedLanes.map(runLane));
+    if (!serial) {
+      const limit = Number(process.env["TS_E2E_LANES"] ?? isolatedLanes.length);
+      if (!Number.isSafeInteger(limit) || limit < 1) throw new Error("TS_E2E_LANES must be a positive integer");
+      const pending = isolatedLanes.filter(lane => lane.some(name => selected.includes(name)));
+      const worker = async () => {
+        for (let lane = pending.shift(); lane; lane = pending.shift()) await runLane(lane);
+      };
+      isolatedChecks = Promise.all(Array.from({ length: Math.min(limit, pending.length) }, worker));
+    }
     try {
       if (needsServer) await server.waitUntilReady(startLimitMs);
     } catch (error) {
