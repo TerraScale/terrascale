@@ -197,6 +197,20 @@ async function allShow(cluster: Cluster, name: string, expected: string, limitMs
     if (last.every((each) => each === expected)) return;
     await delay(250);
   } while (Date.now() < deadline);
+  for (const [index, node] of cluster.nodes.entries()) {
+    if (last[index] === expected) continue;
+    const system = path.join(node.spec.dataDir, "dbs", "_system.db");
+    const key = cluster.base.split("/")[2];
+    const database = `p_${key}_${name}`;
+    const db = new DatabaseSync(system, { readOnly: true });
+    try {
+      const pending = db.prepare("SELECT attempts,reason FROM _ts_pending_db_deletes WHERE database_key=?").get(database);
+      const refused = db.prepare("SELECT attempts,reason FROM _ts_dead_letters WHERE letter_id=?").get("db_newer_ops:" + database);
+      console.log(`      ${node.spec.name} ${name} pending=${JSON.stringify(pending)} refused=${JSON.stringify(refused)}`);
+    } finally {
+      db.close();
+    }
+  }
   equal(last, last.map(() => expected), `${name} on all servers`);
 }
 

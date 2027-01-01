@@ -191,10 +191,15 @@ async function runRestingBackups(root: string, nodes: ClusterNode[], step: Step)
     await until("the backup is being copied", () => workFiles().some((file) => file.endsWith(".tmp")));
     await owner.kill();
     ok(!owner.logs.dump().includes("_late completed"), "the kill comes before the end of the backup");
+    schedule.TS_BACKUPS_SCHEDULE_ENABLED = "false";
     owner.start();
     await owner.waitReady(startLimitMs);
     equal(workFiles(), [], "the files of the killed backup are gone");
     equal(await saved("late"), [], "nothing is recorded for the killed backup");
+    await owner.stop();
+    schedule.TS_BACKUPS_SCHEDULE_ENABLED = "true";
+    owner.start();
+    await owner.waitReady(startLimitMs);
     await until("the next run saves it", () => owner.logs.dump().includes("_late completed"), 90_000);
     await restoreAndCompare("late");
   });
