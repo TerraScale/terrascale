@@ -3,7 +3,7 @@ using TerraScale.Engine.Storage;
 
 namespace TerraScale.Engine;
 
-public readonly record struct RestoreOriginNode(string NodeId);
+public readonly record struct RestoreOriginNode(string NodeId, long RestoredHlc);
 
 public readonly record struct RestoreOriginUnknown;
 
@@ -35,14 +35,14 @@ public sealed partial class DocumentEngine
             var rows = await SqliteAdapter.QueryAsync(
                 conn,
                 transaction: null,
-                "SELECT value FROM _ts_meta WHERE key = @key LIMIT 1;",
-                [("@key", RestoredByNodeMetaKey)],
-                static reader => reader.GetString(0),
+                "SELECT value, COALESCE((SELECT CAST(value AS INTEGER) FROM _ts_meta WHERE key = @restored), 0) FROM _ts_meta WHERE key = @key LIMIT 1;",
+                [("@key", RestoredByNodeMetaKey), ("@restored", RestoredHlcMetaKey)],
+                static reader => new RestoreOriginNode(reader.GetString(0), reader.GetInt64(1)),
                 cancellationToken).ConfigureAwait(false);
             return rows switch
             {
-                IReadOnlyList<string> found when found.Count > 0 && found[0] is { Length: > 0 } origin => new RestoreOriginNode(origin),
-                IReadOnlyList<string> => new RestoreOriginUnknown(),
+                IReadOnlyList<RestoreOriginNode> found when found.Count > 0 && found[0].NodeId.Length > 0 => found[0],
+                IReadOnlyList<RestoreOriginNode> => new RestoreOriginUnknown(),
                 SqliteBusy b => StorageFailure.Busy(b.Detail),
                 SqliteStorageFailure f => new StorageFailure(f.Detail),
             };

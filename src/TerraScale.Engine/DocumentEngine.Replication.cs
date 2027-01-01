@@ -387,7 +387,7 @@ public sealed partial class DocumentEngine
         }
 
         await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-        var tombstoned = await SnapshotPredatesTombstoneAsync(databaseKey, sourceSnapshotPath, cancellationToken).ConfigureAwait(false);
+        var tombstoned = await SnapshotPredatesTombstoneAsync(databaseKey, sourceSnapshotPath, cancellationToken, holdsOlder: true).ConfigureAwait(false);
         var tombstoneVerdict = tombstoned switch
         {
             bool predates => predates ? (ImportSnapshotOutcome?)new SnapshotImportRejected(databaseKey, 0) : null,

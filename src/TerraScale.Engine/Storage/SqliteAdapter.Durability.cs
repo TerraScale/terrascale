@@ -360,7 +360,7 @@ internal static partial class SqliteAdapter
 
 internal static partial class SqliteAdapter
 {
-    public static async ValueTask<SqliteQueryOutcome<long>> ReadSnapshotMaxHlcAsync(string path, CancellationToken cancellationToken)
+    public static async ValueTask<SqliteQueryOutcome<long>> ReadSnapshotMaxHlcAsync(string path, long deletedHlc, CancellationToken cancellationToken)
     {
         if (ValidateSnapshotFile(path) is { } invalid)
         {
@@ -372,7 +372,14 @@ internal static partial class SqliteAdapter
             await using var connection = new SqliteConnection(BuildDirectConnectionString(path, SqliteOpenMode.ReadOnly));
             await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
             using var command = connection.CreateCommand();
-            command.CommandText = "SELECT MAX((SELECT COALESCE(MAX(hlc), 0) FROM _ts_oplog), COALESCE((SELECT CAST(value AS INTEGER) FROM _ts_meta WHERE key = 'restored_hlc'), 0));";
+            command.CommandText = """
+                SELECT MAX(r.hlc, CASE WHEN @deleted > 0 AND r.hlc <= @deleted
+                        AND (r.epoch > 0 OR EXISTS (SELECT 1 FROM _ts_oplog WHERE hlc <= @deleted AND superseded = 0)) THEN 0
+                    ELSE (SELECT COALESCE(MAX(hlc), 0) FROM _ts_oplog) END)
+                FROM (SELECT COALESCE((SELECT CAST(value AS INTEGER) FROM _ts_meta WHERE key = 'restored_hlc'), 0) AS hlc,
+                    COALESCE((SELECT CAST(value AS INTEGER) FROM _ts_meta WHERE key = 'restore_epoch'), 0) AS epoch) r;
+                """;
+            command.Parameters.AddWithValue("@deleted", deletedHlc);
             var value = await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
             return new[] { value is long hlc ? hlc : 0L };
         }

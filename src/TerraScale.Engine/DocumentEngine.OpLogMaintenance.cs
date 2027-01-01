@@ -266,7 +266,7 @@ public sealed partial class DocumentEngine
         };
     }
 
-    private async ValueTask<TombstoneCheckOutcome> SnapshotPredatesTombstoneAsync(string databaseKey, string snapshotPath, CancellationToken cancellationToken)
+    private async ValueTask<TombstoneCheckOutcome> SnapshotPredatesTombstoneAsync(string databaseKey, string snapshotPath, CancellationToken cancellationToken, bool holdsOlder = false)
     {
         if (IsPlatformDatabaseKey(databaseKey))
         {
@@ -276,15 +276,15 @@ public sealed partial class DocumentEngine
         var tombstone = await ReadTombstoneHlcAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return tombstone switch
         {
-            long hlc when hlc > 0 => await CompareSnapshotToTombstoneAsync(snapshotPath, hlc, cancellationToken).ConfigureAwait(false),
+            long hlc when hlc > 0 => await CompareSnapshotToTombstoneAsync(snapshotPath, hlc, holdsOlder, cancellationToken).ConfigureAwait(false),
             long => false,
             StorageFailure failure => failure,
         };
     }
 
-    private static async ValueTask<TombstoneCheckOutcome> CompareSnapshotToTombstoneAsync(string snapshotPath, long tombstoneHlc, CancellationToken cancellationToken)
+    private static async ValueTask<TombstoneCheckOutcome> CompareSnapshotToTombstoneAsync(string snapshotPath, long tombstoneHlc, bool holdsOlder, CancellationToken cancellationToken)
     {
-        var maxHlc = await SqliteAdapter.ReadSnapshotMaxHlcAsync(snapshotPath, cancellationToken).ConfigureAwait(false);
+        var maxHlc = await SqliteAdapter.ReadSnapshotMaxHlcAsync(snapshotPath, holdsOlder ? tombstoneHlc : 0, cancellationToken).ConfigureAwait(false);
         return maxHlc switch
         {
             IReadOnlyList<long> found => found.Count == 0 || found[0] <= tombstoneHlc,

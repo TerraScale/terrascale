@@ -350,6 +350,9 @@ public sealed partial class DocumentEngine
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }
+    public long GetCachedTombstoneHlc(string databaseKey) =>
+        _hot.Peek(SystemDatabaseKey)?.Tombstones is { } known && known.TryGetValue(databaseKey, out var tombstone) ? tombstone.Hlc : 0;
+
     public ValueTask<PeerCursorOutcome> GetTombstoneHlcAsync(string databaseKey, CancellationToken cancellationToken = default) =>
         string.Equals(databaseKey, SystemDatabaseKey, StringComparison.Ordinal)
             ? ValueTask.FromResult<PeerCursorOutcome>(0L)

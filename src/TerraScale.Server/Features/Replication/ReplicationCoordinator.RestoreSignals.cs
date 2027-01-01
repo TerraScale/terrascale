@@ -58,6 +58,8 @@ public sealed partial class ReplicationCoordinator
         }
     }
 
+    public long KnownDeletionHlc(string databaseKey) => _engine.GetCachedTombstoneHlc(databaseKey);
+
     public void NoteAuthoritativeRestoreEpoch(string databaseKey, long epoch, string? holder)
     {
         if (epoch <= 0 || !IsTenantKey(databaseKey))
@@ -65,6 +67,7 @@ public sealed partial class ReplicationCoordinator
             return;
         }
 
+        _outdatedCopies.TryRemove(databaseKey, out _);
         if (_engine.GetCachedRestoreEpoch(databaseKey) >= epoch)
         {
             return;

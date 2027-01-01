@@ -13,6 +13,8 @@ public sealed partial class ReplicationCoordinator
 
     private readonly ConcurrentDictionary<string, AdoptionRetry> _adoptionRetries = new(StringComparer.Ordinal);
 
+    private readonly ConcurrentDictionary<string, ConcurrentDictionary<(string Node, long Epoch), AdoptionRetry>> _outdatedCopies = new(StringComparer.Ordinal);
+
     private readonly record struct AdoptionRetry(int Attempts, DateTimeOffset NotBefore);
 
     public int ActiveDatabaseCount => _active.Count;
@@ -65,6 +67,7 @@ public sealed partial class ReplicationCoordinator
     public void ForgetDatabase(string databaseKey)
     {
         _active.Remove(databaseKey);
+        _outdatedCopies.TryRemove(databaseKey, out _);
         ForgetPushCursors([databaseKey]);
         ForgetRemoteProgress(databaseKey);
     }
@@ -265,6 +268,12 @@ public sealed partial class ReplicationCoordinator
                 NoteRemoteRow(peer.Node, row);
                 return false;
             }
+
+            if (HoldsOutdatedCopy(peer.Node, databaseKey, remote.RestoreEpoch))
+            {
+                _index.RemoveBehind(databaseKey, peer.Node);
+                return true;
+            }
         }
         else if (current.PendingTieBreak)
         {
@@ -352,10 +361,23 @@ public sealed partial class ReplicationCoordinator
 
     private void DelayAdoption(string databaseKey)
     {
-        var attempts = _adoptionRetries.TryGetValue(databaseKey, out var previous) ? previous.Attempts + 1 : 1;
-        var delay = TimeSpan.FromSeconds(Math.Min(MaxAdoptionRetryDelay.TotalSeconds, 5 * Math.Pow(2, Math.Min(attempts - 1, 10))));
-        _adoptionRetries[databaseKey] = new AdoptionRetry(attempts, _timeProvider.GetUtcNow() + delay);
+        _adoptionRetries[databaseKey] = NextAdoptionRetry(_adoptionRetries.TryGetValue(databaseKey, out var previous) ? previous.Attempts + 1 : 1);
     }
+
+    private bool HoldsOutdatedCopy(string node, string databaseKey, long restoreEpoch) =>
+        _outdatedCopies.TryGetValue(databaseKey, out var copies)
+        && copies.TryGetValue((node, restoreEpoch), out var retry)
+        && _timeProvider.GetUtcNow() < retry.NotBefore;
+
+    private void NoteOutdatedCopy(string node, string databaseKey, long restoreEpoch)
+    {
+        var copies = _outdatedCopies.GetOrAdd(databaseKey, static _ => new());
+        copies[(node, restoreEpoch)] = NextAdoptionRetry(copies.TryGetValue((node, restoreEpoch), out var previous) ? previous.Attempts + 1 : 1);
+        ForgetPendingTie(databaseKey);
+    }
+
+    private AdoptionRetry NextAdoptionRetry(int attempts) =>
+        new(attempts, _timeProvider.GetUtcNow() + TimeSpan.FromSeconds(Math.Min(MaxAdoptionRetryDelay.TotalSeconds, 5 * Math.Pow(2, Math.Min(attempts - 1, 10)))));
 
     private RestoreEpochView? RecordEpochFailure(PeerDescriptor peer, StorageFailure failure)
     {
@@ -374,6 +396,11 @@ public sealed partial class ReplicationCoordinator
         if (IsTenantKey(databaseKey) && !await IsLocalRegionAllowedAsync(databaseKey, cancellationToken))
         {
             ForgetAwaitingAdoption(databaseKey);
+            return true;
+        }
+
+        if (HoldsOutdatedCopy(peer.Node, databaseKey, restoreEpoch))
+        {
             return true;
         }
 
@@ -415,10 +442,17 @@ public sealed partial class ReplicationCoordinator
             }
 
             var restored = await _engine.RestoreFromBackupAsync(databaseKey, file.FilePath, restoreEpoch, RestoreAdmission.Adoption(tieWinner: force), cancellationToken);
+            if (restored is RestoreOutdated)
+            {
+                NoteOutdatedCopy(peer.Node, databaseKey, restoreEpoch);
+                return true;
+            }
+
             var (error, settledEpoch, discarded) = restored switch
             {
                 DatabaseRestored done => ((string?)null, restoreEpoch, done.DiscardedWrites),
                 RestoreSuperseded superseded => (null, superseded.CurrentEpoch, 0L),
+                RestoreOutdated => (null, restoreEpoch, 0L),
                 RestoreBusy busy => ($"Restore of {busy.DatabaseKey} deferred: {busy.ActiveReaders} active reader(s).", restoreEpoch, 0L),
                 StorageFailure failure => (failure.Detail, restoreEpoch, 0L),
             };

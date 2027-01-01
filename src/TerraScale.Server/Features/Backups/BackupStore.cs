@@ -351,7 +351,7 @@ public sealed partial class BackupStore(DocumentEngine engine) : IDisposable
         var found = await engine.GetDocumentAsync(SystemStore.SystemDb, RestoreEpochsCollection, databaseKey, cancellationToken: cancellationToken);
         return found switch
         {
-            StoredDocument document => CacheEpoch(ToEpoch(document)),
+            StoredDocument document => await KnownEpochAsync(ToEpoch(document), cancellationToken),
             DocumentNotFound => CacheEpoch(Unrestored(databaseKey)),
             CollectionNotFound => Unrestored(databaseKey),
             EngineValidationFailure => Unrestored(databaseKey),

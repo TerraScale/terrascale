@@ -49,6 +49,7 @@ import { retirementPhase } from "./src/phases/retirement.ts";
 import { retiredBackupsPhase } from "./src/phases/retired-backups.ts";
 import { givenUpChangesPhase } from "./src/phases/given-up-changes.ts";
 import { givenUpByTheLiveServer, remadeDatabasesPhase, remadeQueues } from "./src/phases/remade-databases.ts";
+import { restoredDeletionsPhase } from "./src/phases/restored-deletions.ts";
 import { startAfterKillPhase } from "./src/phases/start-after-kill.ts";
 import { ownershipTransferPhase } from "./src/phases/ownership-transfer.ts";
 import { rollingUpgradePhase } from "./src/phases/rolling-upgrade.ts";
@@ -133,6 +134,7 @@ const phases = {
   retired_backups: retiredBackupsPhase,
   resting_backups: restingBackupsPhase,
   given_up_changes: givenUpChangesPhase,
+  restored_deletions: restoredDeletionsPhase,
   start_after_kill: startAfterKillPhase,
   hot_rows: hotRowsPhase,
   upload_budget: uploadBudgetPhase,
@@ -157,7 +159,7 @@ const allPhases = Object.keys(phases) as PhaseName[];
 const isPhase = (name: string): name is PhaseName => Object.hasOwn(phases, name);
 
 const isolatedLanes: readonly (readonly PhaseName[])[] = [
-  ["replication", "bookmark_race", "sign_in_bookmarks", "clean_stop", "busy_servers", "database_lifecycle", "new_server", "project_deletion", "usage_alerts", "rolling_upgrade", "cache_purges"],
+  ["replication", "restored_deletions", "bookmark_race", "sign_in_bookmarks", "clean_stop", "busy_servers", "database_lifecycle", "new_server", "project_deletion", "usage_alerts", "rolling_upgrade", "cache_purges"],
   ["retirement", "retired_backups", "resting_backups", "given_up_changes", "upload_budget", "slow_uploads", "backup_coverage", "app_payments", "hot_rows", "local_server", "large_transactions", "tenant_delete", "schema_exchange", "memory_guard", "custom_hostnames", "wasm_apps", "wasm_apps_realtime", "wasm_verticals", "start_after_kill", "quiet_databases"],
   ["queue_replication", "queue_catch_up", "queue_stop", "queue_follow", "queue_features"],
   ["queue_owner", "strong_consistency", "regional_consistency", "consistency_changes", "consistency_model", "user_pools"],

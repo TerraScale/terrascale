@@ -38,6 +38,7 @@ public static class EngineTieringWiring
             (hydrated, ct) => tiering.MarkHydratedHotAsync(hydrated.DatabaseKey, ct));
         engine.SetColdReader((key, request, ct) => tiering.ReadColdAsync(coordinator, key, request, ct));
         engine.AddRemoteApplyListener(batch => SyncRemoteSystemState(backupStore, tiering, coordinator, batch, stopping));
+        engine.AddDatabaseDeletedListener(deleted => backupStore.ForgetCachedRestoreEpoch(deleted.DatabaseKey));
         engine.AddLocalCommitListener(coordinator.Uses(systemStore).NoteCommit);
         engine.AddDatabaseOpenedListener(coordinator.Uses(systemStore).NoteOpened);
         coordinator.SetColdDatabaseChecker((databaseKey, ct) => CheckLocalColdAsync(tiering, databaseKey, ct));
@@ -220,6 +221,12 @@ public static class EngineTieringWiring
 
             if (ParseEpoch(entry.Payload) is { } parsed)
             {
+                if (parsed.RestoredHlc > 0 && parsed.RestoredHlc <= coordinator.KnownDeletionHlc(parsed.DatabaseKey))
+                {
+                    backupStore.ForgetCachedRestoreEpoch(parsed.DatabaseKey);
+                    continue;
+                }
+
                 backupStore.UpdateCachedRestoreEpoch(parsed.DatabaseKey, parsed.Epoch);
                 coordinator.NoteAuthoritativeRestoreEpoch(parsed.DatabaseKey, parsed.Epoch, parsed.RestoredByNode);
                 ResolveEpochTie(backupStore, coordinator, backupStore.ObserveRemoteEpoch(parsed), stopping);

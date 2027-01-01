@@ -300,12 +300,12 @@ public sealed partial class BackupService
             RestoreOriginUnknown => false,
             StorageFailure failure => ReconcileFailed(databaseKey, failure.Detail),
         };
-        if (!own)
+        if (!own || origin is not RestoreOriginNode { RestoredHlc: var restoredHlc } || await _store.IsOlderThanDeletionAsync(databaseKey, restoredHlc, cancellationToken))
         {
             return false;
         }
 
-        var raised = await _store.RaiseEpochAsync(databaseKey, local, _engine.NodeId, _engine.Clock.Current(), _timeProvider, cancellationToken);
+        var raised = await _store.RaiseEpochAsync(databaseKey, local, _engine.NodeId, restoredHlc > 0 ? restoredHlc : _engine.Clock.Current(), _timeProvider, cancellationToken);
         return raised switch
         {
             RestoreEpochInfo => true,

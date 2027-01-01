@@ -59,7 +59,9 @@ public readonly record struct RestoreBusy(string DatabaseKey, int ActiveReaders)
 
 public readonly record struct RestoreSuperseded(string DatabaseKey, long RestoreEpoch, long CurrentEpoch);
 
-public readonly union RestoreDatabaseOutcome(DatabaseRestored, RestoreBusy, RestoreSuperseded, StorageFailure);
+public readonly record struct RestoreOutdated(string DatabaseKey);
+
+public readonly union RestoreDatabaseOutcome(DatabaseRestored, RestoreBusy, RestoreSuperseded, RestoreOutdated, StorageFailure);
 
 public sealed partial class DocumentEngine
 {
@@ -208,6 +210,15 @@ public sealed partial class DocumentEngine
         }
 
         await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        if (admission.Kind != RestoreKind.OperatorRestore)
+        {
+            var older = await SnapshotPredatesTombstoneAsync(databaseKey, sourcePath, cancellationToken, holdsOlder: true).ConfigureAwait(false);
+            if (older is not false)
+            {
+                return older is StorageFailure unread ? unread : new RestoreOutdated(databaseKey);
+            }
+        }
+
         var exclusive = await BeginExclusiveAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         if (!exclusive.Acquired)
         {

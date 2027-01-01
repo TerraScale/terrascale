@@ -229,6 +229,7 @@ public sealed partial class BackupService
             DatabaseRestored restored => new BackupRestoreApplied(restored.DatabaseKey, restored.RestoreEpoch, restored.LastSeq, restored.MaxHlc),
             RestoreBusy busy => new BackupConflict($"Database '{busy.DatabaseKey}' has {busy.ActiveReaders} active reader(s); retry restore."),
             RestoreSuperseded superseded => new BackupConflict($"Database '{superseded.DatabaseKey}' was restored to epoch {superseded.CurrentEpoch} by another region while this restore ran; retry restore."),
+            RestoreOutdated => new BackupConflict("The database was deleted while this restore ran; retry restore."),
             StorageFailure failure => failure.Kind switch
             {
                 StorageContended => new BackupConflict("The database is busy. Retry the restore shortly."),

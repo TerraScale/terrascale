@@ -34,6 +34,20 @@ public sealed partial class BackupStore
         return byHlc != 0 ? byHlc : string.CompareOrdinal(left.RestoredByNode ?? string.Empty, right.RestoredByNode ?? string.Empty);
     }
 
+    public async ValueTask<bool> IsOlderThanDeletionAsync(string databaseKey, long restoredHlc, CancellationToken cancellationToken) =>
+        restoredHlc > 0 && await engine.GetTombstoneHlcAsync(databaseKey, cancellationToken) is long deletedHlc && restoredHlc <= deletedHlc;
+
+    private async ValueTask<RestoreEpochOutcome> KnownEpochAsync(RestoreEpochInfo info, CancellationToken cancellationToken)
+    {
+        if (!await IsOlderThanDeletionAsync(info.DatabaseKey, info.RestoredHlc, cancellationToken))
+        {
+            return CacheEpoch(info);
+        }
+
+        ClearCachedEpoch(info.DatabaseKey);
+        return CacheEpoch(Unrestored(info.DatabaseKey));
+    }
+
     public RestoreEpochTie ObserveRemoteEpoch(RestoreEpochInfo remote)
     {
         ArgumentNullException.ThrowIfNull(remote);
