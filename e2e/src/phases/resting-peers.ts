@@ -125,6 +125,19 @@ async function runRestingPeers(root: string, nodes: ClusterNode[], step: Step): 
     const backup = str(expectJson(await timed("backup", () => atFirst.post(`${base}/databases/restored/backups`, {}, { token, timeoutMs: 60_000 })), 201, "back up")["id"], "backup id");
     await timed("write", () => write(atFirst, "restored", "undone"));
     await timed("arrive", () => arrives(atSecond, "restored", "undone"));
+    const sendEvict = Date.now();
+    let done = false;
+    const evicting = atSecond.post(`${base}/databases/restored/evict`, {}, { token, timeoutMs: 100_000 }).then((r) => { done = true; console.log(`TIMED evict ${Date.now() - sendEvict} ms ${r.status} ${r.text.slice(0, 300)}`); }, (e) => { done = true; console.log(`TIMED evict ${Date.now() - sendEvict} ms ${String(e)}`); });
+    await delay(1_000);
+    for (let i = 0; i < 6 && !done; i++) {
+      const at = Date.now();
+      const r = await document(atSecond, "restored", "first").then((x) => String(x.status), String);
+      const mid = Date.now();
+      const w = await atSecond.post(`${notes("restored")}/documents`, { id: `probe${i}`, text: "x" }, { token }).then((x) => String(x.status), String);
+      console.log(`TIMED probe ${i} at ${at - sendEvict} read ${r} ${mid - at} ms, write ${w} ${Date.now() - mid} ms`);
+      await delay(2_000);
+    }
+    await evicting;
     await timed("rest second", () => rest("restored", atSecond));
     await timed("rest first", () => rest("restored", atFirst));
     expectJson(await timed("restore", () => atFirst.post(`${base}/databases/restored/backups/${backup}/restore`, {}, { token, timeoutMs: 60_000 })), 200, "restore");
