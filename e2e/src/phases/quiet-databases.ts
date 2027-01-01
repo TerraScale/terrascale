@@ -23,8 +23,8 @@ const openFiles = (pid: number): string[] =>
     }
   });
 
-const connections = (node: ClusterNode, project: string): number =>
-  openFiles(node.pid ?? 0).filter((file) => file.endsWith(".db-wal") && path.basename(file).startsWith(`p_${project}_`)).length;
+const connections = (node: ClusterNode, project: string, database = "store"): number =>
+  openFiles(node.pid ?? 0).filter((file) => file.endsWith(".db-wal") && path.basename(file).startsWith(`p_${project}_${database}.`)).length;
 
 export async function quietDatabasesPhase(_ctx: Context, step: Step): Promise<void> {
   if (process.platform !== "linux") return;
@@ -88,6 +88,9 @@ async function run(nodes: readonly ClusterNode[], step: Step): Promise<void> {
     await until("the second server has the documents", async () => (await h2.get(`${documents}/d19`, auth)).status === 200);
     await Promise.all([h1, h2].flatMap((http) => Array.from({ length: parallelReads }, (_, i) => http.post(`${base}/collections/items/query`, { where: { op: "Gte", field: "count", value: i }, limit: 20 }, auth))));
     await quiet("after the first work");
+    expectJson(await h1.post(`/projects/${project}/databases`, { name: "unread" }, auth), 201, "a database that nobody reads");
+    expectJson(await h1.post(`/projects/${project}/databases/unread/collections`, { name: "items", mode: "Schemaless" }, auth), 201, "its collection");
+    await until("a database that nobody reads keeps one connection", () => connections(first, project, "unread") === 1, () => `, it has ${connections(first, project, "unread")}`);
   });
 
   await step("the kept connection reads, writes, exports and passes changes on, and the database rests again", async () => {

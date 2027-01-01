@@ -1,9 +1,17 @@
+using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
+using SQLitePCL;
 
 namespace TerraScale.Engine.Storage;
 
+public sealed partial class HotDatabaseCache
+{
+    internal ConcurrentQueue<string> LeftTransactions { get; } = new();
+}
+
 public sealed partial class DbLeaseSlot
 {
+    private readonly ConcurrentQueue<string> _leftTransactions;
     private readonly Lock _closingSpares = new();
     private bool _closesSpares;
     private bool _resting;
@@ -91,6 +99,14 @@ public sealed partial class DbLeaseSlot
             }
         }
 
+        if (kept is null
+            && SqliteAdapter.TryOpenHotRawLive(Path, Volatile.Read(ref _schemaVersion), out kept)
+            && raw.sqlite3_exec(kept.Handle, ReadCatalogSql) != raw.SQLITE_OK)
+        {
+            kept.Dispose();
+            kept = null;
+        }
+
         SqliteAdapter.ClearPool(Path);
         if (kept is { ForWrites: true })
         {
@@ -102,6 +118,17 @@ public sealed partial class DbLeaseSlot
         }
 
         Volatile.Write(ref _resting, true);
+    }
+
+    private bool EndsLeftTransaction(RawHotEntry entry)
+    {
+        if (raw.sqlite3_get_autocommit(entry.Handle) != 0)
+        {
+            return true;
+        }
+
+        _leftTransactions.Enqueue(DatabaseKey);
+        return raw.sqlite3_exec(entry.Handle, "ROLLBACK;") == raw.SQLITE_OK && raw.sqlite3_get_autocommit(entry.Handle) != 0;
     }
 
     private bool TryPopKeptWriter([NotNullWhen(true)] out RawHotEntry? entry)

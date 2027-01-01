@@ -248,7 +248,7 @@ public sealed partial class HotDatabaseCache
             evictedStart = evicted.Count;
             if (!_slots.TryGetValue(databaseKey, out slot!))
             {
-                slot = new DbLeaseSlot(databaseKey, path);
+                slot = new DbLeaseSlot(databaseKey, path, LeftTransactions);
                 if (_coldWriteEpochs.TryGetValue(databaseKey, out var priorEpoch) && priorEpoch > 0)
                 {
                     slot.SeedWriteEpoch(priorEpoch);

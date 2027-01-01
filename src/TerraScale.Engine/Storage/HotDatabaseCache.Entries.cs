@@ -109,8 +109,9 @@ public sealed partial class DbLeaseSlot
 
     internal readonly ConcurrentQueue<PendingGroupWrite> GroupWrites = new();
 
-    internal DbLeaseSlot(string databaseKey, string path)
+    internal DbLeaseSlot(string databaseKey, string path, ConcurrentQueue<string> leftTransactions)
     {
+        _leftTransactions = leftTransactions;
         _counters.LeaseState = NotHotBit;
         DatabaseKey = databaseKey;
         Path = path;
@@ -540,6 +541,7 @@ public sealed partial class DbLeaseSlot
         TouchWrite();
         var pooled = false;
         if (IsRawEntryReusableForReturn(entry)
+            && EndsLeftTransaction(entry)
             && State == HotState.Hot
             && (Volatile.Read(ref _counters.LeaseState) & NotHotBit) == 0)
         {
@@ -631,6 +633,7 @@ public sealed partial class DbLeaseSlot
     {
         var pooled = false;
         if (IsRawEntryReusableForReturn(entry)
+            && EndsLeftTransaction(entry)
             && State == HotState.Hot
             && (Volatile.Read(ref _counters.LeaseState) & NotHotBit) == 0)
         {

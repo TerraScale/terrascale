@@ -72,6 +72,11 @@ public sealed partial class WalCheckpointWorker(
 
     private async ValueTask RunAsync(bool truncate, CancellationToken cancellationToken)
     {
+        while (engine.TryTakeLeftTransaction(out var databaseKey))
+        {
+            LogLeftTransaction(logger, databaseKey);
+        }
+
         try
         {
             var report = await engine.CheckpointAllOpenDatabasesAsync(truncate, cancellationToken);
@@ -114,4 +119,7 @@ public sealed partial class WalCheckpointWorker(
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Closing the spare connections of quiet databases crashed")]
     private static partial void LogRestCrashed(ILogger logger, Exception exception);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "A connection of database {DatabaseKey} came back with an open transaction, which was rolled back")]
+    private static partial void LogLeftTransaction(ILogger logger, string databaseKey);
 }

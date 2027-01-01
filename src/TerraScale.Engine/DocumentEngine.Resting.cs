@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using SQLitePCL;
 using TerraScale.Engine.Storage;
 
@@ -5,6 +6,8 @@ namespace TerraScale.Engine;
 
 public sealed partial class DocumentEngine
 {
+    public bool TryTakeLeftTransaction([NotNullWhen(true)] out string? databaseKey) => _hot.LeftTransactions.TryDequeue(out databaseKey);
+
     public async ValueTask<int> RestQuietDatabasesAsync(TimeSpan quietFor, CancellationToken cancellationToken)
     {
         var quietSince = timeProvider.GetTimestamp() - (long)(quietFor.TotalSeconds * timeProvider.TimestampFrequency);
