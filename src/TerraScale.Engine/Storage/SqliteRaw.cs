@@ -247,11 +247,16 @@ internal sealed class RawHandleState(int cacheSizeKb, bool isPooled, bool isExcl
     public void DisposeAllStatements()
     {
         NativeDeadlineWatchdog.Unregister(this);
+        ForgetStatements();
+    }
+
+    public void ForgetStatements()
+    {
         PinnedStmt s0, s1, s2, s3, s4, m0, m1, m2, m3;
         Dictionary<string, PinnedStmt>? cols;
         lock (_lock)
         {
-            _disposed = true; _opLogGen++; _collectionGen++;
+            _opLogGen++; _collectionGen++;
             s0 = TakeOpLogSlot(ref _insertOpLog); s1 = TakeOpLogSlot(ref _upsertDocVersion);
             s2 = TakeOpLogSlot(ref _beginImmediate); s3 = TakeOpLogSlot(ref _commit); s4 = TakeOpLogSlot(ref _rollback);
             m0 = TakeSlot(ref _mruSql0, ref _mruStmt0); m1 = TakeSlot(ref _mruSql1, ref _mruStmt1);

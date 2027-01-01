@@ -175,7 +175,7 @@ public sealed partial class DbLeaseSlot
 
         if (!entry.ForWrites)
         {
-            entry.State.DisposeAllStatements();
+            entry.State.ForgetStatements();
             entry.ForWrites = SqliteAdapter.TryPrepareForWrites(entry.Handle);
         }
 

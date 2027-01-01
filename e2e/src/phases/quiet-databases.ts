@@ -5,12 +5,13 @@ import path from "node:path";
 import { arr, equal, obj, ok, str } from "../assert.ts";
 import { ClusterNode } from "../cluster.ts";
 import type { Context } from "../context.ts";
-import { expectJson, expectStatus, HttpClient } from "../http.ts";
+import { expectJson, expectStatus, HttpClient, type HttpResponse } from "../http.ts";
 import type { Step } from "../runner.ts";
 import { reservePorts, resolveDotnetRoot, resolveServerBinary, startLimitMs } from "../server.ts";
 
 const quietLimitMs = 30_000;
 const parallelReads = 12;
+const sentWithinMs = 2_000;
 
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -46,6 +47,8 @@ export async function quietDatabasesPhase(_ctx: Context, step: Step): Promise<vo
       TS_OIDC_ISSUER: "http://quiet-databases.test",
       TS_TENANCY_AUTHORITY_NODE: "gru-1",
       TS_REPLICATION_INTERVAL_MS: "250",
+      TS_S3_LOCAL_DIR: path.join(root, "objects"),
+      TS_TIERED_ENABLED: "true",
     };
     for (const [name, port, internalPort] of [["gru-1", p1, i1], ["gru-2", p2, i2]] as const) {
       const dataDir = path.join(root, name);
@@ -154,5 +157,24 @@ async function run(nodes: readonly ClusterNode[], step: Step): Promise<void> {
       equal(arr(found["items"], "items").length, 1, "the new index finds a document after the rest");
     }
     await until("the second server has every document", async () => (await h2.get(`${documents}/beside${written - 1}`, auth)).status === 200);
+  });
+
+  await step("a resting database that just got a change from the other server is sent to object storage at once, and reads and writes are answered meanwhile", async () => {
+    await quiet("before the change");
+    expectStatus(await h2.post(documents, { id: "before", title: "before object storage", count: 104 }, auth), 201, "write on the second server");
+    await until("the first server has the change", async () => (await h1.get(`${documents}/before`, auth)).status === 200);
+    const began = Date.now();
+    const timed = async (request: Promise<HttpResponse>): Promise<[number, number]> => [(await request).status, Date.now() - began];
+    const evict = async (): Promise<HttpResponse> => {
+      let answer = await h1.post(`${base}/evict`, {}, auth);
+      while (answer.status === 409 && Date.now() - began < sentWithinMs) answer = await h1.post(`${base}/evict`, {}, auth);
+      return answer;
+    };
+    const sent = timed(evict());
+    await delay(20);
+    const answers = await Promise.all([sent, timed(h1.get(`${documents}/before`, auth)), timed(h1.post(documents, { id: "meanwhile", title: "written meanwhile", count: 105 }, auth))]);
+    equal(answers.map(([status]) => status), [200, 200, 201], "object storage, read and write");
+    ok(answers.every(([, ms]) => ms < sentWithinMs), `all within ${sentWithinMs} ms: ${answers.map(([, ms]) => ms).join(", ")}`);
+    expectStatus(await h1.get(`${documents}/meanwhile`, auth), 200, "the write is kept");
   });
 }
