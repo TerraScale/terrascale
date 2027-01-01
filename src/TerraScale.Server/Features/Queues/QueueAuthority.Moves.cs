@@ -258,6 +258,24 @@ public sealed partial class QueueAuthority
         finally { ReleaseMoveGate(dbKey, gate); }
     }
 
+    internal bool IsOperationStillValid(string dbKey, long expectedGen, long expectedTerm)
+    {
+        if (_nats is null) { return !_discovery.IsConfigured; }
+        if (dbKey.Length == 0 || Volatile.Read(ref _stopping) != 0) { return false; }
+        if (_strong.FindLocal(dbKey) is { } strong) { return strong is { Serving: true, DeliversQueues: true }; }
+        if (!HasCommitLease(out var generation) || generation != expectedGen
+            || !_dbOwners.TryGetValue(dbKey, out var cached)
+            || cached.Payload.Term != expectedTerm || cached.Payload.Owner != _config.Node)
+        {
+            return false;
+        }
+        var canFinish = QueueOwnerEncoding.IsServing(cached.Payload)
+            ? cached.LocalLeaseGeneration == expectedGen
+            : cached.Payload.State == QueueOwnerStates.Moving
+                && cached.Payload.LeaseId == Volatile.Read(ref _leaseId);
+        return canFinish && HasCommitLease(out var confirmed) && confirmed == expectedGen;
+    }
+
     private async Task<QueueOwnerPayload?> DriveMovingAsOldOwnerAsync(string dbKey, CachedOwner current)
     {
         var payload = current.Payload;

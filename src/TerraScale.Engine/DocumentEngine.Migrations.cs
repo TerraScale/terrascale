@@ -241,65 +241,15 @@ public sealed partial class DocumentEngine
         };
     }
 
-    private static async ValueTask<StorageFailure?> RelinkFtsRowidsAsync(SqliteConnection conn, CancellationToken cancellationToken)
+    private static ValueTask<StorageFailure?> RelinkFtsRowidsAsync(SqliteConnection conn, CancellationToken cancellationToken) =>
+        RepairSearchIndexesAsync(conn, FtsRowidLinkedMetaKey, cancellationToken);
+
+    private static ValueTask<StorageFailure?> RepairSetNullIndexesAsync(SqliteConnection conn, CancellationToken cancellationToken) =>
+        RepairSearchIndexesAsync(conn, SetNullRepairedMetaKey, cancellationToken);
+
+    private static async ValueTask<StorageFailure?> RepairSearchIndexesAsync(SqliteConnection conn, string markerKey, CancellationToken cancellationToken)
     {
-        var marker = await ReadMetaLongAsync(conn, null, FtsRowidLinkedMetaKey, cancellationToken).ConfigureAwait(false);
-        var linked = marker switch
-        {
-            long value => value == 1,
-            StorageFailure => false,
-        };
-        if (linked)
-        {
-            return null;
-        }
-
-        var names = await SqliteAdapter.QueryAsync(conn, transaction: null, "SELECT name FROM _ts_collections;", [], static reader => reader.GetString(0), cancellationToken).ConfigureAwait(false);
-        var collections = names switch
-        {
-            IReadOnlyList<string> found => found,
-            SqliteBusy => null,
-            SqliteStorageFailure => null,
-        };
-        if (collections is null)
-        {
-            return new StorageFailure("Collection catalog could not be read for the FTS rowid migration.");
-        }
-
-        await using var tx = conn.BeginTransaction();
-        for (var i = 0; i < collections.Count; i++)
-        {
-            if (!Identifiers.IsValidName(collections[i]))
-            {
-                continue;
-            }
-
-            var relinked = await SqliteAdapter.ExecuteAsync(conn, tx, BuildFtsRelinkSql(collections[i]), [], cancellationToken).ConfigureAwait(false);
-            if (MapReplicationWriteFailure(relinked) is { } failure)
-            {
-                await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
-                return failure;
-            }
-        }
-
-        var stamped = await SqliteAdapter.ExecuteAsync(
-            conn,
-            tx,
-            "INSERT INTO _ts_meta (key, value) VALUES (@key, '1') ON CONFLICT(key) DO UPDATE SET value = excluded.value;",
-            [("@key", FtsRowidLinkedMetaKey)],
-            cancellationToken).ConfigureAwait(false);
-        if (MapReplicationWriteFailure(stamped) is { } stampFailure)
-        {
-            await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
-            return stampFailure;
-        }
-
-        return MapReplicationWriteFailure(await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false));
-    }
-
-    private static async ValueTask<StorageFailure?> RepairSetNullIndexesAsync(SqliteConnection conn, CancellationToken cancellationToken)
-    {
-        var marker = await ReadMetaLongAsync(conn, null, SetNullRepairedMetaKey, cancellationToken).ConfigureAwait(false);
+        var marker = await ReadMetaLongAsync(conn, null, markerKey, cancellationToken).ConfigureAwait(false);
         if (marker is StorageFailure readFailure) { return readFailure; }
         if (marker is long value && value == 1) { return null; }
         if (!SqliteAdapter.TryBeginImmediate(conn, out var opened, out var refused)) { return refused; }
@@ -308,29 +258,13 @@ public sealed partial class DocumentEngine
         var loaded = await LoadCatalogSnapshotAsync(conn, tx, cancellationToken).ConfigureAwait(false);
         var failure = loaded switch
         {
-            Dictionary<string, Schema.CollectionDefinition> schemas =>
-                MapReplicationWriteFailure(await FtsIndex.RepairSetNullAsync(conn, tx, schemas.Values, cancellationToken).ConfigureAwait(false)),
+            Dictionary<string, CollectionDefinition> schemas =>
+                MapReplicationWriteFailure(await FtsIndex.RepairAsync(conn, tx, schemas.Values, markerKey == FtsRowidLinkedMetaKey, cancellationToken).ConfigureAwait(false)),
             StorageFailure f => f,
         };
         if (failure is { } failed) { return failed; }
 
-        var stamped = await WriteMetaAsync(conn, tx, SetNullRepairedMetaKey, "1", cancellationToken).ConfigureAwait(false);
+        var stamped = await WriteMetaAsync(conn, tx, markerKey, "1", cancellationToken).ConfigureAwait(false);
         return MapReplicationWriteFailure(stamped) ?? MapReplicationWriteFailure(await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false));
-    }
-
-    private static string BuildFtsRelinkSql(string collection)
-    {
-        var table = Identifiers.Quote(Identifiers.CollectionTable(collection));
-        var fts = Identifiers.Quote(Identifiers.FtsTable(collection));
-        var relink = Identifiers.Quote($"{Identifiers.FtsTable(collection)}__relink");
-        return $"""
-            {SchemaCompiler.BuildCreateFtsSql(collection)}
-            DROP TABLE IF EXISTS {relink};
-            CREATE VIRTUAL TABLE {relink} USING fts5(doc_id UNINDEXED, content);
-            INSERT INTO {relink} (rowid, doc_id, content)
-                SELECT t.rowid, f.doc_id, f.content FROM {fts} f INNER JOIN {table} t ON t.id = f.doc_id GROUP BY t.rowid;
-            DROP TABLE {fts};
-            ALTER TABLE {relink} RENAME TO {Identifiers.FtsTable(collection)};
-            """;
     }
 }

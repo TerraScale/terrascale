@@ -149,10 +149,11 @@ internal static class FtsIndex
         }
     }
 
-    internal static async ValueTask<SqliteWriteOutcome> RepairSetNullAsync(
+    internal static async ValueTask<SqliteWriteOutcome> RepairAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
         IEnumerable<CollectionDefinition> schemas,
+        bool rebuildAll,
         CancellationToken cancellationToken)
     {
         foreach (var schema in schemas)
@@ -162,21 +163,29 @@ internal static class FtsIndex
             {
                 return new SqliteStorageFailure("Invalid collection metadata during search index repair.");
             }
-            if (!schema.Fields.Any(DeleteChildEdge.RefreshesSearch)) { continue; }
-            var repaired = await ReindexRowsAsync(conn, tx, schema, cancellationToken, repairSetNull: true).ConfigureAwait(false);
+            if (!rebuildAll && !schema.Fields.Any(DeleteChildEdge.RefreshesSearch)) { continue; }
+            var repaired = rebuildAll
+                ? await ReindexAsync(conn, tx, schema, cancellationToken).ConfigureAwait(false)
+                : await ReindexRowsAsync(conn, tx, schema, cancellationToken, repairSetNull: true).ConfigureAwait(false);
             if (repaired is not int) { return repaired; }
         }
         return 0;
     }
 
-    public static ValueTask<SqliteWriteOutcome> ReindexAsync(
+    public static async ValueTask<SqliteWriteOutcome> ReindexAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
         CollectionDefinition schema,
-        CancellationToken cancellationToken) =>
-        ReindexRowsAsync(conn, tx, schema, cancellationToken);
+        CancellationToken cancellationToken)
+    {
+        var recreate = $"{SchemaCompiler.BuildDropFtsSql(schema.Name)} {SchemaCompiler.BuildCreateFtsSql(schema.Name)}";
+        var reset = await SqliteAdapter.ExecuteAsync(conn, tx, recreate, [], cancellationToken).ConfigureAwait(false);
+        if (reset is not int) { return reset; }
+        if (schema.Mode == CollectionMode.Schema && !schema.Fields.Any(static field => field.Searchable)) { return 0; }
+        return await ReindexRowsAsync(conn, tx, schema, cancellationToken).ConfigureAwait(false);
+    }
 
-    private readonly record struct ReindexRow(long Rowid, string Id, string? Content);
+    private readonly record struct ReindexRow(long Rowid, string Id, string Content);
 
     private static async ValueTask<SqliteWriteOutcome> ReindexRowsAsync(
         SqliteConnection conn,
@@ -196,8 +205,6 @@ internal static class FtsIndex
             var nullable = schema.Fields.Where(DeleteChildEdge.RefreshesSearch)
                 .Select(static field => $"t0.{Identifiers.Quote(Identifiers.FieldColumn(field.Name))} IS NULL");
             filter += $" AND ({string.Join(" OR ", nullable)})";
-            var fts = Identifiers.Quote(Identifiers.FtsTable(schema.Name));
-            source = $"{selectCols}, t0.rowid, f.content FROM {table} t0 LEFT JOIN {fts} f ON f.rowid = t0.rowid AND f.doc_id = t0.id";
         }
 
         var sql = $"SELECT {source} WHERE {filter} ORDER BY t0.rowid ASC LIMIT @limit;";
@@ -216,10 +223,7 @@ internal static class FtsIndex
                 {
                     var doc = DocumentCodec.ReadRow(schema, reader);
                     var text = DocumentCodec.ComputeSearchText(schema, doc.Data);
-                    var unchanged = repairSetNull && (reader.IsDBNull(rowidOrdinal + 1)
-                        ? text.Length == 0
-                        : text == reader.GetString(rowidOrdinal + 1));
-                    return new ReindexRow(reader.GetInt64(rowidOrdinal), doc.Id, unchanged ? null : text);
+                    return new ReindexRow(reader.GetInt64(rowidOrdinal), doc.Id, text);
                 },
                 cancellationToken).ConfigureAwait(false);
             var rows = batch switch
@@ -242,7 +246,6 @@ internal static class FtsIndex
             {
                 var row = rows[i];
                 after = row.Rowid;
-                if (row.Content is null) { continue; }
                 var written = await WriteRowAsync(
                     conn,
                     tx,
@@ -250,7 +253,7 @@ internal static class FtsIndex
                     row.Rowid,
                     row.Id,
                     row.Content,
-                    freshInsert: false,
+                    freshInsert: rowids is null && !repairSetNull,
                     cancellationToken).ConfigureAwait(false);
                 if (written is not int)
                 {

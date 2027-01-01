@@ -109,7 +109,13 @@ export async function enginePhase(ctx: Context, step: Step): Promise<void> {
       "dangling fk code",
     );
     equal(expectJson(await del("/collections/users/documents/u1"), 409, "restrict delete u1")["code"], "foreign_key_violation", "restrict code");
+    const searchIds = async (query: string) => toItems(expectJson(await post("/collections/posts/search", { query }), 200, "search posts"), "posts").map((doc) => doc.id);
+    equal(await searchIds("Hybrid"), ["p2"], "original title is searchable");
+    expectJson(await http.send("PATCH", `${base}/collections/posts/documents/p2`, { token, json: { title: "Replaced title" } }), 200, "rename p2");
+    equal(await searchIds("Hybrid"), [], "replaced terms are gone");
+    equal(await searchIds("Replaced"), ["p2"], "replacement is searchable");
     expectJson(await del("/collections/posts/documents/p2"), 200, "cascade delete p2");
+    equal(await searchIds("Replaced"), [], "deleted terms are gone");
     equal(expectJson(await get("/collections/comments/documents/c1"), 404, "c1 cascaded")["code"], "document_not_found", "c1 cascaded");
   });
 

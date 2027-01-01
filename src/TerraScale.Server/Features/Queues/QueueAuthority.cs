@@ -189,16 +189,6 @@ public sealed partial class QueueAuthority : IHostedLifecycleService, IDisposabl
         return new QueueOpHandle(this, dbKey, gen, term, Allowed: true);
     }
 
-    internal bool IsOperationStillValid(string dbKey, long expectedGen, long expectedTerm)
-    {
-        if (_nats is null) { return !_discovery.IsConfigured; }
-        if (dbKey.Length == 0 || Volatile.Read(ref _stopping) != 0) { return false; }
-        if (_strong.FindLocal(dbKey) is { } strong) { return strong is { Serving: true, DeliversQueues: true }; }
-        return IsDbOwnedWithActiveLease(dbKey, out var actualGen, out var actualTerm, requireNotDraining: false)
-            && actualGen == expectedGen
-            && actualTerm == expectedTerm;
-    }
-
     private bool IsQueueCommitAllowed(string databaseKey)
     {
         _ = databaseKey;
