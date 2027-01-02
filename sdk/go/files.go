@@ -142,10 +142,20 @@ type HeadObjectOptions struct {
 type FilesClient struct {
 	t         *transport
 	projectID string
+	tenantID  string
 }
 
 func (c *Client) Files(projectID string) *FilesClient {
 	return &FilesClient{t: c.t, projectID: projectID}
+}
+
+func (f *FilesClient) ForTenant(tenantID string) (*FilesClient, error) {
+	if !isTenantID(tenantID) {
+		return nil, validationError("Tenant ID must be 32 lowercase hexadecimal characters.")
+	}
+	scoped := *f
+	scoped.tenantID = tenantID
+	return &scoped, nil
 }
 
 func (f *FilesClient) ProjectID() string {
@@ -161,7 +171,10 @@ func (f *FilesClient) Bucket(name string) *BucketHandle {
 }
 
 func (f *FilesClient) bucketsPath(rest ...string) (string, error) {
-	segments := make([]string, 0, len(rest)+1)
+	segments := make([]string, 0, len(rest)+3)
+	if f.tenantID != "" {
+		segments = append(segments, "tenants", f.tenantID)
+	}
 	segments = append(segments, "buckets")
 	segments = append(segments, rest...)
 	return scopedPath(f.projectID, segments...)

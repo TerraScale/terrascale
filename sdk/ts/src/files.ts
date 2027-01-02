@@ -11,7 +11,7 @@ import {
 } from './http.js';
 import { headerPairs, withRedactedHeaders } from './http-errors.js';
 import { pageQuery, unwrapPage, type PageOptions } from './pagination.js';
-import { fail, ok, type SdkResult } from './result.js';
+import { createSdkError, fail, ok, type SdkResult } from './result.js';
 import type { BucketInfo, DeletedResponse, ObjectInfo } from './types.js';
 import type { Page } from './types-account.js';
 import type { ObjectMetadata } from './types-data.js';
@@ -239,10 +239,16 @@ export class BucketHandle {
 export class FilesClient {
   readonly projectId: string;
   readonly #transport: Transport;
+  readonly #tenantId: string | undefined;
 
-  constructor(transport: Transport, projectId?: string) {
+  constructor(transport: Transport, projectId?: string, tenantId?: string) {
     this.#transport = transport;
     this.projectId = projectId ?? '';
+    this.#tenantId = tenantId;
+  }
+
+  forTenant(tenantId: string): FilesClient {
+    return new FilesClient(this.#transport, this.projectId, tenantId ?? '');
   }
 
   bucket(name: string): BucketHandle {
@@ -379,7 +385,13 @@ export class FilesClient {
   }
 
   #bucketsPath(...rest: readonly string[]): RequestPath {
-    return scopedPath(this.projectId, 'buckets', ...rest);
+    if (this.#tenantId === undefined) {
+      return scopedPath(this.projectId, 'buckets', ...rest);
+    }
+    if (typeof this.#tenantId !== 'string' || !/^[0-9a-f]{32}$/.test(this.#tenantId)) {
+      return { invalid: createSdkError('invalid', 'validation_error', 'tenantId must be 32 lowercase hexadecimal characters.') };
+    }
+    return scopedPath(this.projectId, 'tenants', this.#tenantId, 'buckets', ...rest);
   }
 
   #objectPath(bucket: string, key: string): RequestPath {

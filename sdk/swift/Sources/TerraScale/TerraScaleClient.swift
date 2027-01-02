@@ -105,6 +105,19 @@ public struct TerraScaleClient: Sendable, CustomStringConvertible {
         )
     }
 
+    public func files(projectId: String? = nil) -> FilesClient {
+        FilesClient(transport: transport, projectId: projectId, tenantId: nil)
+    }
+
+    public func ensureTenant(
+        type: String, externalId: String, displayName: String, attributes: [String: String]? = nil,
+        projectId: String? = nil, options: RequestOptions? = nil
+    ) async throws -> TenantInfo {
+        try await files(projectId: projectId).ensureTenant(
+            type: type, externalId: externalId, displayName: displayName, attributes: attributes, options: options
+        )
+    }
+
     public func db(_ database: String, projectId: String? = nil) -> DatabaseClient {
         DatabaseClient(transport: transport, projectId: projectId, name: database)
     }

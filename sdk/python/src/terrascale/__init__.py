@@ -1,3 +1,4 @@
+from .files import AsyncFilesClient, BucketInfo, DownloadedObject, FilesClient, FilesPage, ObjectInfo, TenantInfo
 from .cache import (
     AFFINITY_HEADER,
     BOOKMARK_HEADER,
@@ -135,6 +136,13 @@ from .vector_search import (
 )
 
 __all__ = [
+    "AsyncFilesClient",
+    "BucketInfo",
+    "DownloadedObject",
+    "FilesClient",
+    "FilesPage",
+    "ObjectInfo",
+    "TenantInfo",
     "AFFINITY_HEADER",
     "BOOKMARK_HEADER",
     "CODE_LEASE_LOST",

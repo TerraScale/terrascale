@@ -162,6 +162,11 @@ async function run(servers: TenantServers, step: Step): Promise<void> {
     const again = await project.create(europe, "acme");
     ok(again !== acme, "the name has a new ID");
     await servers.everywhere("the new tenant is known", answers(200, (http) => project.read(http, again)));
+    const buckets = `${base()}/tenants/${again}/buckets`;
+    const credentials = { token: project.token };
+    expectJson(await europe.post(buckets, { name: "receipts" }, credentials), 201, "create a tenant bucket through fra-1");
+    equal(codeOf(await project.remove(neighbour, again), 409, "delete from gru-2"), "tenant_has_buckets", "the authority sees the new bucket immediately");
+    expectJson(await deciding.delete(`${buckets}/receipts`, credentials), 200, "delete the bucket on the deciding node");
     expectJson(await project.remove(europe, again), 200, "clean up");
   });
 

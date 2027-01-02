@@ -346,7 +346,7 @@ public sealed partial class FileCatalogStore
                 await using var reader = await cmd.ExecuteReaderAsync(ct);
                 if (!await reader.ReadAsync(ct))
                 {
-                    return new FileCatalogNotFound($"Bucket '{bucketName}' not found.");
+                    return new FileCatalogNotFound($"Bucket '{LogicalBucketName(bucketName)}' not found.");
                 }
 
                 var bucket = new FileBucketRecord(

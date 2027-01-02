@@ -47,6 +47,22 @@ public static class ProjectAccessPolicy
 
     private static readonly ProjectAccessRule Unlisted = new(string.Empty, string.Empty, Owner, ApiKeyScopes.All);
 
+    private const string TenantPrefix = "/tenants/{tenantId}";
+
+    private static readonly ProjectAccessRule[] FileRules =
+    [
+        new(Get, "/buckets", Viewer, ApiKeyScopes.FilesRead),
+        new(Post, "/buckets", Member, ApiKeyScopes.FilesAdmin),
+        new(Delete, Bucket, Member, ApiKeyScopes.FilesAdmin),
+        new(Get, Bucket + "/objects", Viewer, ApiKeyScopes.FilesRead),
+        new(Get, Bucket + "/objects/{*key}", Viewer, ApiKeyScopes.FilesRead),
+        new(Head, Bucket + "/objects/{*key}", Viewer, ApiKeyScopes.FilesRead),
+        new(Put, Bucket + "/objects/{*key}", Member, ApiKeyScopes.FilesWrite),
+        new(Delete, Bucket + "/objects/{*key}", Member, ApiKeyScopes.FilesWrite),
+        new(Post, Bucket + "/links", Member, ApiKeyScopes.FilesRead, ApiKeyScopes.FilesWrite),
+        new(Post, Bucket + "/copy", Member, ApiKeyScopes.FilesRead | ApiKeyScopes.FilesWrite),
+    ];
+
     public static IReadOnlyList<ProjectAccessRule> Table { get; } =
     [
         new(Get, "", Viewer, ApiKeyScopes.MetricsRead),
@@ -393,16 +409,8 @@ public static class ProjectAccessPolicy
         new(Post, Collection + "/bulk/insert", Member, ApiKeyScopes.DbWrite),
         new(Post, Collection + "/bulk/update", Member, ApiKeyScopes.DbWrite),
         new(Post, Collection + "/bulk/delete", Member, ApiKeyScopes.DbWrite),
-        new(Get, "/buckets", Viewer, ApiKeyScopes.FilesRead),
-        new(Post, "/buckets", Member, ApiKeyScopes.FilesAdmin),
-        new(Delete, Bucket, Member, ApiKeyScopes.FilesAdmin),
-        new(Get, Bucket + "/objects", Viewer, ApiKeyScopes.FilesRead),
-        new(Get, Bucket + "/objects/{*key}", Viewer, ApiKeyScopes.FilesRead),
-        new(Head, Bucket + "/objects/{*key}", Viewer, ApiKeyScopes.FilesRead),
-        new(Put, Bucket + "/objects/{*key}", Member, ApiKeyScopes.FilesWrite),
-        new(Delete, Bucket + "/objects/{*key}", Member, ApiKeyScopes.FilesWrite),
-        new(Post, Bucket + "/links", Member, ApiKeyScopes.FilesRead, ApiKeyScopes.FilesWrite),
-        new(Post, Bucket + "/copy", Member, ApiKeyScopes.FilesRead | ApiKeyScopes.FilesWrite),
+        .. FileRules,
+        .. FileRules.Select(static rule => rule with { Route = TenantPrefix + rule.Route, MinimumRole = Admin }),
         new(Get, "/webhooks", Admin, ApiKeyScopes.WebhooksManage),
         new(Post, "/webhooks", Admin, ApiKeyScopes.WebhooksManage),
         new(Get, Webhook, Admin, ApiKeyScopes.WebhooksManage),

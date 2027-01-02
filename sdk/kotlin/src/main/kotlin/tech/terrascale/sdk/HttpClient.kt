@@ -72,8 +72,8 @@ internal fun defaultOkHttpClient(): OkHttpClient {
         .build()
 }
 
-private class SentOnceBytesBody(private val bytes: ByteArray) : RequestBody() {
-    override fun contentType() = JSON_MEDIA_TYPE
+private class SentOnceBytesBody(private val bytes: ByteArray, private val hasContentType: Boolean) : RequestBody() {
+    override fun contentType() = if (hasContentType) null else JSON_MEDIA_TYPE
 
     override fun contentLength() = bytes.size.toLong()
 
@@ -289,13 +289,14 @@ class OkHttpTerraScaleClient(
         headers: Map<String, String>,
         bodyBytes: ByteArray?,
         timeoutMs: Long?,
+        download: Boolean = false,
     ): FastHttpResponse {
         val requestBuilder = Request.Builder().url(url)
         for ((name, value) in headers) {
             requestBuilder.header(name, value)
         }
         val body = when {
-            bodyBytes != null -> SentOnceBytesBody(bodyBytes)
+            bodyBytes != null -> SentOnceBytesBody(bodyBytes, hasHeader(headers, "content-type"))
             method == "GET" || method == "HEAD" -> null
             else -> EMPTY_SENT_ONCE
         }
@@ -323,7 +324,7 @@ class OkHttpTerraScaleClient(
                         try {
                             response.use { res ->
                                 val code = res.code
-                                val needAllHeaders = code !in 200..299 && code != 304
+                                val needAllHeaders = download || code !in 200..299 && code != 304
                                 val bytes = res.body?.bytes() ?: ByteArray(0)
                                 val result = FastHttpResponse(
                                     statusCode = code,
@@ -361,7 +362,7 @@ class OkHttpTerraScaleClient(
             requestBuilder.header(name, value)
         }
         val body = when {
-            bodyBytes != null -> SentOnceBytesBody(bodyBytes)
+            bodyBytes != null -> SentOnceBytesBody(bodyBytes, hasHeader(headers, "content-type"))
             method == "GET" || method == "HEAD" -> null
             else -> EMPTY_SENT_ONCE
         }

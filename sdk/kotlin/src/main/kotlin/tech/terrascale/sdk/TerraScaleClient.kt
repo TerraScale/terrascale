@@ -66,6 +66,18 @@ class TerraScaleClient private constructor(
         return TerraScaleClient(transport.withHeaders(headers))
     }
 
+    fun files(projectId: String? = null, filesUrl: String? = null): FilesClient =
+        FilesClient(transport, projectId, resolveFilesUrl(url, filesUrl))
+
+    suspend fun ensureTenant(
+        type: String,
+        externalId: String,
+        displayName: String,
+        attributes: Map<String, String>? = null,
+        projectId: String? = null,
+        options: RequestOptions? = null,
+    ): TenantInfo = ensureTenantRequest(transport, type, externalId, displayName, attributes, projectId, options)
+
     fun db(database: String, projectId: String? = null): DatabaseClient {
         return DatabaseClient(
             transport = transport,

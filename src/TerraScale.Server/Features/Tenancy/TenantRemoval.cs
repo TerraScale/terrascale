@@ -1,5 +1,6 @@
 using System.Globalization;
 using TerraScale.Endpoints;
+using TerraScale.Server.Features.Files.Catalog;
 using TerraScale.Server.Features.Projects.Audit;
 using TerraScale.Server.Infrastructure;
 
@@ -7,8 +8,11 @@ namespace TerraScale.Server.Features.Tenancy;
 
 public sealed record TenantRemoved(string TenantId);
 
+public sealed record TenantHasBuckets;
+
 public readonly union TenantRemovalOutcome(
     TenantRemoved,
+    TenantHasBuckets,
     TenantDatabaseNames,
     SystemNotFound,
     SystemStorageError,
@@ -16,6 +20,8 @@ public readonly union TenantRemovalOutcome(
 
 public sealed class TenantRemoval(
     SystemStore systemStore,
+    FileCatalogStore catalog,
+    TenantCatalog tenants,
     ServerConfig config,
     TenantAuthority authority,
     TenantAuthorityClient authorityClient,
@@ -47,12 +53,22 @@ public sealed class TenantRemoval(
         CancellationToken cancellationToken)
     {
         using var gate = await systemStore.AcquireProjectDatabasesGateAsync(project.Id, cancellationToken);
+        if (await tenants.FileCatalogRefusalAsync(cancellationToken) is { } refusal)
+        {
+            return refusal;
+        }
+
         return await systemStore.ListTenantDatabaseNamesAsync(project.Id, tenantId, cancellationToken) switch
         {
             TenantDatabaseNames { Total: > 0 } remaining => remaining,
             TenantDatabaseNames => await systemStore.GetTenantAsync(project.Id, tenantId, cancellationToken) switch
             {
-                TenantInfo tenant => await RemoveEmptyAsync(tenant, actor),
+                TenantInfo tenant => await catalog.ListBucketsAsync(project.Id, 1, null, cancellationToken, tenant.Id) switch
+                {
+                    FileBucketListPage { Items.Count: > 0 } => new TenantHasBuckets(),
+                    FileBucketListPage => await RemoveEmptyAsync(tenant, actor),
+                    FileCatalogStorageError error => new SystemStorageError(error.Message),
+                },
                 SystemNotFound notFound => notFound,
                 SystemStorageError error => error,
             },
@@ -94,7 +110,7 @@ public sealed class DeleteTenantEndpoint(RequestAuth auth, TenantRemoval removal
         AuthenticateInHandler();
         Tags("Tenancy");
         Summary("Delete tenant");
-        Description("Permanently deletes a tenant that has no databases. This cannot be undone. While the tenant still has databases the answer is 409 tenant_has_databases with their names in databases (at most 100, the message has the total) and nothing changes; delete them first. API keys that reach only this tenant are revoked, other keys lose it from their list, and its tenant tokens stop working. App users and their accounts stay. The type and external ID are free at once: ensuring them again creates a new tenant with another ID. Repeating the call answers 404 tenant_not_found, so a repeat after a lost answer is safe. Requires a project admin session, or an API key with tenancy:manage for all tenants; a key limited to chosen tenants answers 403.");
+        Description("Permanently deletes a tenant that has no databases or buckets. This cannot be undone. While the tenant still has databases the answer is 409 tenant_has_databases with their names in databases (at most 100, the message has the total) and nothing changes; delete them first. Remaining buckets return 409 tenant_has_buckets. API keys that reach only this tenant are revoked, other keys lose it from their list, and its tenant tokens stop working. App users and their accounts stay. The type and external ID are free at once: ensuring them again creates a new tenant with another ID. Repeating the call answers 404 tenant_not_found, so a repeat after a lost answer is safe. Requires a project admin session, or an API key with tenancy:manage for all tenants; a key limited to chosen tenants answers 403.");
         Produces<DeletedResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status403Forbidden);
         Produces<ApiError>(StatusCodes.Status404NotFound);
@@ -116,6 +132,7 @@ public sealed class DeleteTenantEndpoint(RequestAuth auth, TenantRemoval removal
                     cancellationToken) switch
             {
                 TenantRemoved removed => TenancyHttp.Ok(new DeletedResponse(removed.TenantId)),
+                TenantHasBuckets => RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "tenant_has_buckets", "Delete the tenant's buckets before deleting the tenant."),
                 TenantDatabaseNames remaining => TenancyHttp.HasDatabases(remaining),
                 SystemNotFound notFound => TenancyHttp.NotFound(notFound),
                 SystemStorageError error => TenancyHttp.Storage(error),

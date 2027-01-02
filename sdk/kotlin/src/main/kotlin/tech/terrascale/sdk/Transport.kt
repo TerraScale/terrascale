@@ -211,6 +211,27 @@ internal class TerraScaleTransport private constructor(
         encodedQuery: String? = if (query.isEmpty()) null else encodeQueryString(query),
         precomputedScope: String? = null,
         precomputedInferred: Boolean? = null,
+        requestBaseUrl: String = baseUrl,
+    ): R = sendBytes(
+        method, path, requestBaseUrl, options, encodedQuery, bodyBytes, idempotent,
+        expectedRevision, precomputedScope, precomputedInferred,
+    ) { response ->
+        decodeJsonResponse(response.bodyBytes.toString(StandardCharsets.UTF_8), response.statusCode, deserializer)
+    }
+
+    internal suspend fun <R> sendBytes(
+        method: String,
+        path: String,
+        requestBaseUrl: String,
+        options: RequestOptions?,
+        encodedQuery: String? = null,
+        bodyBytes: ByteArray? = null,
+        idempotent: Boolean? = null,
+        expectedRevision: Long? = null,
+        precomputedScope: String? = null,
+        precomputedInferred: Boolean? = null,
+        download: Boolean = false,
+        decode: (FastHttpResponse) -> R,
     ): R {
         val extraHeaders = options?.headers
         val hasExtra = !extraHeaders.isNullOrEmpty()
@@ -221,7 +242,9 @@ internal class TerraScaleTransport private constructor(
         val hasBookmarkHeader = if (hasExtra) hasHeader(requestHeaders, BOOKMARK_HEADER) else hasDefaultBookmark
         val scope = precomputedScope ?: bookmarkScope(path)
         val inferredProject = precomputedInferred ?: isInferredProjectPath(path)
-        val isIdempotent = idempotent ?: (method == "GET" || method == "HEAD")
+        val conditionalPut = method == "PUT" &&
+            (hasHeader(requestHeaders, "if-match") || hasHeader(requestHeaders, "if-none-match"))
+        val isIdempotent = !conditionalPut && (idempotent ?: (method == "GET" || method == "HEAD"))
         val resolvedMaxAttempts = (options?.maxAttempts ?: maxAttempts).coerceAtLeast(1)
         val effectiveTimeoutMs = options?.timeoutMs ?: timeoutMs
         val deadlineMs = if (effectiveTimeoutMs != null && effectiveTimeoutMs > 0L) {
@@ -263,7 +286,7 @@ internal class TerraScaleTransport private constructor(
                     }
                 }
             }
-            val url = buildRequestUrl(baseUrl, attemptPath, encodedQuery)
+            val url = buildRequestUrl(requestBaseUrl, attemptPath, encodedQuery)
             val resolvedAuthHeader: String?
             val bearer: String?
             val fromProvider: Boolean
@@ -315,6 +338,7 @@ internal class TerraScaleTransport private constructor(
 
             try {
                 val fast = executeOnceFast(
+                    download = download,
                     method = method,
                     url = url,
                     headers = outgoingHeaders,
@@ -349,10 +373,10 @@ internal class TerraScaleTransport private constructor(
                         }
                     }
                 }
-                val text = if (fast.bodyBytes.isEmpty()) "" else String(fast.bodyBytes, StandardCharsets.UTF_8)
-                if (fast.statusCode in 200..299) {
-                    return decodeJsonResponse(text, fast.statusCode, deserializer)
+                if (fast.statusCode in 200..299 || (download && fast.statusCode == 304)) {
+                    return decode(fast)
                 }
+                val text = fast.bodyBytes.toString(StandardCharsets.UTF_8)
                 throw parseHttpError(
                     status = fast.statusCode,
                     reasonPhrase = fast.reasonPhrase,
@@ -607,6 +631,7 @@ internal class TerraScaleTransport private constructor(
     }
 
     private suspend fun executeOnceFast(
+        download: Boolean,
         method: String,
         url: String,
         headers: Map<String, String>,
@@ -616,7 +641,7 @@ internal class TerraScaleTransport private constructor(
     ): FastHttpResponse {
         return try {
             if (okHttpClient != null) {
-                return okHttpClient.executeFast(method, url, headers, bodyBytes, remainingMs)
+                return okHttpClient.executeFast(method, url, headers, bodyBytes, remainingMs, download)
             }
             val response = httpClient.execute(method, url, headers, bodyBytes, remainingMs)
             FastHttpResponse(

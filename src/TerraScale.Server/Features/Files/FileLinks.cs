@@ -18,7 +18,8 @@ public sealed record FileLinkClaims(
     [property: JsonPropertyName("a")] string KeyId,
     [property: JsonPropertyName("t")] string? ContentType = null,
     [property: JsonPropertyName("n")] long? MaxBytes = null,
-    [property: JsonPropertyName("o")] bool CreateOnly = false)
+    [property: JsonPropertyName("o")] bool CreateOnly = false,
+    [property: JsonPropertyName("tid")] string? TenantId = null)
 {
     [JsonIgnore]
     public ApiKeyScopes Scope => HttpMethods.IsPut(Method) ? ApiKeyScopes.FilesWrite : ApiKeyScopes.FilesRead;
@@ -90,7 +91,9 @@ public sealed class FileLinks(CryptoService crypto, TimeProvider timeProvider)
 
         var method = context.Request.Method;
         var methodMatches = HttpMethods.Equals(method, claims.Method) || (HttpMethods.IsHead(method) && HttpMethods.IsGet(claims.Method));
-        if (!methodMatches || !Matches(context, "projectId", claims.ProjectId) || !Matches(context, "bucket", claims.Bucket) || !Matches(context, "key", claims.Key))
+        if (!methodMatches || !Matches(context, "projectId", claims.ProjectId)
+            || !Matches(context, "tenantId", claims.TenantId)
+            || !Matches(context, "bucket", claims.Bucket) || !Matches(context, "key", claims.Key))
         {
             return new FileLinkRefused("link_mismatch", "This link is for another method, bucket or object.");
         }
@@ -105,7 +108,7 @@ public sealed class FileLinks(CryptoService crypto, TimeProvider timeProvider)
         return context.Items.TryGetValue(ClaimsItem, out var value) ? value as FileLinkClaims : null;
     }
 
-    private static bool Matches(HttpContext context, string name, string expected) =>
+    private static bool Matches(HttpContext context, string name, string? expected) =>
         string.Equals(context.Request.RouteValues[name] as string, expected, StringComparison.Ordinal);
 }
 

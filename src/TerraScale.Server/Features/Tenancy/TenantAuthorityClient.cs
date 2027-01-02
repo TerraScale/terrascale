@@ -1,5 +1,6 @@
 using System.Net.Http.Json;
 using System.Text.Json;
+using TerraScale.Server.Features.Files.Catalog;
 using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Infrastructure;
 
@@ -42,6 +43,11 @@ public sealed partial class TenantAuthorityClient : IDisposable
         var sent = await PostAsync(authority, outbound, cancellationToken);
         if (sent is TenantAuthorityReply { Status: TenantAuthorityStatuses.Ok } reply)
         {
+            if (command.Kind == TenantAuthorityKinds.TenantBucket && reply.FileBookmark is { } bookmark)
+            {
+                _coordinator.CurrentCommitScope?.Record(FileCatalogStore.BookmarkDatabaseKey, bookmark);
+            }
+
             var caughtUp = systemSince is { } sentSince
                 && reply.SystemOps is { } ops
                 && reply.SystemHasMore != true

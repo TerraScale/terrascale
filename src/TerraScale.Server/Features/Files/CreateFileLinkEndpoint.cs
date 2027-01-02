@@ -33,6 +33,8 @@ public sealed class CreateFileLinkEndpoint(
     {
         Post("/projects/{projectId}/buckets/{bucket}/links");
         Alias("/buckets/{bucket}/links");
+        Alias("/tenants/{tenantId}/buckets/{bucket}/links");
+        Alias("/projects/{projectId}/tenants/{tenantId}/buckets/{bucket}/links");
         AuthenticateInHandler();
         Tags("Files");
         Metadata(FileRouteMetadata.Instance);
@@ -46,7 +48,7 @@ public sealed class CreateFileLinkEndpoint(
 
     public override async ValueTask<IResult> HandleAsync(CreateFileLinkRequest request, CancellationToken cancellationToken)
     {
-        var access = await auth.AuthorizeProjectAsync(HttpContext, DatabaseAccess.RouteValue(HttpContext, "projectId"), cancellationToken);
+        var access = await auth.AuthorizeFilesAsync(HttpContext, DatabaseAccess.RouteValue(HttpContext, "projectId"), cancellationToken);
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
@@ -70,13 +72,13 @@ public sealed class CreateFileLinkEndpoint(
         var expiresAt = now.ToUnixTimeSeconds() + (request.ExpiresIn ?? DefaultSeconds);
         var claims = new FileLinkClaims(
             projectId, bucketName, request.Key, upload ? HttpMethods.Put : HttpMethods.Get, now.ToUnixTimeMilliseconds(), expiresAt, key.KeyId,
-            request.ContentType is null ? null : ObjectContentTypes.Normalize(request.ContentType), request.MaxBytes, request.CreateOnly);
+            request.ContentType is null ? null : ObjectContentTypes.Normalize(request.ContentType), request.MaxBytes, request.CreateOnly, FileScope.TenantId(HttpContext));
         if ((key.Scopes & claims.Scope) != claims.Scope)
         {
             return RequestAuth.ErrorResult(StatusCodes.Status403Forbidden, "insufficient_scope", $"This API key lacks the '{(upload ? "files:write" : "files:read")}' scope required for this link.");
         }
 
-        return await catalog.GetBucketByNameAsync(projectId, bucketName, cancellationToken) switch
+        return await catalog.GetBucketByNameAsync(projectId, FileScope.Bucket(HttpContext, bucketName), cancellationToken) switch
         {
             FileBucketRecord => Created(claims),
             FileCatalogNotFound missing => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "bucket_not_found", missing.Message),
@@ -92,7 +94,8 @@ public sealed class CreateFileLinkEndpoint(
             : string.Equals(publicUrl, HostedUrl, StringComparison.OrdinalIgnoreCase) ? HostedFilesUrl
             : publicUrl;
         var path = string.Join('/', claims.Key.Split('/').Select(Uri.EscapeDataString));
-        var url = $"{origin}/projects/{Uri.EscapeDataString(claims.ProjectId)}/buckets/{Uri.EscapeDataString(claims.Bucket)}/objects/{path}?{FileLinks.QueryKey}={links.Sign(claims)}";
+        var tenantPath = claims.TenantId is { } tenantId ? $"/tenants/{Uri.EscapeDataString(tenantId)}" : string.Empty;
+        var url = $"{origin}/projects/{Uri.EscapeDataString(claims.ProjectId)}{tenantPath}/buckets/{Uri.EscapeDataString(claims.Bucket)}/objects/{path}?{FileLinks.QueryKey}={links.Sign(claims)}";
         var headers = new Dictionary<string, string>(StringComparer.Ordinal);
         if (claims.ContentType is { } contentType) { headers["Content-Type"] = contentType; }
         HttpContext.Response.Headers.CacheControl = "no-store";

@@ -8,6 +8,32 @@ namespace TerraScale.Server.Features.Files.Catalog;
 
 public sealed partial class FileCatalogStore
 {
+    private const string TenantBucketPrefix = "tenant:";
+    private const int TenantIdLength = 32;
+    private static readonly SearchValues<char> TenantIdCharacters = SearchValues.Create("0123456789abcdef");
+
+    public static string TenantBucketName(string tenantId, string name) =>
+        $"{TenantBucketPrefix}{tenantId}:{name}";
+
+    public static bool IsTenantBucket(string? name) =>
+        name?.StartsWith(TenantBucketPrefix, StringComparison.Ordinal) == true;
+
+    public static string? BucketTenantId(string name) =>
+        IsValidTenantBucketName(name) ? name.Substring(TenantBucketPrefix.Length, TenantIdLength) : null;
+
+    public static string LogicalBucketName(string name) =>
+        IsTenantBucket(name) ? name[(name.LastIndexOf(':') + 1)..] : name;
+
+    private static bool IsValidTenantBucketName(string name)
+    {
+        var separator = TenantBucketPrefix.Length + TenantIdLength;
+        return IsTenantBucket(name)
+            && name.Length > separator
+            && name[separator] == ':'
+            && !name.AsSpan(TenantBucketPrefix.Length, TenantIdLength).ContainsAnyExcept(TenantIdCharacters)
+            && Identifiers.IsValidName(name[(separator + 1)..]);
+    }
+
     public async ValueTask<CatalogBucketCreateOutcome> CreateBucketAsync(
         string projectId,
         string name,
@@ -23,8 +49,9 @@ public sealed partial class FileCatalogStore
             return refused;
         }
 
-        var trimmed = (name ?? string.Empty).Trim();
-        if (!Identifiers.IsValidName(trimmed))
+        name ??= string.Empty;
+        var trimmed = name.Trim();
+        if (!Identifiers.IsValidName(trimmed) && !IsValidTenantBucketName(name))
         {
             return new FileCatalogValidation("Bucket name must match ^[a-z][a-z0-9_]{0,62}$.");
         }
@@ -41,7 +68,7 @@ public sealed partial class FileCatalogStore
                 if (!await InsertBucketLockedAsync(conn, tx, id, projectId, trimmed, nowMs, hlc, _nodeId, ct))
                 {
                     await tx.RollbackAsync(ct);
-                    return new FileCatalogConflict($"Bucket '{trimmed}' already exists.");
+                    return new FileCatalogConflict($"Bucket '{LogicalBucketName(trimmed)}' already exists.");
                 }
 
                 var seq = await AppendOpLogAsync(conn, tx, hlc, _nodeId, FileOpKind.BucketPut, projectId, id, null, null, null, payloadJson, ct);
@@ -52,8 +79,8 @@ public sealed partial class FileCatalogStore
                 return record;
             },
             ex => FileCatalogDb.IsUniqueViolation(ex)
-                ? new FileCatalogConflict($"Bucket '{trimmed}' already exists.")
-                : new FileCatalogStorageError($"Failed to create bucket '{trimmed}': {ex.Message}"),
+                ? new FileCatalogConflict($"Bucket '{LogicalBucketName(trimmed)}' already exists.")
+                : new FileCatalogStorageError($"Failed to create bucket '{LogicalBucketName(trimmed)}': {ex.Message}"),
             msg => new FileCatalogStorageError(msg),
             cancellationToken);
     }
@@ -78,7 +105,7 @@ public sealed partial class FileCatalogStore
                 await using var reader = await cmd.ExecuteReaderAsync(ct);
                 return await reader.ReadAsync(ct)
                     ? ReadBucket(reader)
-                    : new FileCatalogNotFound($"Bucket '{name}' not found.");
+                    : new FileCatalogNotFound($"Bucket '{LogicalBucketName(name)}' not found.");
             },
             msg => new FileCatalogStorageError(msg),
             cancellationToken);
@@ -87,7 +114,8 @@ public sealed partial class FileCatalogStore
         string projectId,
         int limit,
         string? afterNameCursor,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? tenantId = null)
     {
         var effectiveLimit = Math.Clamp(limit, 1, CursorPagination.MaxLimit);
         var afterName = ResolveCursorKey(afterNameCursor, out _);
@@ -95,27 +123,25 @@ public sealed partial class FileCatalogStore
             async (conn, ct) =>
             {
                 await using var cmd = conn.CreateCommand();
-                cmd.CommandText = afterName is { Length: > 0 }
-                    ? $"""
-                      SELECT id, project_id, name, object_count, total_bytes, created_at_ms
-                      FROM buckets b
-                      WHERE NOT {BucketCoveredSql} AND project_id = @projectId AND substr(name, 1, 1) <> '_' AND name <> '{HostedAppsBucketName}' AND name > @afterName
-                      ORDER BY name ASC
-                      LIMIT @limitPlusOne;
-                      """
-                    : $"""
-                      SELECT id, project_id, name, object_count, total_bytes, created_at_ms
-                      FROM buckets b
-                      WHERE NOT {BucketCoveredSql} AND project_id = @projectId AND substr(name, 1, 1) <> '_' AND name <> '{HostedAppsBucketName}'
-                      ORDER BY name ASC
-                      LIMIT @limitPlusOne;
-                      """;
+                var scope = tenantId is null
+                    ? $"substr(name, 1, 1) <> '_' AND name <> '{HostedAppsBucketName}' AND name NOT GLOB '{TenantBucketPrefix}*'"
+                    : "substr(name, 1, length(@prefix)) = @prefix";
+                cmd.CommandText =
+                    $"""
+                    SELECT id, project_id, name, object_count, total_bytes, created_at_ms
+                    FROM buckets b
+                    WHERE NOT {BucketCoveredSql} AND project_id = @projectId AND {scope} AND name > @afterName
+                    ORDER BY name ASC
+                    LIMIT @limitPlusOne;
+                    """;
                 cmd.Parameters.AddWithValue("@projectId", projectId);
-                if (afterName is { Length: > 0 })
+                var prefix = tenantId is null ? string.Empty : TenantBucketName(tenantId, string.Empty);
+                if (tenantId is not null)
                 {
-                    cmd.Parameters.AddWithValue("@afterName", afterName);
+                    cmd.Parameters.AddWithValue("@prefix", prefix);
                 }
 
+                cmd.Parameters.AddWithValue("@afterName", prefix + afterName);
                 cmd.Parameters.AddWithValue("@limitPlusOne", effectiveLimit + 1);
                 var items = new List<FileBucketRecord>();
                 await using var reader = await cmd.ExecuteReaderAsync(ct);
@@ -128,7 +154,7 @@ public sealed partial class FileCatalogStore
                 if (items.Count > effectiveLimit)
                 {
                     items.RemoveAt(items.Count - 1);
-                    nextCursor = EncodeKeyCursor(items[^1].Name);
+                    nextCursor = EncodeKeyCursor(LogicalBucketName(items[^1].Name));
                 }
 
                 return new FileBucketListPage(items, nextCursor);
@@ -198,7 +224,7 @@ public sealed partial class FileCatalogStore
                 if (bucketId is null || bucketName is null)
                 {
                     await tx.RollbackAsync(ct);
-                    return new FileCatalogNotFound($"Bucket '{name}' not found.");
+                    return new FileCatalogNotFound($"Bucket '{LogicalBucketName(name)}' not found.");
                 }
 
                 _ = await DeleteBucketGenerationLockedAsync(conn, tx, bucketId, projectId, bucketName, hlc, _nodeId, nowMs, ct);
@@ -209,7 +235,7 @@ public sealed partial class FileCatalogStore
                 NotifyJobsEnqueued();
                 return new DeletedBucketResult(bucketId, bucketName, 1);
             },
-            ex => new FileCatalogStorageError($"Failed to delete bucket '{name}': {ex.Message}"),
+            ex => new FileCatalogStorageError($"Failed to delete bucket '{LogicalBucketName(name)}': {ex.Message}"),
             msg => new FileCatalogStorageError(msg),
             cancellationToken);
         var committed = outcome switch

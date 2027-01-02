@@ -134,7 +134,7 @@ public static class RequestBodyLimits
                 && span[segments[5]].Equals("versions", StringComparison.OrdinalIgnoreCase));
     }
 
-    private static bool IsObjectPath(string path)
+    internal static bool IsObjectPath(string path)
     {
         var span = path.AsSpan();
         if (span.IsEmpty || span[0] != '/')
@@ -142,28 +142,33 @@ public static class RequestBodyLimits
             return false;
         }
 
-        Span<Range> segments = stackalloc Range[6];
+        Span<Range> segments = stackalloc Range[9];
         var count = span.Split(segments, '/', StringSplitOptions.None);
-        if (count < 4 || !span[segments[0]].IsEmpty)
+        var index = 1;
+        if (count >= 3 && span[segments[index]].Equals("projects", StringComparison.OrdinalIgnoreCase))
         {
-            return false;
+            if (span[segments[index + 1]].IsEmpty)
+            {
+                return false;
+            }
+
+            index += 2;
         }
 
-        if (span[segments[1]].Equals("buckets", StringComparison.OrdinalIgnoreCase))
+        if (count >= index + 2 && span[segments[index]].Equals("tenants", StringComparison.OrdinalIgnoreCase))
         {
-            Span<Range> shortSegments = stackalloc Range[4];
-            var shortCount = span.Split(shortSegments, '/', StringSplitOptions.None);
-            return shortCount == 4
-                && !span[shortSegments[2]].IsEmpty
-                && span[shortSegments[3]].StartsWith("objects/", StringComparison.OrdinalIgnoreCase);
+            if (span[segments[index + 1]].IsEmpty)
+            {
+                return false;
+            }
+
+            index += 2;
         }
 
-        return count == 6
-            && span[segments[1]].Equals("projects", StringComparison.OrdinalIgnoreCase)
-            && !span[segments[2]].IsEmpty
-            && span[segments[3]].Equals("buckets", StringComparison.OrdinalIgnoreCase)
-            && !span[segments[4]].IsEmpty
-            && span[segments[5]].StartsWith("objects/", StringComparison.OrdinalIgnoreCase);
+        return count >= index + 4
+            && span[segments[index]].Equals("buckets", StringComparison.OrdinalIgnoreCase)
+            && !span[segments[index + 1]].IsEmpty
+            && span[segments[index + 2]].Equals("objects", StringComparison.OrdinalIgnoreCase);
     }
 
     private static bool StartsWith(string path, string prefix) => path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
@@ -520,6 +525,7 @@ public sealed class HttpHardeningMiddleware(RequestDelegate next, ServerConfig c
         MatchesApiRoot(path, "/projects")
         || MatchesApiRoot(path, "/databases")
         || MatchesApiRoot(path, "/buckets")
+        || MatchesApiRoot(path, "/tenants")
         || MatchesApiRoot(path, "/webhooks")
         || MatchesApiRoot(path, "/audit")
         || MatchesApiRoot(path, "/events")

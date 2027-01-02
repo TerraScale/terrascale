@@ -261,14 +261,14 @@ public sealed partial class WebhookEventBridge(
             uploaded.ProjectId,
             null,
             WebhookEventTypes.FileUploaded,
-            new FileEventData(uploaded.Bucket, uploaded.Key, uploaded.SizeBytes),
+            new FileEventData(uploaded.Bucket, uploaded.Key, uploaded.SizeBytes, uploaded.TenantId),
             uploaded.OccurredAt,
             cancellationToken),
         FileDeletedEvent deleted => await QueueForProjectAsync(
             deleted.ProjectId,
             null,
             WebhookEventTypes.FileDeleted,
-            new FileEventData(deleted.Bucket, deleted.Key, null),
+            new FileEventData(deleted.Bucket, deleted.Key, null, deleted.TenantId),
             deleted.OccurredAt,
             cancellationToken),
         BackupCompletedEvent backup => await QueueForProjectAsync(

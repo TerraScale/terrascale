@@ -18,6 +18,8 @@ public sealed class DeleteBucketEndpoint(
     {
         Delete("/projects/{projectId}/buckets/{bucket}");
         Alias("/buckets/{bucket}");
+        Alias("/tenants/{tenantId}/buckets/{bucket}");
+        Alias("/projects/{projectId}/tenants/{tenantId}/buckets/{bucket}");
         AuthenticateInHandler();
         Tags("Files");
         Metadata(FileRouteMetadata.Instance);
@@ -30,11 +32,11 @@ public sealed class DeleteBucketEndpoint(
     {
         var projectId = DatabaseAccess.RouteValue(HttpContext, "projectId");
         var bucket = DatabaseAccess.RouteValue(HttpContext, "bucket");
-        var access = await auth.AuthorizeProjectAsync(HttpContext, projectId, cancellationToken);
+        var access = await auth.AuthorizeFilesAsync(HttpContext, projectId, cancellationToken);
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            AuthorizedProjectAccess granted => await DeleteAsync(granted.Project, bucket, cancellationToken),
+            AuthorizedProjectAccess granted => await DeleteAsync(granted.Project, FileScope.Bucket(HttpContext, bucket), cancellationToken),
         };
     }
 
@@ -55,7 +57,7 @@ public sealed class DeleteBucketEndpoint(
         files.SignalJobs();
         return await audit.RecordedAsync(
             HttpContext,
-            Results.Json(new DeletedResponse(deleted.Name), ServerJson.Options),
+            Results.Json(new DeletedResponse(FileCatalogStore.LogicalBucketName(deleted.Name)), ServerJson.Options),
             project.Id,
             AuditActions.BucketDeleted,
             AuditTargets.Bucket,

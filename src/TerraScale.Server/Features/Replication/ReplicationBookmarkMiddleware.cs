@@ -624,13 +624,14 @@ public sealed class ReplicationBookmarkMiddleware(
 
         var seg1 = NextSegment(ref remaining);
         var seg2 = NextSegment(ref remaining);
-        if (seg2.SequenceEqual("buckets") && IsKeySegment(seg1))
+        var seg3 = NextSegment(ref remaining);
+        var seg4 = NextSegment(ref remaining);
+        if (IsKeySegment(seg1) && (seg2.SequenceEqual("buckets")
+            || ParsedDatabaseRouteFeature.IsTenantBucket(seg2, seg3, seg4, StringComparison.Ordinal)))
         {
             return seg1.ToString();
         }
 
-        var seg3 = NextSegment(ref remaining);
-        var seg4 = NextSegment(ref remaining);
         return !seg4.IsEmpty
             && seg2.SequenceEqual("databases")
             && IsKeySegment(seg1)
@@ -716,6 +717,15 @@ public sealed class ReplicationBookmarkMiddleware(
             return FileCatalogStore.BookmarkDatabaseKey;
         }
 
+        if (seg0.Equals("tenants", StringComparison.OrdinalIgnoreCase))
+        {
+            var tenantId = NextSegment(ref remaining);
+            var section = NextSegment(ref remaining);
+            return ParsedDatabaseRouteFeature.IsTenantBucket(seg0, tenantId, section, StringComparison.OrdinalIgnoreCase)
+                ? FileCatalogStore.BookmarkDatabaseKey
+                : SystemStore.SystemDb;
+        }
+
         if (!seg0.SequenceEqual("projects"))
         {
             return SystemStore.SystemDb;
@@ -723,13 +733,14 @@ public sealed class ReplicationBookmarkMiddleware(
 
         var seg1 = NextSegment(ref remaining);
         var seg2 = NextSegment(ref remaining);
-        if (seg2.SequenceEqual("buckets") && IsKeySegment(seg1))
+        var seg3 = NextSegment(ref remaining);
+        var seg4 = NextSegment(ref remaining);
+        if (IsKeySegment(seg1) && (seg2.SequenceEqual("buckets")
+            || ParsedDatabaseRouteFeature.IsTenantBucket(seg2, seg3, seg4, StringComparison.Ordinal)))
         {
             return FileCatalogStore.BookmarkDatabaseKey;
         }
 
-        var seg3 = NextSegment(ref remaining);
-        var seg4 = NextSegment(ref remaining);
         return !seg4.IsEmpty
             && seg2.SequenceEqual("databases")
             && IsKeySegment(seg1)

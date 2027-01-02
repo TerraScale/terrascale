@@ -105,6 +105,8 @@ class PreparedCall:
     timeout: float | None
     max_attempts: int
     revision: int
+    files_root: str | None = None
+    download: bool = False
 
 
 class DirectRequests:

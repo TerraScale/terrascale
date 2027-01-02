@@ -12,6 +12,7 @@ const MAX_ERROR_BODY_BYTES: u64 = 65_536
 
 pub struct Config {
     pub url: str = "https://terrascale.tech"
+    pub files_url: str = ""
     pub credential: str
     pub timeout_ms: u64 = 30_000
     pub max_attempts: u64 = 3
@@ -24,6 +25,8 @@ pub struct Config {
 pub fn Config.new(credential: str) -> Config { Config { credential: credential.clone() } }
 
 pub fn Config.with_url(move c: Config, url: str) -> Config { Config { url: url.clone(), ..c } }
+
+pub fn Config.with_files_url(move c: Config, url: str) -> Config { Config { files_url: url.clone(), ..c } }
 
 pub fn Config.with_timeout_ms(move c: Config, timeout_ms: u64) -> Config { Config { timeout_ms, ..c } }
 
@@ -42,12 +45,17 @@ pub struct Call {
     priv idempotent: bool = false
     priv timeout_ms: Option<u64> = .None
     priv auto_batch: bool = false
+    priv files: bool = false
+    priv upload: Option<Vec<u8>> = .None
+    priv content_type: str = "application/octet-stream"
+    priv download: bool = false
     priv edge_read: bool = false
 }
 
 pub struct Reply {
     pub status: u16
     pub request_id: Option<str>
+    pub binary: Option<http.ClientResponse> = .None
     pub body: str
 }
 
@@ -82,10 +90,11 @@ struct CheckedConfig {
 
 pub layer Live(config: Config): Api needs { http.Client, std.sys.Clock, std.sys.Random } fails { Error } {
     let checked: CheckedConfig = checked_config(config)?
+    let files_root: str = checked_files_root(config, checked)?
     let store: std.sync.Shared<std.sync.Mutex<Session>> = new_session()
     defer close_session(move store)
 
-    fn send(call: Call) -> Reply fails { Error } { send_batched(config, checked.root, checked.auth, store, call)? }
+    fn send(call: Call) -> Reply fails { Error } { send_batched(config, if call.files { files_root } else { checked.root }, checked.auth, store, call)? }
 
     fn open_stream(call: Call) -> http.OpenedResponse fails { Error } { open_call(config, checked.root, checked.auth, store, call)? }
 
@@ -299,7 +308,10 @@ fn build_request(
     try {
         if used_token.len() == 0 { req = req.with_header("Authorization", auth)? }
         else { req = req.with_bearer(used_token)? }
-        req = req.with_header("accept", "application/json")?
+        if call.upload is .Some(data) {
+            req = req.with_bytes_body(data.clone()).with_header("content-type", call.content_type)?
+        }
+        req = req.with_header("accept", if call.download { "*/*" } else { "application/json" })?
         if config.forward_bookmarks && bookmark.len() > 0 { req = req.with_header(BOOKMARK_HEADER, bookmark)? }
         if send_affinity { req = req.with_header(AFFINITY_HEADER, affinity)? }
     } catch {
@@ -339,6 +351,7 @@ fn send_once(
     observe(store, config, call, resp.header(BOOKMARK_HEADER), resp.header(AFFINITY_HEADER), std.sys.Clock.now())
     if !resp.is_ok() { fail response_error(resp, call.idempotent, std.sys.Clock.wall()) }
     let request_id = resp.header("x-request-id")
+    if call.download { return Reply { status: resp.status, request_id, body: "", binary: .Some(move resp) } }
     let body = resp.text() ?? {
         fail parse_error("The response body is not valid UTF-8.", .Some(resp.status), request_id)
     }
@@ -416,4 +429,10 @@ fn object_json<V: std.Json>(value: V, label: str) -> str fails { Error } {
     let json = std.json.encode(value)
     if !json.starts_with("{") { fail invalid("invalid_document", "$label must encode to a JSON object.") }
     json
+}
+
+priv fn checked_files_root(config: Config, checked: CheckedConfig) -> str fails { Error } {
+    if config.files_url.len() > 0 {
+        checked_config(Config.new(config.credential).with_url(config.files_url))?.root
+    } else { default_files_root(checked.root) }
 }

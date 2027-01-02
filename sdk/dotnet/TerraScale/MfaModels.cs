@@ -112,7 +112,10 @@ public sealed record AccountExportApiKey(
 
 public sealed record AccountExportDatabase(string Id, string Name, DateTimeOffset CreatedAt);
 
-public sealed record AccountExportBucket(string Id, string Name, DateTimeOffset CreatedAt);
+public sealed record AccountExportBucket(string Id, string Name, DateTimeOffset CreatedAt)
+{
+    public string? TenantId { get; init; }
+}
 
 public sealed record AccountExportWebhook(
     string Id,

@@ -33,7 +33,7 @@ public sealed record FileBucketRecord(
     DateTimeOffset CreatedAt)
 {
     public BucketInfo ToBucketInfo() =>
-        new(FileCatalogStore.BucketIdFor(ProjectId, Name), ProjectId, Name, CreatedAt);
+        new(FileCatalogStore.BucketIdFor(ProjectId, Name), ProjectId, FileCatalogStore.LogicalBucketName(Name), CreatedAt);
 }
 
 public sealed record ProjectFileStats(

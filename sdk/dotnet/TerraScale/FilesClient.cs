@@ -14,14 +14,26 @@ public sealed class FilesClient
     private readonly SdkTransport _transport;
     private readonly string _bucketsPath;
 
-    internal FilesClient(SdkTransport transport, string? projectId)
+    internal FilesClient(SdkTransport transport, string? projectId, string? tenantId = null)
     {
         _transport = transport;
         ProjectId = projectId ?? string.Empty;
-        _bucketsPath = projectId is { Length: > 0 } scoped ? $"{ProjectsClient.ProjectPath(scoped)}/{BucketsRoot}" : BucketsRoot;
+        var root = tenantId is null ? BucketsRoot : $"tenants/{SdkPath.Segment(tenantId)}/{BucketsRoot}";
+        _bucketsPath = ProjectId.Length > 0 ? $"{ProjectsClient.ProjectPath(ProjectId)}/{root}" : root;
     }
 
     public string ProjectId { get; }
+
+    public FilesClient ForTenant(string tenantId)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(tenantId);
+        if (tenantId.Length != 32 || !tenantId.All(static c => char.IsAsciiDigit(c) || c is >= 'a' and <= 'f'))
+        {
+            throw new ArgumentException("Tenant IDs must contain 32 lowercase hexadecimal characters.", nameof(tenantId));
+        }
+
+        return new FilesClient(_transport, ProjectId, tenantId);
+    }
 
     public Task<ListBucketsOutcome> ListBucketsAsync(CancellationToken cancellationToken = default) =>
         _transport.GetAsync<ItemsResponse<BucketInfo>, ListBucketsOutcome>(_bucketsPath, SdkWireJsonContext.Default.ItemsResponseBucketInfo, static body => body.Items, cancellationToken);

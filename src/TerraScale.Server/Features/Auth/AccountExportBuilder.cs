@@ -241,7 +241,7 @@ public sealed class AccountExportBuilder(
 
         var exportedBuckets = buckets switch
         {
-            FileBucketListPage bucketPage => bucketPage.Items.Select(static b => new AccountExportBucket(b.Id, b.Name, b.CreatedAt)).ToList(),
+            FileBucketListPage bucketPage => bucketPage.Items.Select(static b => new AccountExportBucket(b.Id, FileCatalogStore.LogicalBucketName(b.Name), b.CreatedAt) { TenantId = FileCatalogStore.BucketTenantId(b.Name) }).ToList(),
             FileCatalogStorageError => [],
         };
 

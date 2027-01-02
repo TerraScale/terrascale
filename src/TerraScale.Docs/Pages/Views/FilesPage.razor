@@ -7,6 +7,10 @@
 </nav>
 <p>Store files in buckets that belong to your project. The examples create an <code>avatars</code> bucket, then upload and download <code>ada.png</code>.</p>
 
+<DocsHeadingAnchor Level="2" Id="tenant-files" Text="Files for a tenant" />
+<p>Use the same tenant ID you use for databases. In TypeScript, call <code>const files = ts.files().forTenant(tenant.id)</code>, then <code>await files.createBucket("avatars")</code> and <code>await files.bucket("avatars").put("ada.png", bytes)</code>. Each tenant can use the same bucket names and keys. The project and each tenant have separate bucket lists and share project limits.</p>
+<p>Prefix any bucket route with <code>/tenants/{tenantId}</code>. Project admins using a session must include <code>/projects/{projectId}</code> first. API keys need access to the tenant and the relevant Files scopes. Database tenant tokens cannot access Files. Copies stay within the selected tenant, and signed links work only there. Delete the tenant’s buckets before deleting the tenant.</p>
+
 <DocsHeadingAnchor Level="2" Id="buckets" Text="Buckets" />
 <p>Set <code>TS_URL</code> to your API base URL and <code>TS_KEY</code> to a project API key with the <code>admin</code> scope. Creating and deleting buckets require this scope.</p>
 <CodeSnippet Title="Create the avatars bucket" Language="Shell" Code="@CreateBucket" Id="files-create-bucket" />

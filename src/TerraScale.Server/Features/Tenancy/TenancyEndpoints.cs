@@ -125,6 +125,7 @@ public sealed class EnsureTenantEndpoint(RequestAuth auth, TenantCatalog catalog
     public override void Configure()
     {
         Post("/projects/{projectId}/tenants");
+        Alias("/tenants");
         AuthenticateInHandler();
         Tags("Tenancy");
         Summary("Ensure tenant");

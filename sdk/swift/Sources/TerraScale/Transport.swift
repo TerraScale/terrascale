@@ -164,6 +164,8 @@ final class TerraScaleTransport: Sendable {
         idempotent: Bool? = nil,
         options: RequestOptions? = nil,
         expectedRevision: UInt64? = nil,
+        files: Bool = false,
+        download: (@Sendable (Data, Int, [String: String]) -> R)? = nil,
         rawResponse: (@Sendable (Data) -> R)? = nil,
         as responseType: R.Type = R.self
     ) async throws -> R {
@@ -237,7 +239,7 @@ final class TerraScaleTransport: Sendable {
                     attemptPath = "/projects/\(try encodePathSegment(cached.projectId))\(path)"
                 }
             }
-            let url = try buildRequestURL(baseURL: baseURL, path: attemptPath, query: query)
+            let url = try buildRequestURL(baseURL: files ? filesBaseURL(baseURL) : baseURL, path: attemptPath, query: query)
             let remaining = try remainingTimeout(deadline: deadline, configuredTimeout: effectiveTimeout)
             var urlRequest = URLRequest(url: url)
             urlRequest.httpMethod = method
@@ -249,7 +251,9 @@ final class TerraScaleTransport: Sendable {
                     urlRequest.setValue(value, forHTTPHeaderField: name)
                 }
             }
-            if !hasAccept {
+            if !hasAccept && download != nil {
+                urlRequest.setValue("*/*", forHTTPHeaderField: "Accept")
+            } else if !hasAccept {
                 urlRequest.setValue(rawResponse == nil ? "application/json" : "application/x-ndjson", forHTTPHeaderField: "Accept")
             }
             if let bodyData {
@@ -302,6 +306,9 @@ final class TerraScaleTransport: Sendable {
                             sessionBox.readTokens.clear()
                         }
                     }
+                }
+                if let download, (200..<300).contains(httpResponse.statusCode) || httpResponse.statusCode == 304 {
+                    return download(data, httpResponse.statusCode, responseHeaders)
                 }
                 if (200..<300).contains(httpResponse.statusCode) {
                     if let rawResponse { return rawResponse(data) }

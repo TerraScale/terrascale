@@ -12,6 +12,8 @@ public sealed class HeadObjectEndpoint(RequestAuth auth, FileCatalogStore catalo
         Verbs(HttpMethods.Head);
         Route("/projects/{projectId}/buckets/{bucket}/objects/{*key}");
         Alias("/buckets/{bucket}/objects/{*key}");
+        Alias("/tenants/{tenantId}/buckets/{bucket}/objects/{*key}");
+        Alias("/projects/{projectId}/tenants/{tenantId}/buckets/{bucket}/objects/{*key}");
         AuthenticateInHandler();
         Tags("Files");
         Metadata(FileRouteMetadata.Instance);
@@ -37,7 +39,7 @@ public sealed class HeadObjectEndpoint(RequestAuth auth, FileCatalogStore catalo
 
     private async ValueTask<IResult> AuthorizeAndHeadAsync(string projectId, string bucketName, string key, CancellationToken cancellationToken)
     {
-        var access = await auth.AuthorizeProjectAsync(HttpContext, projectId, cancellationToken);
+        var access = await auth.AuthorizeFilesAsync(HttpContext, projectId, cancellationToken);
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
@@ -45,7 +47,7 @@ public sealed class HeadObjectEndpoint(RequestAuth auth, FileCatalogStore catalo
                 HttpContext,
                 catalog,
                 granted.Project.Id,
-                bucketName,
+                FileScope.Bucket(HttpContext, bucketName),
                 key,
                 (_, obj) => ValueTask.FromResult(Describe(obj.ToObjectInfo())),
                 cancellationToken),

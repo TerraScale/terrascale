@@ -91,7 +91,7 @@ public static class ApiKeyScopePolicy
         (ApiKeyScopes.FunctionsManage, FunctionsManageScope),
     ];
 
-    private static readonly string[] ProjectInferredRoots = ["databases", "buckets", "webhooks", "events", "analytics", "metrics", "usage", "audit",
+    private static readonly string[] ProjectInferredRoots = ["databases", "buckets", "tenants", "webhooks", "events", "analytics", "metrics", "usage", "audit",
         "schema-templates", "schema-rollouts", "schema-rollout-jobs", "functions", "function-environments", "function-secrets", "queues", "queue-metrics"];
 
     public static ApiKeyScopesParseOutcome Parse(IReadOnlyList<string>? requested, bool functions)

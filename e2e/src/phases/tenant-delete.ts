@@ -116,6 +116,10 @@ export async function tenantDelete(ctx: Context): Promise<void> {
   for (const name of [first, second]) {
     expectJson(await project.removeDatabase(http, name), 200, `delete ${name}`);
   }
+  const buckets = `${project.base}/tenants/${acme}/buckets`;
+  expectJson(await http.post(buckets, { name: "docs" }, { token }), 201, "create last tenant bucket");
+  equal(codeOf(await project.remove(http, acme), 409, "delete with bucket"), "tenant_has_buckets", "a tenant with a bucket stays");
+  expectJson(await http.delete(`${buckets}/docs`, { token }), 200, "remove last bucket");
   equal(expectJson(await project.remove(http, acme, all.secret), 200, "a key for all tenants deletes"), { id: acme, deleted: true }, "the answer");
   equal(codeOf(await project.remove(http, acme), 404, "the second call"), "tenant_not_found", "a repeat is safe");
   equal(codeOf(await project.read(http, acme), 404, "read the deleted tenant"), "tenant_not_found", "the tenant is gone");

@@ -407,6 +407,7 @@ public sealed class ThresholdCompressionMiddleware(RequestDelegate next)
                 || StartsWithSegment(value, "/audit")
                 || StartsWithSegment(value, "/billing")
                 || StartsWithSegment(value, "/buckets")
+                || StartsWithSegment(value, "/tenants")
                 || StartsWithSegment(value, "/events")
                 || StartsWithSegment(value, "/metrics")
                 || StartsWithSegment(value, "/webhooks")
@@ -447,18 +448,10 @@ public sealed class ThresholdCompressionMiddleware(RequestDelegate next)
             return true;
         }
 
-        if (value.StartsWith("/buckets/", StringComparison.OrdinalIgnoreCase))
-        {
-            return value.IndexOf("/objects/", 8, StringComparison.OrdinalIgnoreCase) >= 0;
-        }
-
-        if (value.StartsWith("/projects/", StringComparison.OrdinalIgnoreCase))
-        {
-            var bucketsIndex = value.IndexOf("/buckets/", 9, StringComparison.OrdinalIgnoreCase);
-            return bucketsIndex >= 0 && value.IndexOf("/objects/", bucketsIndex + 8, StringComparison.OrdinalIgnoreCase) >= 0;
-        }
-
-        return false;
+        return (value.StartsWith("/buckets/", StringComparison.OrdinalIgnoreCase)
+                || value.StartsWith("/projects/", StringComparison.OrdinalIgnoreCase)
+                || value.StartsWith("/tenants/", StringComparison.OrdinalIgnoreCase))
+            && RequestBodyLimits.IsObjectPath(value);
     }
 
     private static bool AcceptsEventStream(HttpRequest request)

@@ -1,0 +1,156 @@
+namespace terrascale
+
+priv fn default_files_root(root: str) -> str {
+    let scheme = if root.starts_with("https://") { "https://" } else { "http://" }
+    let bytes: [u8] = root
+    let end = scheme.len()
+    while end < bytes.len && bytes[end] != '/' && bytes[end] != ':' { end += 1 }
+    let host = root[scheme.len()..end]
+    if host == "terrascale.tech" || host == "www.terrascale.tech" {
+        return "${scheme}files.terrascale.tech${root[end..bytes.len]}"
+    }
+    root.clone()
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct EnsureTenant {
+    @std.Json(rename: "type") pub kind: str
+    pub external_id: str
+    pub display_name: str
+    @std.Json(omit_empty: true) pub attributes: Option<Map<str, str>> = .None
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct TenantInfo {
+    pub id: str
+    pub project_id: str
+    @std.Json(rename: "type") pub kind: str
+    pub external_id: str
+    pub display_name: str
+    pub attributes: Map<str, str>
+    pub created_at: str
+    pub database_count: Option<u64> = .None
+}
+
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct BucketInfo {
+    pub id: str
+    pub project_id: str
+    pub name: str
+    pub created_at: str
+}
+
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct ObjectInfo {
+    pub id: str
+    pub bucket_id: str
+    pub key: str
+    pub content_type: str
+    pub size_bytes: u64
+    pub sha256: str
+    pub updated_at: str
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct FilesPage<T> {
+    pub items: Vec<T>
+    pub next_cursor: Option<str> = .None
+}
+
+pub struct Files {
+    priv base: str
+}
+
+priv fn tenant_scope(project_id: Option<str>) -> str fails { Error } {
+    if project_id is .Some(id) && !check_segment(id)? { fail invalid("validation_error", "Invalid project ID.") }
+    "${scoped(project_id)?}/tenants"
+}
+
+pub fn ensure_tenant(request: EnsureTenant) -> TenantInfo needs { Api } fails { Error } {
+    ensure_in_scope(.None, request)?
+}
+
+pub fn Project.ensure_tenant(p: Project, request: EnsureTenant) -> TenantInfo needs { Api } fails { Error } {
+    ensure_in_scope(.Some(p.id.clone()), request)?
+}
+
+priv fn ensure_in_scope(project_id: Option<str>, request: EnsureTenant) -> TenantInfo needs { Api } fails { Error } {
+    if request.external_id.trim().len() == 0 { fail invalid("validation_error", "External ID is required.") }
+    fetch<TenantInfo>(Call { method: .Post, path: tenant_scope(project_id)?, body: .Some(std.json.encode(request)) })?
+}
+
+pub fn tenant_files(id: str) -> Files fails { Error } { files_in_scope(.None, id)? }
+
+pub fn Project.tenant_files(p: Project, id: str) -> Files fails { Error } { files_in_scope(.Some(p.id.clone()), id)? }
+
+priv fn files_in_scope(project_id: Option<str>, id: str) -> Files fails { Error } {
+    let bytes: [u8] = id
+    let valid = bytes.len == 32
+    for b in bytes {
+        if !(b >= '0' && b <= '9' || b >= 'a' && b <= 'f') { valid = false }
+    }
+    if !valid { fail invalid("validation_error", "Tenant ID must be 32 lowercase hexadecimal characters.") }
+    Files { base: "${tenant_scope(project_id)?}/$id/buckets" }
+}
+
+priv fn bucket_path(f: Files, name: str) -> str fails { Error } {
+    if !check_segment(name)? { fail invalid("validation_error", "Invalid bucket name.") }
+    "${f.base}/$name"
+}
+
+priv fn object_path(f: Files, bucket: str, key: str) -> str fails { Error } {
+    let path = "${bucket_path(f, bucket)?}/objects"
+    let bytes: [u8] = key
+    let start: u64 = 0
+    while start < bytes.len && bytes[start] == '/' { start += 1 }
+    if start == bytes.len { fail invalid("validation_error", "Object key is required.") }
+    for part in key[start..bytes.len].clone().split("/") { push_segment(mut path, part)? }
+    path
+}
+
+priv fn files_query(limit: u64, cursor: str, prefix: str) -> str {
+    let query = "limit=$limit"
+    if cursor.len() > 0 { push_param(mut query, "cursor", cursor) }
+    if prefix.len() > 0 { push_param(mut query, "prefix", prefix) }
+    query
+}
+
+pub fn Files.create_bucket(f: Files, name: str) -> BucketInfo needs { Api } fails { Error } {
+    let _ = bucket_path(f, name)?
+    let body = std.json.encode(DatabaseName { name: name.clone() })
+    fetch<BucketInfo>(Call { method: .Post, path: f.base.clone(), files: true, body: .Some(body) })?
+}
+
+pub fn Files.list_buckets(f: Files, limit: u64 = 50, cursor: str = "") -> FilesPage<BucketInfo> needs { Api } fails { Error } {
+    fetch<FilesPage<BucketInfo>>(Call { method: .Get, path: f.base.clone(), files: true, idempotent: true, query: files_query(limit, cursor, "") })?
+}
+
+pub fn Files.delete_bucket(f: Files, name: str) -> Deleted needs { Api } fails { Error } {
+    fetch<Deleted>(Call { method: .Delete, path: bucket_path(f, name)?, files: true, idempotent: true })?
+}
+
+pub fn Files.list_objects(f: Files, bucket: str, prefix: str = "", limit: u64 = 50, cursor: str = "") -> FilesPage<ObjectInfo> needs { Api } fails { Error } {
+    fetch<FilesPage<ObjectInfo>>(Call {
+        method: .Get, path: "${bucket_path(f, bucket)?}/objects", files: true, idempotent: true, query: files_query(limit, cursor, prefix)
+    })?
+}
+
+pub fn Files.put_object(f: Files, bucket: str, key: str, move data: Vec<u8>, content_type: str = "application/octet-stream") -> ObjectInfo needs { Api } fails { Error } {
+    fetch<ObjectInfo>(Call {
+        method: .Put, path: object_path(f, bucket, key)?, files: true, idempotent: true, upload: .Some(move data), content_type: content_type.clone()
+    })?
+}
+
+pub fn Files.get_object(f: Files, bucket: str, key: str) -> http.ClientResponse needs { Api } fails { Error } {
+    let reply = Api.send(Call { method: .Get, path: object_path(f, bucket, key)?, files: true, idempotent: true, download: true })?
+    reply.binary ?? { fail parse_error("Missing binary response.", .Some(reply.status), reply.request_id) }
+}
+
+pub fn Files.delete_object(f: Files, bucket: str, key: str) -> Deleted needs { Api } fails { Error } {
+    fetch<Deleted>(Call { method: .Delete, path: object_path(f, bucket, key)?, files: true, idempotent: true })?
+}

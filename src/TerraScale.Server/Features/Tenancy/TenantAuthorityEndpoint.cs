@@ -3,6 +3,7 @@ using TerraScale.Endpoints;
 using TerraScale.Engine;
 using TerraScale.Engine.Replication;
 using TerraScale.Server.Features.Consistency;
+using TerraScale.Server.Features.Files.Catalog;
 using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Infrastructure;
 
@@ -144,6 +145,18 @@ public sealed class TenantAuthorityEndpoint(
             : removed;
     }
 
+    private async ValueTask<TenantAuthorityReply> CreateBucketAsync(
+        ProjectInfo project,
+        string tenantId,
+        string name,
+        TenantAuditActor actor,
+        CancellationToken cancellationToken)
+    {
+        var scope = coordinator.CurrentCommitScope ?? coordinator.BeginCommitScope();
+        var result = await catalog.ApplyBucketAsync(project, tenantId, name, actor, cancellationToken);
+        return TenantAuthorityReplies.From(result) with { FileBookmark = scope.Resolve(FileCatalogStore.BookmarkDatabaseKey) };
+    }
+
     private async ValueTask<TenantAuthorityReply> DispatchAsync(ProjectInfo project, TenantAuthorityCommand command, string fromNode, CancellationToken cancellationToken) =>
         command switch
         {
@@ -159,6 +172,8 @@ public sealed class TenantAuthorityEndpoint(
                 await catalog.ApplyTenantDatabaseAsync(project, tenantId, spec, command.Actor, command.PreferredRegion, cancellationToken)),
             { Kind: TenantAuthorityKinds.Database or TenantAuthorityKinds.ConsistentDatabase, DatabaseName: { Length: > 0 } name } => TenantAuthorityReplies.From(
                 await databases.ApplyAsync(project, name, command.Regions, command.Consistency ?? DatabaseConsistency.Eventual, command.Actor, command.PreferredRegion, cancellationToken)),
+            { Kind: TenantAuthorityKinds.TenantBucket, TenantId: { Length: > 0 } tenantId, BucketName: { } bucket } =>
+                await CreateBucketAsync(project, tenantId, bucket, command.Actor, cancellationToken),
             { Kind: TenantAuthorityKinds.TenantDelete, TenantId: { Length: > 0 } tenantId } => TenantAuthorityReplies.From(
                 await RemoveAsync(project, tenantId, command.Actor, fromNode, cancellationToken)),
             { } unknown => new TenantAuthorityReply(TenantAuthorityStatuses.Invalid, $"Unsupported tenancy command '{unknown.Kind}'."),

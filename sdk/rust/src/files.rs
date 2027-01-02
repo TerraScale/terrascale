@@ -223,15 +223,33 @@ fn percent_decode(text: &str) -> Option<String> {
 pub struct Files {
     transport: Transport,
     project_id: Option<String>,
+    tenant_id: Option<String>,
 }
 
 impl Files {
     pub(crate) fn new(transport: Transport, project_id: Option<String>) -> Self {
-        Self { transport, project_id: project_id.filter(|p| !p.is_empty()) }
+        Self {
+            transport,
+            project_id: project_id.filter(|p| !p.is_empty()),
+            tenant_id: None,
+        }
+    }
+
+    pub fn for_tenant(&self, tenant_id: &str) -> Self {
+        Self {
+            tenant_id: Some(tenant_id.to_owned()),
+            ..self.clone()
+        }
     }
 
     fn buckets_path(&self, rest: &[&str]) -> SdkResult<String> {
-        let mut segments = Vec::with_capacity(rest.len() + 1);
+        let mut segments = Vec::with_capacity(rest.len() + 3);
+        if let Some(id) = self.tenant_id.as_deref() {
+            if id.len() != 32 || !id.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)) {
+                return Err(SdkError::validation_error("tenant_id must be a 32-character tenant id."));
+            }
+            segments.extend(["tenants", id]);
+        }
         segments.push("buckets");
         segments.extend_from_slice(rest);
         scoped_path(self.project_id.as_deref(), &segments)

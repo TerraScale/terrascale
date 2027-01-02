@@ -37,7 +37,7 @@ public sealed partial class FileCatalogStore
         }
     }
 
-    private bool AnySnapshotCopying()
+    internal bool AnySnapshotCopying()
     {
         lock (_readinessGate)
         {

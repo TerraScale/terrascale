@@ -243,7 +243,7 @@ public sealed class GetSignedObjectEndpoint(
         }
 
         var payload = valid.Payload;
-        if (FileCatalogStore.IsInternalBucket(payload.BucketName))
+        if (FileCatalogStore.IsInternalBucket(payload.BucketName) || FileCatalogStore.IsTenantBucket(payload.BucketName))
         {
             return RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "object_not_found", "The file was not found.");
         }

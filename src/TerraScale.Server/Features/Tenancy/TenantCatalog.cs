@@ -6,6 +6,7 @@ using TerraScale.Server.Features.Auth;
 using TerraScale.Server.Features.Billing;
 using TerraScale.Server.Features.Consistency;
 using TerraScale.Server.Features.Databases;
+using TerraScale.Server.Features.Files.Catalog;
 using TerraScale.Server.Features.Projects.Audit;
 using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Infrastructure;
@@ -40,7 +41,8 @@ public readonly union TenantDatabaseOutcome(
     PlanLimitExceeded,
     SystemStorageError);
 
-public sealed class TenantCatalog(
+public sealed partial class TenantCatalog(
+    FileCatalogStore files,
     SystemStore systemStore,
     BillingStore billingStore,
     FeatureGateStore features,

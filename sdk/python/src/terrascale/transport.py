@@ -277,7 +277,7 @@ class TransportState:
         pin_fallback: bool,
     ) -> tuple[str, dict[str, str], str | None, CachedETagEntry | None]:
         pinned_origin = None if (pin_fallback or call.db_key is None) else self.region_hints.get(call.db_key)
-        origin = pinned_origin or self.root
+        origin = call.files_root or pinned_origin or self.root
         url = f"{origin}{call.path_with_query}"
         used_edge_token: str | None = None
         auth_header: str | None = None
@@ -363,6 +363,8 @@ class TransportState:
                         self.read_tokens.clear()
 
         req_id = resp_headers.get(REQUEST_ID_HEADER)
+        if call.download and (200 <= status < 300 or status == 304):
+            return response, _EMPTY_CACHE_INFO
         if status == 304 and cached_entry is not None:
             info = ReadCacheInfo(
                 etag=resp_headers.get("etag") or cached_entry.etag,

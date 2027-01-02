@@ -12,6 +12,7 @@ public static class TenantAuthorityKinds
     public const string Personal = "personal";
     public const string TenantDatabase = "tenant_database";
     public const string Database = "database";
+    public const string TenantBucket = "tenant_bucket";
     public const string TenantDelete = "tenant_delete";
     public const string ConsistentSettings = "consistent_settings";
     public const string ConsistentTenantDatabase = "consistent_tenant_database";
@@ -29,6 +30,8 @@ public static class TenantAuthorityStatuses
     public const string LimitExceeded = "limit_exceeded";
     public const string Storage = "storage";
     public const string Unavailable = "unavailable";
+    public const string InvalidBucket = "invalid_bucket";
+    public const string HasBuckets = "has_buckets";
     public const string HasDatabases = "has_databases";
 }
 
@@ -46,6 +49,8 @@ public sealed record TenantAuthorityCommand(
     IReadOnlyList<string>? Regions = null,
     SchemaTemplateRequest? Schema = null)
 {
+    public string? BucketName { get; init; }
+
     public long? SystemSinceSeq { get; init; }
 
     public string? Consistency { get; init; }
@@ -53,7 +58,12 @@ public sealed record TenantAuthorityCommand(
     public bool KnowsLaterTenantIds { get; init; }
 }
 
-public sealed record TenantAuthorityLimit(string Resource, string PlanSlug, long Limit, long Used);
+public sealed record TenantAuthorityLimit(string Resource, string PlanSlug, long Limit, long Used)
+{
+    public bool AssignedPlan { get; init; }
+
+    public bool PlatformOwned { get; init; }
+}
 
 public sealed record TenantAuthorityReply(
     string Status,
@@ -66,6 +76,10 @@ public sealed record TenantAuthorityReply(
     TenantAuthorityLimit? Limit = null,
     SchemaTemplateInfo? Schema = null)
 {
+    public CausalBookmark? FileBookmark { get; init; }
+
+    public BucketInfo? Bucket { get; init; }
+
     public TenantDatabaseNames? Remaining { get; init; }
 
     public IReadOnlyList<OpLogEntry>? SystemOps { get; init; }
@@ -164,10 +178,37 @@ public static class TenantAuthorityReplies
             TenancyAuthorityUnavailable unavailable => Unavailable(unavailable),
         };
 
+    public static TenantAuthorityReply From(TenantBucketOutcome outcome) =>
+        outcome switch
+        {
+            BucketInfo bucket => new TenantAuthorityReply(TenantAuthorityStatuses.Ok) { Bucket = bucket },
+            SystemValidation invalid => new TenantAuthorityReply(TenantAuthorityStatuses.InvalidBucket, invalid.Message),
+            SystemNotFound missing => new TenantAuthorityReply(TenantAuthorityStatuses.NotFound, missing.Message),
+            SystemConflict conflict => Conflict(conflict),
+            PlanLimitExceeded exceeded => Limit(exceeded),
+            SystemStorageError error => Storage(error),
+            TenancyAuthorityUnavailable unavailable => Unavailable(unavailable),
+        };
+
+    public static TenantBucketOutcome ToBucket(TenantAuthorityReply reply) =>
+        reply.Status switch
+        {
+            TenantAuthorityStatuses.Ok when reply.Bucket is { } bucket => bucket,
+            TenantAuthorityStatuses.Invalid => TenantAuthority.Syncing(),
+            TenantAuthorityStatuses.InvalidBucket => new SystemValidation(Text(reply)),
+            TenantAuthorityStatuses.NotFound => new SystemNotFound(Text(reply)),
+            TenantAuthorityStatuses.Conflict => ToConflict(reply),
+            TenantAuthorityStatuses.LimitExceeded when reply.Limit is { } limit => ToLimit(limit),
+            TenantAuthorityStatuses.Storage => new SystemStorageError(Text(reply)),
+            TenantAuthorityStatuses.Unavailable => ToUnavailable(reply),
+            var unexpected => Malformed(unexpected),
+        };
+
     public static TenantAuthorityReply From(TenantRemovalOutcome outcome) =>
         outcome switch
         {
             TenantRemoved => new TenantAuthorityReply(TenantAuthorityStatuses.Ok),
+            TenantHasBuckets => new TenantAuthorityReply(TenantAuthorityStatuses.HasBuckets),
             TenantDatabaseNames remaining => new TenantAuthorityReply(TenantAuthorityStatuses.HasDatabases) { Remaining = remaining },
             SystemNotFound notFound => new TenantAuthorityReply(TenantAuthorityStatuses.NotFound, notFound.Message),
             SystemStorageError error => Storage(error),
@@ -178,6 +219,7 @@ public static class TenantAuthorityReplies
         reply.Status switch
         {
             TenantAuthorityStatuses.Ok => new TenantRemoved(tenantId),
+            TenantAuthorityStatuses.HasBuckets => new TenantHasBuckets(),
             TenantAuthorityStatuses.HasDatabases when reply.Remaining is { } remaining => remaining,
             TenantAuthorityStatuses.NotFound => new SystemNotFound(Text(reply)),
             TenantAuthorityStatuses.Storage => new SystemStorageError(Text(reply)),
@@ -290,10 +332,18 @@ public static class TenantAuthorityReplies
     private static TenantAuthorityReply Limit(PlanLimitExceeded exceeded) =>
         new(
             TenantAuthorityStatuses.LimitExceeded,
-            Limit: new TenantAuthorityLimit(exceeded.Resource, exceeded.PlanSlug, exceeded.Limit, exceeded.Used));
+            Limit: new TenantAuthorityLimit(exceeded.Resource, exceeded.PlanSlug, exceeded.Limit, exceeded.Used)
+            {
+                AssignedPlan = exceeded.AssignedPlan,
+                PlatformOwned = exceeded.PlatformOwned,
+            });
 
     private static PlanLimitExceeded ToLimit(TenantAuthorityLimit limit) =>
-        new(limit.Resource, limit.PlanSlug, limit.Limit, limit.Used);
+        new(limit.Resource, limit.PlanSlug, limit.Limit, limit.Used)
+        {
+            AssignedPlan = limit.AssignedPlan,
+            PlatformOwned = limit.PlatformOwned,
+        };
 
     private static TenancyAuthorityUnavailable ToUnavailable(TenantAuthorityReply reply) =>
         reply.Code is { Length: > 0 } code

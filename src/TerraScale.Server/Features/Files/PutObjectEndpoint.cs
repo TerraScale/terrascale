@@ -18,6 +18,8 @@ public sealed class PutObjectEndpoint(
     {
         Put("/projects/{projectId}/buckets/{bucket}/objects/{*key}");
         Alias("/buckets/{bucket}/objects/{*key}");
+        Alias("/tenants/{tenantId}/buckets/{bucket}/objects/{*key}");
+        Alias("/projects/{projectId}/tenants/{tenantId}/buckets/{bucket}/objects/{*key}");
         AuthenticateInHandler();
         Tags("Files");
         Metadata(FileRouteMetadata.Instance);
@@ -57,11 +59,11 @@ public sealed class PutObjectEndpoint(
 
     private async ValueTask<IResult> AuthorizeAsync(string projectId, string bucketName, string key, CancellationToken cancellationToken)
     {
-        var access = await auth.AuthorizeProjectAsync(HttpContext, projectId, cancellationToken);
+        var access = await auth.AuthorizeFilesAsync(HttpContext, projectId, cancellationToken);
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            AuthorizedProjectAccess granted => await ResolveBucketAsync(granted.Project, bucketName, key, cancellationToken),
+            AuthorizedProjectAccess granted => await ResolveBucketAsync(granted.Project, FileScope.Bucket(HttpContext, bucketName), key, cancellationToken),
         };
     }
 

@@ -166,7 +166,7 @@ public sealed class ObjectUploader(FileObjectService files, BillingStore billing
     private IResult Uploaded(HttpContext context, UploadTarget target, ObjectInfo info)
     {
         ObjectHttp.SetValidators(context.Response, info);
-        events.Publish(new FileUploadedEvent(target.Project.Id, target.Bucket.Name, info.Key, info.SizeBytes, timeProvider.GetUtcNow()));
+        events.Publish(new FileUploadedEvent(target.Project.Id, FileCatalogStore.LogicalBucketName(target.Bucket.Name), info.Key, info.SizeBytes, timeProvider.GetUtcNow(), FileScope.TenantId(context)));
         return Results.Json(info, ServerJson.Options);
     }
 

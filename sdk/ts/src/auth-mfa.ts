@@ -104,6 +104,7 @@ export interface AccountExportApiKey {
 }
 
 export interface AccountExportNamedResource {
+  readonly tenantId?: string | null;
   readonly id: string;
   readonly name: string;
   readonly createdAt: string;

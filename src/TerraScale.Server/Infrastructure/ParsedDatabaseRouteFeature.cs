@@ -309,7 +309,7 @@ internal sealed class ParsedDatabaseRouteFeature
         }
 
         var firstChar = value[1];
-        if (firstChar is not ('p' or 'P' or 'd' or 'D' or 'b' or 'B' or 'w' or 'W' or 'e' or 'E' or 'a' or 'A' or 'm' or 'M' or 'u' or 'U' or '/'))
+        if (firstChar is not ('t' or 'T' or 'p' or 'P' or 'd' or 'D' or 'b' or 'B' or 'w' or 'W' or 'e' or 'E' or 'a' or 'A' or 'm' or 'M' or 'u' or 'U' or '/'))
         {
             return null;
         }
@@ -344,7 +344,7 @@ internal sealed class ParsedDatabaseRouteFeature
             var resource = ranges[2..count];
             var hasDatabase = TryGetDatabaseRange(span, resource, out var databaseRange, out var hasMetricsDatabase, out var isCanonicalDatabases);
             var hasSegmentAfterDatabase = hasDatabase && resource.Length >= 3;
-            var isBucketBookmark = isCanonicalProjects && resource.Length >= 1 && span[resource[0]].SequenceEqual("buckets");
+            var isBucketBookmark = isCanonicalProjects && IsBucketResource(span, resource, StringComparison.Ordinal);
             return new ParsedDatabaseRouteFeature(
                 value,
                 projectRange,
@@ -366,12 +366,13 @@ internal sealed class ParsedDatabaseRouteFeature
                 isEdgeReadRoute: hasDatabase && IsEdgeReadResource(span, resource));
         }
 
+        var segments = ranges[..count];
+        var isShortBucket = IsBucketResource(span, segments, StringComparison.OrdinalIgnoreCase);
         if (!ApiKeyScopePolicy.IsProjectInferredRoot(seg0))
         {
             return null;
         }
 
-        var segments = ranges[..count];
         var hasShortDatabase = TryGetDatabaseRange(span, segments, out var shortDatabaseRange, out var hasShortMetricsDatabase, out _);
         return new ParsedDatabaseRouteFeature(
             value,
@@ -383,7 +384,7 @@ internal sealed class ParsedDatabaseRouteFeature
             hasSegmentAfterDatabase: hasShortDatabase && segments.Length >= 3,
             isCanonicalProjectsDatabase: false,
             isShortDatabase: hasShortDatabase,
-            isBucketBookmarkRoute: seg0.Equals("buckets", StringComparison.OrdinalIgnoreCase),
+            isBucketBookmarkRoute: isShortBucket,
             endpointGroup: EndpointGroups.ClassifySection(span, segments),
             isBatchWrite: IsBatchWriteResource(span, segments),
             isReadOnlyPostPath: isReadOnlyPost,
@@ -393,6 +394,13 @@ internal sealed class ParsedDatabaseRouteFeature
             isDocumentItemRoute: hasShortDatabase && IsDocumentItemResource(span, segments),
             isEdgeReadRoute: hasShortDatabase && IsEdgeReadResource(span, segments));
     }
+
+    private static bool IsBucketResource(ReadOnlySpan<char> path, ReadOnlySpan<Range> resource, StringComparison comparison) =>
+        resource.Length > 0 && path[resource[0]].Equals("buckets", comparison)
+        || (resource.Length >= 3 && IsTenantBucket(path[resource[0]], path[resource[1]], path[resource[2]], comparison));
+
+    internal static bool IsTenantBucket(ReadOnlySpan<char> root, ReadOnlySpan<char> tenantId, ReadOnlySpan<char> section, StringComparison comparison) =>
+        root.Equals("tenants", comparison) && !tenantId.IsEmpty && section.Equals("buckets", comparison);
 
     private static ReadOnlySpan<char> LastSegment(ReadOnlySpan<char> span, ReadOnlySpan<Range> ranges, int count)
     {

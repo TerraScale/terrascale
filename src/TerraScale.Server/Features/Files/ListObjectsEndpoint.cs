@@ -20,6 +20,8 @@ public sealed class ListObjectsEndpoint(RequestAuth auth, FileCatalogStore catal
     {
         Get("/projects/{projectId}/buckets/{bucket}/objects");
         Alias("/buckets/{bucket}/objects");
+        Alias("/tenants/{tenantId}/buckets/{bucket}/objects");
+        Alias("/projects/{projectId}/tenants/{tenantId}/buckets/{bucket}/objects");
         AuthenticateInHandler();
         Tags("Files");
         Metadata(FileRouteMetadata.Instance);
@@ -33,7 +35,7 @@ public sealed class ListObjectsEndpoint(RequestAuth auth, FileCatalogStore catal
     {
         var projectId = DatabaseAccess.RouteValue(HttpContext, "projectId");
         var bucketName = DatabaseAccess.RouteValue(HttpContext, "bucket");
-        var access = await auth.AuthorizeProjectAsync(HttpContext, projectId, cancellationToken);
+        var access = await auth.AuthorizeFilesAsync(HttpContext, projectId, cancellationToken);
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
@@ -72,7 +74,7 @@ public sealed class ListObjectsEndpoint(RequestAuth auth, FileCatalogStore catal
 
         var limit = query.Limit ?? CursorPagination.DefaultLimit;
         var delimiter = query.Delimiter is { Length: > 0 } d ? d : null;
-        var bucket = await catalog.GetBucketByNameAsync(projectId, bucketName, cancellationToken);
+        var bucket = await catalog.GetBucketByNameAsync(projectId, FileScope.Bucket(HttpContext, bucketName), cancellationToken);
         return bucket switch
         {
             FileBucketRecord rec => await ListAsync(rec.Id, prefix, delimiter, limit, query.Cursor, cancellationToken),

@@ -18,6 +18,8 @@ public sealed class DeleteObjectEndpoint(
     {
         Delete("/projects/{projectId}/buckets/{bucket}/objects/{*key}");
         Alias("/buckets/{bucket}/objects/{*key}");
+        Alias("/tenants/{tenantId}/buckets/{bucket}/objects/{*key}");
+        Alias("/projects/{projectId}/tenants/{tenantId}/buckets/{bucket}/objects/{*key}");
         AuthenticateInHandler();
         Tags("Files");
         Metadata(FileRouteMetadata.Instance);
@@ -41,11 +43,11 @@ public sealed class DeleteObjectEndpoint(
 
     private async ValueTask<IResult> AuthorizeAndDeleteAsync(string projectId, string bucketName, string key, CancellationToken cancellationToken)
     {
-        var access = await auth.AuthorizeProjectAsync(HttpContext, projectId, cancellationToken);
+        var access = await auth.AuthorizeFilesAsync(HttpContext, projectId, cancellationToken);
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            AuthorizedProjectAccess granted => await ResolveAndDeleteAsync(granted.Project, bucketName, key, cancellationToken),
+            AuthorizedProjectAccess granted => await ResolveAndDeleteAsync(granted.Project, FileScope.Bucket(HttpContext, bucketName), key, cancellationToken),
         };
     }
 
@@ -81,7 +83,7 @@ public sealed class DeleteObjectEndpoint(
     {
         billingStore.InvalidateProjectStorageQuota(project.OwnerId, project.Id);
         files.SignalDeleteJobs();
-        events.Publish(new FileDeletedEvent(project.Id, bucketName, key, timeProvider.GetUtcNow()));
+        events.Publish(new FileDeletedEvent(project.Id, FileCatalogStore.LogicalBucketName(bucketName), key, timeProvider.GetUtcNow(), FileScope.TenantId(HttpContext)));
         return Results.Json(new DeletedResponse(key), ServerJson.Options);
     }
 }

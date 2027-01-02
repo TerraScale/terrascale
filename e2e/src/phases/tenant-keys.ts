@@ -20,6 +20,48 @@ const code = (response: HttpResponse, status: number, label: string): string => 
 
 type TenantDb = { readonly tenantId: string; readonly name: string };
 
+async function tenantFiles(http: HttpClient, base: string, token: string, key: string, acme: string, beta: string): Promise<void> {
+  const scopes = [`/tenants/${acme}`, `/tenants/${beta}`, ""] as const;
+  const path = "/buckets/shared/objects/note.txt";
+  const names = async (scope: string) => {
+    const page = expectJson(await http.get(`${base}${scope}/buckets`, { token }), 200, "list scoped buckets");
+    return arr(page["items"], "buckets").map((item) => obj(item, "bucket")["name"]);
+  };
+  for (const scope of scopes) {
+    equal(await names(scope), [], "buckets created in earlier scopes are hidden");
+    const created = expectJson(await http.post(`${base}${scope}/buckets`, { name: "shared" }, { token }), 201, "create scoped bucket");
+    equal(created["name"], "shared", "create returns the logical bucket name");
+    expectJson(await http.send("PUT", `${base}${scope}${path}`, { token, body: scope || "project", contentType: "text/plain" }), 200, "upload scoped note");
+  }
+  for (const scope of scopes) {
+    equal(await names(scope), ["shared"], "list only the logical bucket in this scope");
+    const read = await http.get(`${scope}${path}`, { token: key });
+    equal([read.status, read.text], [200, scope || "project"], "same key retains independent bytes");
+  }
+
+  const files = createClient({ url: http.baseUrl, apiKey: key }).files().forTenant(acme);
+  const result = await files.bucket("shared").get("note.txt");
+  const content = result.ok ? await result.data.text() : result;
+  ok(content.ok && content.data === `/tenants/${acme}`, "SDK selects the tenant's object");
+  const created = expectJson(await http.post(`${base}/keys`, {
+    name: "acme-files", scopes: ["files:read"], tenants: { mode: "selected", ids: [acme] },
+  }, { token }), 201, "create restricted Files key");
+  const restricted = { token: str(created["secret"], "Files key") };
+  code(await http.get(`/tenants/${acme}${path}`, restricted), 200, "selected tenant download");
+  code(await http.get(`/tenants/${beta}${path}`, restricted), 404, "other tenant hidden");
+
+  const link = expectJson(await http.post(`/tenants/${acme}/buckets/shared/links`, { method: "GET", key: "note.txt" }, { token: key }), 201, "sign tenant download");
+  const url = new URL(str(link["url"], "download URL"));
+  equal(url.pathname, `${base}/tenants/${acme}${path}`, "signed path names the tenant");
+  const download = await fetch(url);
+  equal([download.status, await download.text()], [200, `/tenants/${acme}`], "signed tenant download");
+  url.pathname = `${base}/tenants/${beta}${path}`;
+  equal((await fetch(url)).status, 401, "signed download cannot move to another tenant");
+
+  const copy = { sourceBucket: `tenant:${acme}:shared`, sourceKey: "note.txt", key: "copy.txt" };
+  equal(code(await http.post("/buckets/shared/copy", copy, { token: key }), 404, "physical copy source"), "bucket_not_found", "project cannot copy from a physical tenant bucket");
+}
+
 export async function tenantKeys(ctx: Context): Promise<void> {
   const { http } = ctx;
   const registered = expectJson(
@@ -52,6 +94,7 @@ export async function tenantKeys(ctx: Context): Promise<void> {
   const dataOnly = await createKey(http, { userToken: token, projectId }, "legacy-data", ["db:read", "db:write"]);
   const legacyManage = await createKey(http, { userToken: token, projectId }, "legacy-manage", ["db:read", "db:write", "tenancy:manage"]);
   const fullKey = await createKey(http, { userToken: token, projectId }, "mixed-reads");
+  await tenantFiles(http, base, token, fullKey.secret, acme1.tenantId, beta.tenantId);
   const sdk = createClient({ url: http.baseUrl, apiKey: fullKey.secret });
   const plain = await sdk.db("plain").collection("notes").get("secret");
   ok(plain.ok && plain.data.data["owner"] === "plain", "the project read primes the SDK read cache");

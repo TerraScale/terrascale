@@ -416,6 +416,7 @@ final class TerraScaleTransport {
   }
 
   Future<Object?> requestJson({
+    bool binaryResponse = false,
     required String method,
     required String path,
     Map<String, String?>? query,
@@ -439,7 +440,9 @@ final class TerraScaleTransport {
         (encodedJsonBody != null
             ? utf8.encode(encodedJsonBody)
             : jsonBody == null ? null : _encodeJsonBodyBytes(jsonBody));
-    final isIdempotent = idempotent ?? (method == 'GET' || method == 'HEAD');
+    final conditionalPut = method == 'PUT' &&
+        (hasHttpHeader(requestHeaders, 'if-match') || hasHttpHeader(requestHeaders, 'if-none-match'));
+    final isIdempotent = !conditionalPut && (idempotent ?? (method == 'GET' || method == 'HEAD'));
     final scope = bookmarkScope(path);
     final inferredProject = isInferredProjectPath(path);
     final configuredAttempts = options?.maxAttempts ?? _maxAttempts;
@@ -450,7 +453,6 @@ final class TerraScaleTransport {
     final followRedirects = !isWrite(method, path);
     final querySuffix = encodedQuery ?? (query == null || query.isEmpty ? '' : encodeQueryString(query));
     Uri? cachedBaseUri = querySuffix.isEmpty ? prebuiltUri : null;
-
     var edgeTokenFailed = false;
     var refreshed = false;
     String? renewedToken;
@@ -500,7 +502,7 @@ final class TerraScaleTransport {
         reqHeaders.addAll(requestHeaders);
       }
       if (!hasAccept) {
-        reqHeaders['accept'] = 'application/json';
+        reqHeaders['accept'] = binaryResponse ? '*/*' : 'application/json';
       }
       if (bodyBytes != null && !hasContentType) {
         reqHeaders['content-type'] = 'application/json';
@@ -557,8 +559,10 @@ final class TerraScaleTransport {
           }
         }
         if (response.statusCode >= 200 && response.statusCode < 300) {
+          if (binaryResponse) return response;
           return _parseJsonBytes(response.bodyBytes, response.statusCode);
         }
+        if (binaryResponse && response.statusCode == 304) return response;
         final text = utf8.decode(response.bodyBytes, allowMalformed: true);
         throw parseHttpError(
           status: response.statusCode,

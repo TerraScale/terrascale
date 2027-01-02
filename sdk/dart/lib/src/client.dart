@@ -1,6 +1,7 @@
 import 'package:http/http.dart' as http;
 
 import 'database.dart';
+import 'files.dart';
 import 'functions.dart';
 import 'models.dart';
 import 'queue_admin.dart';
@@ -11,6 +12,7 @@ import 'transport.dart';
 final class TerraScaleClient {
   TerraScaleClient({
     required String url,
+    String? filesUrl,
     TokenProvider? getToken,
     String? token,
     Map<String, String>? headers,
@@ -20,7 +22,8 @@ final class TerraScaleClient {
     bool forwardBookmarks = true,
     http.Client? httpClient,
     bool autoBatch = true,
-  }) : _transport = TerraScaleTransport(
+  })  : filesUrl = resolveFilesUrl(url, filesUrl),
+        _transport = TerraScaleTransport(
           baseUrl: url,
           token: token,
           tokenSource: getToken == null ? null : TokenSource(getToken),
@@ -33,7 +36,9 @@ final class TerraScaleClient {
           autoBatch: autoBatch,
         );
 
-  TerraScaleClient._(this._transport);
+  TerraScaleClient._(this._transport, this.filesUrl);
+
+  final String filesUrl;
 
   final TerraScaleTransport _transport;
 
@@ -51,9 +56,27 @@ final class TerraScaleClient {
     _transport.setToken(token);
   }
 
-  TerraScaleClient withToken(String? token) => TerraScaleClient._(_transport.withToken(token));
+  TerraScaleClient withToken(String? token) => TerraScaleClient._(_transport.withToken(token), filesUrl);
 
-  TerraScaleClient withHeaders(Map<String, String> headers) => TerraScaleClient._(_transport.withHeaders(headers));
+  TerraScaleClient withHeaders(Map<String, String> headers) => TerraScaleClient._(_transport.withHeaders(headers), filesUrl);
+
+  FilesClient files({String? projectId}) => FilesClient(_transport, filesUrl, projectId);
+
+  Future<TenantInfo> ensureTenant({
+    required String type,
+    required String externalId,
+    required String displayName,
+    Map<String, String>? attributes,
+    String? projectId,
+    RequestOptions? options,
+  }) =>
+      files(projectId: projectId).ensureTenant(
+        type: type,
+        externalId: externalId,
+        displayName: displayName,
+        attributes: attributes,
+        options: options,
+      );
 
   DatabaseClient db(String database, {String? projectId}) {
     return DatabaseClient(

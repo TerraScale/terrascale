@@ -10,6 +10,7 @@ if TYPE_CHECKING:
 
 from .database import AsyncDatabaseClient, DatabaseClient
 from .errors import TerraScaleError
+from .files import AsyncFilesClient, FilesClient, TenantInfo, files_root
 from .models import (
     DatabaseDetails,
     DatabaseInfo,
@@ -53,6 +54,7 @@ class TerraScaleClient:
         self,
         base_url: str,
         *,
+        files_base_url: str | None = None,
         api_key: str | None = None,
         token: str | None = None,
         project_id: str | None = None,
@@ -80,6 +82,7 @@ class TerraScaleClient:
         if not queue_auto_batch:
             set_sync_auto_batch(self._transport, False)
         self.project_id = project_id or None
+        self.files_base_url = files_root(self.base_url, files_base_url)
 
     def __enter__(self) -> Self:
         return self
@@ -183,6 +186,20 @@ class TerraScaleClient:
         raw = self._transport.json("DELETE", scoped_path(pid, "databases", name), idempotent=True, options=options)
         return DeletedResponse.from_dict(raw)
 
+    def files(self, project_id: str | None = None) -> FilesClient:
+        return FilesClient(self._transport, self.files_base_url, self.project_id if project_id is None else project_id)
+
+    def ensure_tenant(
+        self, type: str, external_id: str, display_name: str, *, attributes: Mapping[str, str] | None = None,
+        project_id: str | None = None, options: RequestOptions | None = None,
+    ) -> TenantInfo:
+        body: dict[str, Any] = {"type": type, "externalId": external_id, "displayName": display_name}
+        if attributes is not None:
+            body["attributes"] = dict(attributes)
+        path = scoped_path(self.project_id if project_id is None else project_id, "tenants")
+        raw = self._transport.json("POST", path, json_body=body, idempotent=True, options=options)
+        return TenantInfo.from_dict(raw)
+
     def db(self, name: str, *, project_id: str | None = None) -> DatabaseClient:
         pid = project_id if project_id is not None else self.project_id
         return DatabaseClient(self._transport, pid, name)
@@ -271,6 +288,7 @@ class AsyncTerraScaleClient:
         self,
         base_url: str,
         *,
+        files_base_url: str | None = None,
         api_key: str | None = None,
         token: str | None = None,
         project_id: str | None = None,
@@ -298,6 +316,7 @@ class AsyncTerraScaleClient:
         if not queue_auto_batch:
             set_async_auto_batch(self._transport, False)
         self.project_id = project_id or None
+        self.files_base_url = files_root(self.base_url, files_base_url)
 
     async def __aenter__(self) -> Self:
         return self
@@ -401,6 +420,20 @@ class AsyncTerraScaleClient:
         pid = project_id if project_id is not None else self.project_id
         raw = await self._transport.json("DELETE", scoped_path(pid, "databases", name), idempotent=True, options=options)
         return DeletedResponse.from_dict(raw)
+
+    def files(self, project_id: str | None = None) -> AsyncFilesClient:
+        return AsyncFilesClient(self._transport, self.files_base_url, self.project_id if project_id is None else project_id)
+
+    async def ensure_tenant(
+        self, type: str, external_id: str, display_name: str, *, attributes: Mapping[str, str] | None = None,
+        project_id: str | None = None, options: RequestOptions | None = None,
+    ) -> TenantInfo:
+        body: dict[str, Any] = {"type": type, "externalId": external_id, "displayName": display_name}
+        if attributes is not None:
+            body["attributes"] = dict(attributes)
+        path = scoped_path(self.project_id if project_id is None else project_id, "tenants")
+        raw = await self._transport.json("POST", path, json_body=body, idempotent=True, options=options)
+        return TenantInfo.from_dict(raw)
 
     def db(self, name: str, *, project_id: str | None = None) -> AsyncDatabaseClient:
         pid = project_id if project_id is not None else self.project_id

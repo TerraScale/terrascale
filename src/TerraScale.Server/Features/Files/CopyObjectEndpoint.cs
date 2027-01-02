@@ -24,6 +24,8 @@ public sealed class CopyObjectEndpoint(
     {
         Post("/projects/{projectId}/buckets/{bucket}/copy");
         Alias("/buckets/{bucket}/copy");
+        Alias("/tenants/{tenantId}/buckets/{bucket}/copy");
+        Alias("/projects/{projectId}/tenants/{tenantId}/buckets/{bucket}/copy");
         AuthenticateInHandler();
         Tags("Files");
         Metadata(FileRouteMetadata.Instance);
@@ -39,7 +41,7 @@ public sealed class CopyObjectEndpoint(
 
     public override async ValueTask<IResult> HandleAsync(CopyObjectRequest request, CancellationToken cancellationToken)
     {
-        var access = await auth.AuthorizeProjectAsync(HttpContext, DatabaseAccess.RouteValue(HttpContext, "projectId"), cancellationToken);
+        var access = await auth.AuthorizeFilesAsync(HttpContext, DatabaseAccess.RouteValue(HttpContext, "projectId"), cancellationToken);
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
@@ -54,10 +56,10 @@ public sealed class CopyObjectEndpoint(
         if (request.IfNoneMatch is not (null or "*")) { return RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", "ifNoneMatch accepts only *."); }
         var bucket = DatabaseAccess.RouteValue(HttpContext, "bucket");
         var sourceBucket = string.IsNullOrEmpty(request.SourceBucket) ? bucket : request.SourceBucket;
-        if (FileCatalogStore.IsInternalBucket(sourceBucket)) { return RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "bucket_not_found", $"Bucket '{sourceBucket}' not found."); }
+        if (FileScope.Reserved(sourceBucket.Trim())) { return RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "bucket_not_found", $"Bucket '{sourceBucket}' not found."); }
         return await ObjectLookup.ResolveObjectAsync(
-            HttpContext, catalog, project.Id, sourceBucket, request.SourceKey,
-            source => CheckAsync(project, bucket, request, source, cancellationToken),
+            HttpContext, catalog, project.Id, FileScope.Bucket(HttpContext, sourceBucket), request.SourceKey,
+            source => CheckAsync(project, FileScope.Bucket(HttpContext, bucket), request, source, cancellationToken),
             cancellationToken);
     }
 

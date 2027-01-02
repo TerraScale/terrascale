@@ -6,6 +6,16 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Files;
 
+internal static class FileScope
+{
+    internal static string? TenantId(HttpContext context) => context.Request.RouteValues["tenantId"] as string;
+
+    internal static string Bucket(HttpContext context, string name) =>
+        TenantId(context) is { } tenantId ? FileCatalogStore.TenantBucketName(tenantId, name) : name;
+
+    internal static bool Reserved(string name) => FileCatalogStore.IsManagedBucket(name) || FileCatalogStore.IsTenantBucket(name);
+}
+
 public sealed class FileRouteMetadata
 {
     public static FileRouteMetadata Instance { get; } = new();
@@ -23,7 +33,7 @@ public sealed class FileRouteGate(RequestDelegate next, FileCatalogStore catalog
     {
         ArgumentNullException.ThrowIfNull(context);
         if (context.Request.RouteValues["bucket"] is string bucket
-            && FileCatalogStore.IsManagedBucket(bucket)
+            && FileScope.Reserved(bucket.Trim())
             && context.GetEndpoint()?.Metadata.GetMetadata<FileRouteMetadata>() is not null)
         {
             return new ApiErrorResult(StatusCodes.Status404NotFound, "bucket_not_found", $"Bucket '{bucket}' not found.").ExecuteAsync(context);

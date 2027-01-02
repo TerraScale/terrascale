@@ -308,6 +308,7 @@ type AccountExportApiKey struct {
 }
 
 type AccountExportNamedResource struct {
+	TenantID  string `json:"tenantId,omitempty"`
 	ID        string `json:"id"`
 	Name      string `json:"name"`
 	CreatedAt string `json:"createdAt"`

@@ -172,7 +172,7 @@ public sealed record DocumentEventData(
     IReadOnlyDictionary<string, JsonElement>? Document,
     bool Truncated);
 
-public sealed record FileEventData(string Bucket, string Key, long? SizeBytes);
+public sealed record FileEventData(string Bucket, string Key, long? SizeBytes, string? TenantId = null);
 
 public sealed record BackupEventData(string DatabaseId, string ObjectKey, long RawBytes, long CompressedBytes, string RawSha256);
 

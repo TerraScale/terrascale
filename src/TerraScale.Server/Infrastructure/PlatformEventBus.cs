@@ -1,8 +1,8 @@
 namespace TerraScale.Server.Infrastructure;
 
-public readonly record struct FileUploadedEvent(string ProjectId, string Bucket, string Key, long SizeBytes, DateTimeOffset OccurredAt);
+public readonly record struct FileUploadedEvent(string ProjectId, string Bucket, string Key, long SizeBytes, DateTimeOffset OccurredAt, string? TenantId = null);
 
-public readonly record struct FileDeletedEvent(string ProjectId, string Bucket, string Key, DateTimeOffset OccurredAt);
+public readonly record struct FileDeletedEvent(string ProjectId, string Bucket, string Key, DateTimeOffset OccurredAt, string? TenantId = null);
 
 public readonly record struct BackupCompletedEvent(
     string ProjectId,
