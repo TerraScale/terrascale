@@ -747,7 +747,7 @@ public sealed partial class DocumentEngine
             ? projection.SelectColumnCount
             : plan.Compiled?.SelectColumnCount ?? DocumentCodec.SelectColumnCount(schema);
         var tallies = request is { IncludeTotal: true, Where: not null, Cursor: null } && (plan.Compiled is not null ? MatchTally.Counts(plan.Compiled, plan.Keys) : MatchTally.Counts(schema, plan.Keys));
-        var orderBy = QueryCompiler.OrderBySql(tallies ? MatchTally.Wrap(plan.Keys) : plan.Keys);
+        var orderBy = QueryCompiler.OrderBySql(tallies ? MatchTally.Wrap(plan.Keys) : QueryCompiler.ShouldSuppressIdIndexScan(plan.Schema, plan.Compiled, request, plan.Keys) ? QueryCompiler.SuppressIdIndexScan(plan.Keys) : plan.Keys);
         var sql = $"SELECT {selectCols}, {QueryCompiler.KeyColumnsSql(plan.Keys)} FROM {table} t0 WHERE {predicate} ORDER BY {orderBy} LIMIT @_limit OFFSET @_offset;";
         MatchTally.Start();
         var fetched = ExecutePagedQueryRaw(db, state, sql, queryParams, schema, plan.Compiled, projection, request.Limit, keyOrdinal, plan.Keys.Count);

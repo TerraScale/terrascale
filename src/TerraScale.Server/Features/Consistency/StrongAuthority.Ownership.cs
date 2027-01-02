@@ -233,9 +233,19 @@ public sealed partial class StrongAuthority
             {
                 state.Entry = other.Entry;
                 state.Revision = other.Revision;
+                if (other.Entry != current && other.Entry.Term >= current.Term)
+                {
+                    LogTakeOverYielded(_logger, state.EngineKey, state.Mode, other.Entry.Owner, other.Entry.Term);
+                }
+                else
+                {
+                    LogTakeOverFailed(_logger, state.EngineKey, state.Mode, $"the ownership store still holds {other.Entry.Owner} at term {other.Entry.Term}");
+                }
+
+                return false;
             }
 
-            LogTakeOverFailed(_logger, state.EngineKey, state.Mode, "another server changed the owner first, or the ownership store did not answer");
+            LogTakeOverFailed(_logger, state.EngineKey, state.Mode, written is StrongEntryMissing ? "the ownership entry is missing" : "the ownership store did not answer");
             return false;
         }
 

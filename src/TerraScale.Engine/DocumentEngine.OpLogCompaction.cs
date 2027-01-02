@@ -13,7 +13,7 @@ public sealed partial class DocumentEngine
 
     internal const string QueueCompactedThroughMetaKey = "queue_oplog_compacted_through";
 
-    public static readonly TimeSpan SettledOpRetention = TimeSpan.FromHours(24);
+    public static readonly TimeSpan SettledOpRetention = TimeSpan.FromHours(6);
 
     private const long SettledMinLastSeq = 500;
 
@@ -246,7 +246,7 @@ public sealed partial class DocumentEngine
     private DateTimeOffset ResolveSettledCutoff(OpLogCompactionPlan plan)
     {
         var floor = timeProvider.GetUtcNow() - SettledOpRetention;
-        return floor < plan.DeletedCutoff ? floor : plan.DeletedCutoff;
+        return floor < plan.RetentionCutoff ? floor : plan.RetentionCutoff;
     }
 
     private static List<(string Name, object? Value)> CompactionParameters(

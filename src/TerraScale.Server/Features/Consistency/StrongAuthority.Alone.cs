@@ -108,6 +108,6 @@ public sealed partial class StrongAuthority
         LogAlone(_logger, state.EngineKey, state.Mode, entry.Term);
     }
 
-    [LoggerMessage(7608, LogLevel.Warning, "Database {DatabaseKey} ({Mode}) continues on this server alone at term {Term}; the next server that catches up becomes its second copy")]
+    [LoggerMessage(7670, LogLevel.Warning, "Database {DatabaseKey} ({Mode}) continues on this server alone at term {Term}; the next server that catches up becomes its second copy")]
     private static partial void LogAlone(ILogger logger, string databaseKey, string mode, long term);
 }

@@ -344,7 +344,7 @@ public sealed partial class StrongAuthority : IStrongCommits, IServerInitializer
         state.Serving = false;
         state.Leased = false;
         state.Proven = false;
-        if (expected)
+        if (expected || Volatile.Read(ref _isStopping) != 0 || _replication.Retirement.Sealed)
         {
             LogSteppedDownExpected(_logger, state.EngineKey, state.Mode, state.Entry?.Term ?? 0, reason);
         }
@@ -373,7 +373,7 @@ public sealed partial class StrongAuthority : IStrongCommits, IServerInitializer
         return separator > 2 && separator < databaseKey.Length - 1 ? (databaseKey[2..separator], databaseKey[(separator + 1)..]) : null;
     }
 
-    [LoggerMessage(7601, LogLevel.Information, "Database {DatabaseKey} ({Mode}) is served here at term {Term} with backup {Backup}")]
+    [LoggerMessage(7666, LogLevel.Information, "Database {DatabaseKey} ({Mode}) is served here at term {Term} with backup {Backup}")]
     private static partial void LogServing(ILogger logger, string databaseKey, string mode, long term, string backup);
 
     [LoggerMessage(7660, LogLevel.Information, "Database {DatabaseKey} ({Mode}) stopped being served here at term {Term}: {Reason}")]
@@ -382,15 +382,18 @@ public sealed partial class StrongAuthority : IStrongCommits, IServerInitializer
     [LoggerMessage(7661, LogLevel.Warning, "Database {DatabaseKey} ({Mode}) stopped being served here at term {Term}: {Reason}")]
     private static partial void LogSteppedDown(ILogger logger, string databaseKey, string mode, long term, string reason);
 
-    [LoggerMessage(7603, LogLevel.Warning, "Database {DatabaseKey} ({Mode}) could not be taken over: {Reason}")]
+    [LoggerMessage(7664, LogLevel.Warning, "Database {DatabaseKey} ({Mode}) could not be taken over: {Reason}")]
     private static partial void LogTakeOverFailed(ILogger logger, string databaseKey, string mode, string reason);
 
-    [LoggerMessage(7604, LogLevel.Warning, "Strong consistency storage failed during {Step}: {Reason}")]
+    [LoggerMessage(7665, LogLevel.Information, "Database {DatabaseKey} ({Mode}) takeover yielded to {Owner} at term {Term}")]
+    private static partial void LogTakeOverYielded(ILogger logger, string databaseKey, string mode, string owner, long term);
+
+    [LoggerMessage(7667, LogLevel.Warning, "Strong consistency storage failed during {Step}: {Reason}")]
     private static partial void LogStoreFault(ILogger logger, string step, string reason);
 
-    [LoggerMessage(7605, LogLevel.Warning, "Some regional or strong databases were not handed to another server before this one stopped")]
+    [LoggerMessage(7668, LogLevel.Warning, "Some regional or strong databases were not handed to another server before this one stopped")]
     private static partial void LogHandoffUnfinished(ILogger logger);
 
-    [LoggerMessage(7607, LogLevel.Error, "Strong consistency maintenance failed for {DatabaseKey}")]
+    [LoggerMessage(7669, LogLevel.Error, "Strong consistency maintenance failed for {DatabaseKey}")]
     private static partial void LogTickFailed(ILogger logger, string databaseKey, Exception exception);
 }

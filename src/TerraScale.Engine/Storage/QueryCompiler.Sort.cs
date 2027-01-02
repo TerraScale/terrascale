@@ -73,6 +73,221 @@ internal static partial class QueryCompiler
         return string.Join(", ", parts);
     }
 
+    public static IReadOnlyList<SortKey> SuppressIdIndexScan(IReadOnlyList<SortKey> keys)
+    {
+        if (keys.Count == 0)
+        {
+            return keys;
+        }
+
+        if (keys.Count == 1)
+        {
+            return [keys[0] with { Sql = $"+{keys[0].Sql}" }];
+        }
+
+        var suppressed = new SortKey[keys.Count];
+        suppressed[0] = keys[0] with { Sql = $"+{keys[0].Sql}" };
+        for (var i = 1; i < keys.Count; i++)
+        {
+            suppressed[i] = keys[i];
+        }
+        return suppressed;
+    }
+
+    public static bool ShouldSuppressIdIndexScan(
+        CollectionDefinition schema,
+        CompiledCollection? compiled,
+        QueryRequest request,
+        IReadOnlyList<SortKey> keys) =>
+        request is { Where: not null, Cursor: null }
+        && keys.Count == 1
+        && string.Equals(keys[0].Field, "id", StringComparison.Ordinal)
+        && IsSelectiveUnindexedFilter(schema, compiled, request.Where, depth: 0);
+
+    private static bool IsSelectiveUnindexedFilter(
+        CollectionDefinition schema,
+        CompiledCollection? compiled,
+        FilterNode node,
+        int depth)
+    {
+        if (depth > QueryLimits.MaxFilterDepth || node.Args is not null || node.Op is FilterOperator.Relation or FilterOperator.Not)
+        {
+            return false;
+        }
+
+        if (node.Op == FilterOperator.And)
+        {
+            if (node.Children is not { Count: > 0 } children)
+            {
+                return false;
+            }
+
+            var hasSelective = false;
+            for (var i = 0; i < children.Count; i++)
+            {
+                if (children[i] is not { } child)
+                {
+                    return false;
+                }
+                if (CanUseIndex(schema, compiled, child, depth + 1))
+                {
+                    return false;
+                }
+                if (IsSelectiveUnindexedFilter(schema, compiled, child, depth + 1))
+                {
+                    hasSelective = true;
+                }
+            }
+            return hasSelective;
+        }
+
+        if (node.Op == FilterOperator.Or)
+        {
+            if (node.Children is not { Count: > 0 } children)
+            {
+                return false;
+            }
+
+            for (var i = 0; i < children.Count; i++)
+            {
+                if (children[i] is not { } child || !IsSelectiveUnindexedFilter(schema, compiled, child, depth + 1))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        if (node.Fields is { Count: > 0 } tupleFields)
+        {
+            return node.Op == FilterOperator.In && !HasUsableIndexForField(schema, compiled, tupleFields[0]);
+        }
+
+        if (node.Field is { } field)
+        {
+            if (HasUsableIndexForField(schema, compiled, field))
+            {
+                return false;
+            }
+
+            return node.Op is FilterOperator.Eq
+                or FilterOperator.In
+                or FilterOperator.Contains
+                or FilterOperator.IContains
+                or FilterOperator.StartsWith
+                or FilterOperator.EndsWith
+                or FilterOperator.ArrayContains;
+        }
+
+        return false;
+    }
+
+    private static bool CanUseIndex(
+        CollectionDefinition schema,
+        CompiledCollection? compiled,
+        FilterNode node,
+        int depth)
+    {
+        if (depth > QueryLimits.MaxFilterDepth || node.Args is not null || node.Op == FilterOperator.Not)
+        {
+            return false;
+        }
+
+        if (node.Op == FilterOperator.Relation)
+        {
+            return true;
+        }
+
+        if (node.Op == FilterOperator.And)
+        {
+            if (node.Children is not { Count: > 0 } children)
+            {
+                return false;
+            }
+
+            for (var i = 0; i < children.Count; i++)
+            {
+                if (children[i] is { } child && CanUseIndex(schema, compiled, child, depth + 1))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        if (node.Op == FilterOperator.Or)
+        {
+            if (node.Children is not { Count: > 0 } children)
+            {
+                return false;
+            }
+
+            for (var i = 0; i < children.Count; i++)
+            {
+                if (children[i] is not { } child || !CanUseIndex(schema, compiled, child, depth + 1))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        if (node.Fields is { Count: > 0 } tupleFields)
+        {
+            return node.Op == FilterOperator.In && HasUsableIndexForField(schema, compiled, tupleFields[0]);
+        }
+
+        if (node.Field is { } field)
+        {
+            return node.Op is FilterOperator.Eq
+                    or FilterOperator.In
+                    or FilterOperator.Gt
+                    or FilterOperator.Gte
+                    or FilterOperator.Lt
+                    or FilterOperator.Lte
+                    or FilterOperator.Between
+                    or FilterOperator.IsNull
+                    or FilterOperator.StartsWith
+                && HasUsableIndexForField(schema, compiled, field);
+        }
+
+        return false;
+    }
+
+    private static bool HasUsableIndexForField(
+        CollectionDefinition schema,
+        CompiledCollection? compiled,
+        string field)
+    {
+        if (string.Equals(field, "id", StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        if (string.Equals(field, "createdAt", StringComparison.Ordinal))
+        {
+            return compiled?.HasCreatedAtIndex ?? HasDeclaredIndex(schema, "createdAt");
+        }
+
+        if (schema.Mode != CollectionMode.Schemaless)
+        {
+            for (var i = 0; i < schema.Fields.Count; i++)
+            {
+                var declared = schema.Fields[i];
+                if (string.Equals(declared.Name, field, StringComparison.Ordinal))
+                {
+                    if (declared.Unique || declared.Type == FieldType.Ref)
+                    {
+                        return true;
+                    }
+                    break;
+                }
+            }
+        }
+
+        return HasDeclaredIndex(schema, field);
+    }
+
     public static BuildSortKeysOutcome BuildSortKeys(
         CollectionDefinition schema,
         IReadOnlyList<SortSpec>? sorts,
