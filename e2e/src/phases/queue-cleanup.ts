@@ -44,13 +44,15 @@ export async function queueCleanupStep({ http, step, base, token, tenant, post, 
     equal(expectJson(await post("/queues/tidy/purge", { state: "dead", olderThanSeconds: 2, limit: 2 }), 200, "purge two"), { purged: 2, more: true }, "at most the limit");
     equal(expectJson(await post("/queues/tidy/purge", { state: "dead", olderThanSeconds: 2, limit: 2 }), 200, "purge rest"), { purged: 1 }, "the rest");
     equal(await reasons(), { max_attempts: 1 }, "the recent one stays");
-    equal(expectJson(await patch("/queues/tidy", { dropExpired: true }), 200, "drop expired")["dropExpired"], true, "the setting is reported");
+    equal(expectJson(await patch("/queues/tidy", { dropExpired: true, visibilitySeconds: 60 }), 200, "drop expired")["dropExpired"], true, "the setting is reported");
     for (let i = 0; i < 3; i++) expectJson(await expiring(100), 200, "send expiring");
     expectJson(await post("/queues/tidy/send", { body: { fresh: true } }), 200, "send fresh");
     await new Promise((resolve) => setTimeout(resolve, 1_100));
-    equal((await receiveOne("receive fresh"))["body"], { fresh: true }, "expired messages do not hold up the next one");
+    const fresh = await receiveOne("receive fresh");
+    equal(fresh["body"], { fresh: true }, "expired messages do not hold up the next one");
     const after = await stats("tidy");
     equal([after["ready"], after["inFlight"], after["dead"]], [0, 1, 1], "dropped messages leave no trace in the counts");
+    expectJson(await post("/queues/tidy/ack", { id: fresh["id"], lease: fresh["lease"] }), 200, "ack fresh before console cleanup");
 
     const cookie = `ts_session=${tenant.userToken}`;
     const query = `projectId=${tenant.projectId}&db=qdb&queue=tidy&tab=dead`;
