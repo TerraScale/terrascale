@@ -135,16 +135,27 @@ public sealed partial class DocumentEngine
         };
     }
 
-    private static long ReadPragmaInt64(sqlite3 db, string pragma)
+    private static long ReadPragmaInt64(sqlite3 db, string pragma) =>
+        TryReadPragmaInt64(db, pragma, out var value) ? value : 0;
+
+    private static bool TryReadPragmaInt64(sqlite3 db, string pragma, out long value)
     {
         if (raw.sqlite3_prepare_v2(db, pragma, out var stmt) != raw.SQLITE_OK)
         {
-            return 0;
+            value = 0;
+            return false;
         }
 
         using (stmt)
         {
-            return raw.sqlite3_step(stmt) == raw.SQLITE_ROW ? raw.sqlite3_column_int64(stmt, 0) : 0;
+            if (raw.sqlite3_step(stmt) == raw.SQLITE_ROW)
+            {
+                value = raw.sqlite3_column_int64(stmt, 0);
+                return true;
+            }
         }
+
+        value = 0;
+        return false;
     }
 }

@@ -17,7 +17,8 @@ public sealed partial class QueueAuthority
     internal static readonly TimeSpan CommitMargin = TimeSpan.FromSeconds(2);
     internal static readonly TimeSpan SafetyMargin = TimeSpan.FromSeconds(4);
     internal static readonly TimeSpan TakeoverWait = LeaseDuration + SafetyMargin;
-    private static readonly TimeSpan RenewRpcTimeout = TimeSpan.FromMilliseconds(1500);
+    private const int StreamNotFound = 10059;
+    private static readonly TimeSpan RenewRpcTimeout = TimeSpan.FromMilliseconds(3000);
     private const string FencedLeasesFile = "queue-fenced-leases";
     private const int MaxPersistedFences = 64;
 
@@ -254,38 +255,84 @@ public sealed partial class QueueAuthority
         return _discovery.IsReachable(node);
     }
 
+    private static bool IsMissingBucketError(Exception ex)
+    {
+        for (var cur = ex; cur is not null; cur = cur.InnerException)
+        {
+            if (cur is NatsJSApiException js && (js.Error.ErrCode == StreamNotFound || (js.Error.Code == 404 && js.Error.ErrCode != NoMessageFound)))
+            {
+                return true;
+            }
+            if (cur is NatsJSApiNoResponseException or NatsNoReplyException)
+            {
+                return true;
+            }
+            if (cur is NatsKVException and not (NatsKVKeyNotFoundException or NatsKVKeyDeletedException or NatsKVWrongLastRevisionException))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static string FormatErrorKind(Exception ex, string? phase = null)
+    {
+        var kind = ex switch
+        {
+            NatsJSApiException js => $"{nameof(NatsJSApiException)}:{js.Error.Code}/{js.Error.ErrCode}",
+            IOException io when io.InnerException is System.Net.Sockets.SocketException sock => $"{nameof(IOException)}:{sock.SocketErrorCode}",
+            _ => ex.GetType().Name,
+        };
+        return phase is { Length: > 0 } ? $"{kind}:{phase}" : kind;
+    }
+
     private async Task RunLeaseLoopAsync(CancellationToken ct)
     {
         var hasHeld = false;
+        var consecutiveRenewFailures = 0;
         while (!ct.IsCancellationRequested && Volatile.Read(ref _stopping) == 0)
         {
             var renewed = false;
             var sendStamp = _time.GetTimestamp();
             var leaseId = Volatile.Read(ref _leaseId);
+            var phase = hasHeld ? "renew" : "acquire";
             try
             {
                 using var rpcTimer = new CancellationTokenSource(RenewRpcTimeout, _time);
                 using var rpc = CancellationTokenSource.CreateLinkedTokenSource(ct, rpcTimer.Token);
+                phase = "store";
                 var (store, _) = await EnsureStoreAndBucketAsync(rpc.Token).ConfigureAwait(false);
                 var leaseKey = QueueOwnerEncoding.NodeLeaseKey(_config.Node);
                 if (!hasHeld)
                 {
+                    phase = "acquire";
                     hasHeld = await AcquireOwnNatsLeaseAsync(store, leaseKey, rpc.Token).ConfigureAwait(false);
                     renewed = hasHeld;
                 }
                 else
                 {
+                    phase = "renew";
                     renewed = await RenewOwnNatsLeaseAsync(store, leaseKey, rpc.Token).ConfigureAwait(false);
                     if (!renewed) { hasHeld = false; }
                 }
+                if (renewed) { consecutiveRenewFailures = 0; }
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
             catch (Exception ex) when (ex is NatsException or TimeoutException or IOException or OperationCanceledException or InvalidOperationException)
             {
-                if (ex is NatsJSApiException { Error.Code: 404 }) { Volatile.Write(ref _owners, null); }
+                if (IsMissingBucketError(ex)) { Volatile.Write(ref _owners, null); }
                 if (hasHeld && Volatile.Read(ref _stopping) == 0 && !_lifetime.ApplicationStopping.IsCancellationRequested)
                 {
-                    LogRenewFailed(_logger, ex.GetType().Name);
+                    consecutiveRenewFailures++;
+                    var errorKind = FormatErrorKind(ex, phase);
+                    if (consecutiveRenewFailures == 1 && ex is OperationCanceledException or TimeoutException)
+                    {
+                        LogRenewDelayed(_logger, errorKind);
+                    }
+                    else
+                    {
+                        LogRenewFailed(_logger, errorKind);
+                    }
                 }
             }
 
@@ -375,11 +422,13 @@ public sealed partial class QueueAuthority
         string myLeaseId;
         ulong currentRev;
         long nextSeq;
+        long expectedGen;
         lock (_leaseGate)
         {
             myLeaseId = _leaseId;
             currentRev = _leaseRevision;
             nextSeq = _leaseSeq + 1;
+            expectedGen = Volatile.Read(ref _leaseGeneration);
         }
         if (currentRev == 0) { return false; }
         var sendStamp = _time.GetTimestamp();
@@ -398,8 +447,18 @@ public sealed partial class QueueAuthority
         }
         if (!string.Equals(actual.LeaseId, myLeaseId, StringComparison.Ordinal))
         {
+            bool stillCurrent;
+            lock (_leaseGate)
+            {
+                stillCurrent = string.Equals(_leaseId, myLeaseId, StringComparison.Ordinal)
+                    && Volatile.Read(ref _leaseGeneration) == expectedGen;
+            }
+            if (!stillCurrent)
+            {
+                return false;
+            }
             LogLeaseConflict(_logger, _config.Node);
-            ExpireLease(Volatile.Read(ref _leaseGeneration));
+            ExpireLease(expectedGen);
             return false;
         }
         if (_pendingLeaseSends.TryGetValue(actual.Seq, out var originalSend))
@@ -656,4 +715,7 @@ public sealed partial class QueueAuthority
         public readonly int LeaseVersion = leaseVersion;
         public readonly long ObservedAt = observedAt;
     }
+
+    [LoggerMessage(7416, LogLevel.Information, "Queue node lease renewal delayed ({ErrorKind}); retrying")]
+    private static partial void LogRenewDelayed(ILogger logger, string errorKind);
 }

@@ -10,7 +10,10 @@ public sealed record OpLogCompactionPlan(
     long ScannedThrough,
     int BatchSize,
     int MaxBatches,
-    TimeSpan BatchPause);
+    TimeSpan BatchPause)
+{
+    public long SettledHorizon { get; init; }
+}
 
 public readonly record struct OpLogConsumerHold(string Consumer, long Seq, DateTimeOffset UpdatedAt);
 

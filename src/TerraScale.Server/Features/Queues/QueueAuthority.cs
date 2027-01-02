@@ -578,55 +578,57 @@ public sealed partial class QueueAuthority : IHostedLifecycleService, IDisposabl
     private async Task RunBackgroundLoopAsync(CancellationToken ct)
     {
         var lastCheck = _time.GetTimestamp();
+        var failureBackoffMs = 0;
         while (!ct.IsCancellationRequested)
         {
             TrySignalReady();
+            var phase = "deletes";
             try
             {
                 HandOverWhenRetiring();
                 await ProcessPendingDeletesAsync(ct).ConfigureAwait(false);
+                phase = "drives";
                 var drives = DequeueBatch(_driveQueue, _driveQueued, MaxConcurrentRewrites);
                 if (drives.Count > 0) { await Task.WhenAll(drives.Select(k => DriveQuietlyAsync(k, ct))).ConfigureAwait(false); }
-
                 if (_time.GetElapsedTime(lastCheck) >= BucketCheckInterval || !_rewriteQueue.IsEmpty)
                 {
                     lastCheck = _time.GetTimestamp();
-                    using var limitTimer = new CancellationTokenSource(LookupTimeout, _time);
+                    phase = "store";
+                    using var storeTimer = new CancellationTokenSource(TimeSpan.FromSeconds(3), _time);
+                    using var storeLimit = CancellationTokenSource.CreateLinkedTokenSource(ct, storeTimer.Token);
+                    var (store, bucketId) = await EnsureStoreAndBucketAsync(storeLimit.Token).ConfigureAwait(false);
+                    using var limitTimer = new CancellationTokenSource(SyncTimeout, _time);
                     using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct, limitTimer.Token);
-                    var (store, bucketId) = await EnsureStoreAndBucketAsync(limit.Token).ConfigureAwait(false);
                     var hasLease = HasCommitLease(out _);
                     foreach (var (dbKey, entry) in _dbOwners)
                     {
                         if (string.Equals(entry.Payload.Owner, _config.Node, StringComparison.Ordinal))
                         {
                             var needsBucket = entry.Revision == 0 || !string.Equals(entry.BucketId, bucketId, StringComparison.Ordinal);
-                            var needsLeaseStamp = hasLease
-                                && !entry.Draining
-                                && QueueOwnerEncoding.IsServing(entry.Payload)
+                            var needsLeaseStamp = hasLease && !entry.Draining && QueueOwnerEncoding.IsServing(entry.Payload)
                                 && (entry.Payload.LeaseVersion < CurrentLeaseVersion || !string.Equals(entry.Payload.LeaseId, _leaseId, StringComparison.Ordinal));
-                            if (needsBucket || needsLeaseStamp)
-                            {
-                                EnqueueRewrite(dbKey);
-                            }
+                            if (needsBucket || needsLeaseStamp) { EnqueueRewrite(dbKey); }
                             else if (IsMyTurn(entry.Payload)) { EnqueueDrive(dbKey); }
                         }
                         else if (IsMyTurn(entry.Payload)) { EnqueueDrive(dbKey); }
                     }
+                    phase = "rewrites";
                     var rewrites = DequeueBatch(_rewriteQueue, _rewriteQueued, MaxConcurrentRewrites);
                     if (rewrites.Count > 0) { await Task.WhenAll(rewrites.Select(k => RewriteOwnedEntryAsync(store, k, bucketId, limit.Token))).ConfigureAwait(false); }
+                    phase = "settle";
                     await SettleBucketAsync(bucketId, ct).ConfigureAwait(false);
                 }
-                if (_rewriteQueue.IsEmpty && _driveQueue.IsEmpty && _pendingDeletes.IsEmpty)
-                {
-                    await Task.Delay(TimeSpan.FromMilliseconds(200), _time, ct).ConfigureAwait(false);
-                }
+                failureBackoffMs = 0;
+                if (_rewriteQueue.IsEmpty && _driveQueue.IsEmpty && _pendingDeletes.IsEmpty) { await Task.Delay(TimeSpan.FromMilliseconds(200), _time, ct).ConfigureAwait(false); }
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
             catch (Exception ex) when (ex is NatsException or TimeoutException or IOException or OperationCanceledException or InvalidOperationException)
             {
-                if (ex is not (OperationCanceledException or TimeoutException)) { Volatile.Write(ref _owners, null); }
-                LogMaintenanceFailed(_logger, ex.GetType().Name);
-                try { await Task.Delay(TimeSpan.FromMilliseconds(200), _time, ct).ConfigureAwait(false); }
+                var resetStore = phase == "store" || IsMissingBucketError(ex);
+                if (resetStore) { Volatile.Write(ref _owners, null); Volatile.Write(ref _ownersStream, null); }
+                failureBackoffMs = resetStore ? 200 : failureBackoffMs switch { 0 => 1000, 1000 => 2000, _ => 5000 };
+                LogMaintenanceFailed(_logger, FormatErrorKind(ex, phase));
+                try { await Task.Delay(TimeSpan.FromMilliseconds(failureBackoffMs), _time, ct).ConfigureAwait(false); }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
             }
         }

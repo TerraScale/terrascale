@@ -36,6 +36,7 @@ public sealed partial class WalCheckpointWorker(
             while (await timer.WaitForNextTickAsync(stoppingToken))
             {
                 await RunAsync(truncate: false, stoppingToken);
+                await MigrateLegacyVacuumAsync(stoppingToken);
                 await RestAsync(stoppingToken);
             }
         }
@@ -56,6 +57,27 @@ public sealed partial class WalCheckpointWorker(
         catch (OperationCanceledException) when (linked.IsCancellationRequested)
         {
             LogShutdownCheckpointTimedOut(logger);
+        }
+    }
+
+    private async ValueTask MigrateLegacyVacuumAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (await engine.TryMigrateLegacyAutoVacuumAsync(cancellationToken) is { } migrated)
+            {
+                const double bytesPerMiB = 1024.0 * 1024.0;
+                LogLegacyAutoVacuumMigrated(
+                    logger,
+                    migrated.DatabaseKey,
+                    migrated.BytesBefore / bytesPerMiB,
+                    migrated.BytesAfter / bytesPerMiB,
+                    migrated.ReclaimedBytes / bytesPerMiB);
+            }
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException and not OutOfMemoryException)
+        {
+            LogLegacyAutoVacuumCrashed(logger, exception);
         }
     }
 
@@ -125,6 +147,12 @@ public sealed partial class WalCheckpointWorker(
 
     [LoggerMessage(EventId = 9032, Level = LogLevel.Warning, Message = "Passive WAL checkpoint had {Count} additional failures not listed above")]
     private static partial void LogCheckpointMoreFailures(ILogger logger, int count);
+
+    [LoggerMessage(EventId = 9033, Level = LogLevel.Information, Message = "Migrated database {DatabaseKey} from legacy auto_vacuum to INCREMENTAL ({BeforeMiB:F1} -> {AfterMiB:F1} MiB, reclaimed {ReclaimedMiB:F1} MiB)")]
+    private static partial void LogLegacyAutoVacuumMigrated(ILogger logger, string databaseKey, double beforeMiB, double afterMiB, double reclaimedMiB);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Legacy auto_vacuum migration pass crashed")]
+    private static partial void LogLegacyAutoVacuumCrashed(ILogger logger, Exception exception);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Shutdown WAL checkpoint truncated {Checked} databases ({Busy} busy, {Failed} failed), WAL {Before} -> {After} bytes")]
     private static partial void LogShutdownCheckpoint(ILogger logger, int @checked, int busy, int failed, long before, long after);

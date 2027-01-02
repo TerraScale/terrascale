@@ -44,7 +44,7 @@ public sealed partial class DocumentEngine
                         if (rawHotFast.Slot.Catalog is { } fastCatalog)
                         {
                             if (!fastCatalog.TryGetCollection(collectionName, out var fastCompiled)) { return ValueTask.FromResult<QueryDocumentsOutcome>(new CollectionNotFound(collectionName)); }
-                            if (ftsLen == 0) { return ValueTask.FromResult<QueryDocumentsOutcome>(new QueryResponse([], request.IncludeTotal ? 0 : -1, request.Limit, request.Offset)); }
+                            if (ftsLen == 0 || !fastCompiled.HasSearchableFields) { return ValueTask.FromResult<QueryDocumentsOutcome>(new QueryResponse([], request.IncludeTotal ? 0 : -1, request.Limit, request.Offset)); }
                             if (BeginFastDeadline(rawHotFast.Handle, rawHotFast.State, SqliteAdapter.ReadCommandTimeout, cancellationToken))
                             {
                                 var ended = false;
@@ -117,7 +117,7 @@ public sealed partial class DocumentEngine
                     if (rawHot.Slot.Catalog is { } fastCatalog)
                     {
                         if (!fastCatalog.TryGetCollection(collectionName, out var fastCompiled)) { return ValueTask.FromResult<DirectJsonReadOutcome>(new CollectionNotFound(collectionName)); }
-                        if (ftsLen == 0)
+                        if (ftsLen == 0 || !fastCompiled.HasSearchableFields)
                         {
                             if (request.Where is not null && QueryCompiler.CompileWhere(fastCompiled.Schema, request.Where, fastCatalog.Schemas, "t0") is QueryCompileError whereErr)
                             {
@@ -399,7 +399,7 @@ public sealed partial class DocumentEngine
         sqlite3 db, RawHandleState state, CompiledSchemaCatalog catalog, string collectionName, SearchRequest request, string ftsQuery)
     {
         if (!catalog.TryGetCollection(collectionName, out var compiled)) { return new CollectionNotFound(collectionName); }
-        if (ftsQuery.Length == 0)
+        if (ftsQuery.Length == 0 || !compiled.HasSearchableFields)
         {
             if (request.Where is not null && QueryCompiler.CompileWhere(compiled.Schema, request.Where, catalog.Schemas, "t0") is QueryCompileError whereErr)
             {
@@ -557,7 +557,7 @@ public sealed partial class DocumentEngine
 
         if (request.IsScored) { return await ExecuteScoredSearchAsync(scope, request, schemas, schema, compiled, catalog, vectorHits, cancellationToken).ConfigureAwait(false); }
 
-        if (ftsQuery.Length == 0) { return new QueryResponse([], request.IncludeTotal ? 0 : -1, request.Limit, request.Offset); }
+        if (ftsQuery.Length == 0 || !(compiled?.HasSearchableFields ?? FtsIndex.HasSearchableFields(schema))) { return request.Where is not null && QueryCompiler.CompileWhere(schema, request.Where, schemas, "t0") is QueryCompileError whereErr ? new EngineValidationFailure(whereErr.Message) : new QueryResponse([], request.IncludeTotal ? 0 : -1, request.Limit, request.Offset); }
 
         if (compiled is not null && request.Where is null
             && request.Select is not { Count: > 0 } && request.Include is not { Count: > 0 })

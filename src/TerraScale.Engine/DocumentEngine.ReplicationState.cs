@@ -7,6 +7,8 @@ using TerraScale.Engine.Storage;
 
 namespace TerraScale.Engine;
 
+public readonly union PeerCursorPruneOutcome(int, StorageFailure);
+
 public sealed partial class DocumentEngine
 {
     private const string OpLogStatsSql =
@@ -448,6 +450,146 @@ public sealed partial class DocumentEngine
             SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
+    }
+
+    public async ValueTask<PeerCursorPruneOutcome> PruneStalePeerCursorsAsync(
+        string databaseKey,
+        IReadOnlySet<string> activePeers,
+        DateTimeOffset cutoff,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(activePeers);
+        if (!Identifiers.IsValidDatabaseKey(databaseKey) || _hot.TryEnterReader(databaseKey) is not { } slot)
+        {
+            return 0;
+        }
+
+        var opened = await OpenTrackedAsync(slot, cancellationToken).ConfigureAwait(false);
+        var stale = opened switch
+        {
+            SqliteConnection conn => await FindStalePeerCursorsAsync(conn, activePeers, cutoff, cancellationToken).ConfigureAwait(false),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
+        if (stale is not IReadOnlyList<string> peers)
+        {
+            return stale is StorageFailure failure ? failure : 0;
+        }
+
+        if (peers.Count == 0)
+        {
+            return 0;
+        }
+
+        return await DeletePeerCursorsAsync(databaseKey, peers, QueryCompiler.FormatTimestamp(cutoff), cancellationToken).ConfigureAwait(false);
+    }
+
+    public ValueTask<PeerCursorPruneOutcome> DeletePeerCursorAsync(
+        string databaseKey,
+        string peerNode,
+        DateTimeOffset cutoff,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrEmpty(peerNode)
+            || string.Equals(peerNode, nodeId, StringComparison.Ordinal)
+            || !Identifiers.IsValidDatabaseKey(databaseKey)
+            || !_hot.IsHot(databaseKey))
+        {
+            return ValueTask.FromResult<PeerCursorPruneOutcome>(0);
+        }
+
+        return DeletePeerCursorsAsync(databaseKey, [peerNode], QueryCompiler.FormatTimestamp(cutoff), cancellationToken);
+    }
+
+    private readonly union StalePeerListOutcome(IReadOnlyList<string>, StorageFailure);
+
+    private async ValueTask<StalePeerListOutcome> FindStalePeerCursorsAsync(
+        SqliteConnection conn,
+        IReadOnlySet<string> activePeers,
+        DateTimeOffset cutoff,
+        CancellationToken cancellationToken)
+    {
+        await using (conn)
+        {
+            var rows = await SqliteAdapter.QueryAsync(
+                conn,
+                transaction: null,
+                "SELECT peer_node, updated_at FROM _ts_peer_cursors WHERE peer_node <> @self;",
+                [("@self", nodeId)],
+                static reader => (Peer: reader.GetString(0), UpdatedAt: reader.GetString(1)),
+                cancellationToken).ConfigureAwait(false);
+            if (rows is not IReadOnlyList<(string Peer, string UpdatedAt)> found)
+            {
+                return rows switch
+                {
+                    SqliteBusy b => StorageFailure.Busy(b.Detail),
+                    SqliteStorageFailure f => new StorageFailure(f.Detail),
+                    IReadOnlyList<(string Peer, string UpdatedAt)> => Array.Empty<string>(),
+                };
+            }
+
+            List<string>? stale = null;
+            for (var i = 0; i < found.Count; i++)
+            {
+                var (peer, updatedAt) = found[i];
+                if (!activePeers.Contains(peer) && QueryCompiler.ParseTimestamp(updatedAt) < cutoff)
+                {
+                    (stale ??= []).Add(peer);
+                }
+            }
+
+            return stale ?? (IReadOnlyList<string>)[];
+        }
+    }
+
+    private async ValueTask<PeerCursorPruneOutcome> DeletePeerCursorsAsync(
+        string databaseKey,
+        IReadOnlyList<string> peers,
+        string cutoff,
+        CancellationToken cancellationToken)
+    {
+        await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        if (!_hot.IsHot(databaseKey))
+        {
+            return 0;
+        }
+
+        var opened = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        if (opened is not SqliteConnection conn)
+        {
+            return opened switch
+            {
+                SqliteBusy b => StorageFailure.Busy(b.Detail),
+                SqliteStorageFailure f => new StorageFailure(f.Detail),
+                SqliteConnection => 0,
+            };
+        }
+
+        await using (conn)
+        {
+            await using var tx = conn.BeginTransaction();
+            var removed = 0;
+            for (var i = 0; i < peers.Count; i++)
+            {
+                var deleted = await SqliteAdapter.ExecuteAsync(
+                    conn,
+                    tx,
+                    "DELETE FROM _ts_peer_cursors WHERE peer_node = @peer AND updated_at < @cutoff;",
+                    [("@peer", peers[i]), ("@cutoff", cutoff)],
+                    cancellationToken).ConfigureAwait(false);
+                if (deleted is int count)
+                {
+                    removed += count;
+                    continue;
+                }
+
+                await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+                return MapReplicationWriteFailure(deleted) ?? new StorageFailure("Peer cursor prune failed.");
+            }
+
+            var committed = await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false);
+            return MapReplicationWriteFailure(committed) is { } failure ? failure : removed;
+        }
     }
 
     private static StorageFailure? MapReplicationWriteFailure(SqliteWriteOutcome outcome) => outcome switch

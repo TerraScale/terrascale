@@ -181,6 +181,7 @@ public sealed partial class ReplicationCoordinator
 
             try
             {
+                await PruneForgottenPeerCursorsAsync(peerNode, cancellationToken);
                 var outcome = await _blobSync.ForgetPeerAsync(peerNode, cancellationToken);
                 var error = outcome switch
                 {
@@ -203,6 +204,20 @@ public sealed partial class ReplicationCoordinator
                 _pendingForgottenPeers.TryAdd(peerNode, 0);
                 LogForgetPeerFilesFailed(_logger, peerNode, ex.Message);
             }
+        }
+    }
+
+    private async ValueTask PruneForgottenPeerCursorsAsync(string peerNode, CancellationToken cancellationToken)
+    {
+        var cutoff = _timeProvider.GetUtcNow() - DocumentEngine.SettledOpRetention;
+        for (var i = 0; i < PlatformReplication.Stores.Count; i++)
+        {
+            _ = await _engine.DeletePeerCursorAsync(PlatformReplication.Stores[i], peerNode, cutoff, cancellationToken);
+        }
+
+        foreach (var (databaseKey, _, _) in _engine.ListHotDatabases())
+        {
+            _ = await _engine.DeletePeerCursorAsync(databaseKey, peerNode, cutoff, cancellationToken);
         }
     }
 

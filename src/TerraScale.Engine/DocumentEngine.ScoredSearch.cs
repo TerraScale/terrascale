@@ -125,7 +125,7 @@ public sealed partial class DocumentEngine
     private static ScoredPageOutcome RankText(sqlite3 db, RawHandleState? state, ScoredSearch search)
     {
         var request = search.Request;
-        if (search.Words.Count == 0) { return new ScoredPage([], request.IncludeTotal ? 0 : -1); }
+        if (search.Words.Count == 0 || !(search.Compiled?.HasSearchableFields ?? FtsIndex.HasSearchableFields(search.Schema))) { return new ScoredPage([], request.IncludeTotal ? 0 : -1); }
         var ranked = ReadTextHits(db, state, search, request.Limit, request.Offset);
         if (ranked is StorageFailure failure) { return failure; }
         var (hits, matched) = ranked switch { RankedHits value => value, StorageFailure => new RankedHits([], -1) };
@@ -211,7 +211,7 @@ public sealed partial class DocumentEngine
     private static ScoredPageOutcome RankHybrid(sqlite3 db, RawHandleState? state, ScoredSearch search, IReadOnlyList<VectorSearchHit> vectorHits)
     {
         var request = search.Request;
-        var ranked = search.Words.Count == 0 ? new RankedHits([], 0) : ReadTextHits(db, state, search, SearchLimits.HybridDepth, 0);
+        var ranked = search.Words.Count == 0 || !(search.Compiled?.HasSearchableFields ?? FtsIndex.HasSearchableFields(search.Schema)) ? new RankedHits([], 0) : ReadTextHits(db, state, search, SearchLimits.HybridDepth, 0);
         if (ranked is StorageFailure failure) { return failure; }
         var text = ranked switch { RankedHits value => value.Hits, StorageFailure => [] };
         var current = ReadMatchingIds(db, state, search, vectorHits);

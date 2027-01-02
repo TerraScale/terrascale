@@ -9,6 +9,10 @@ public sealed partial class StrongAuthority
     public const string HopHeader = "X-TerraScale-Strong-Hop";
 
     private const int RetryAfterSeconds = 1;
+    private static readonly TimeSpan ReadTransitionBudget = TimeSpan.FromMilliseconds(2500);
+    private const int ReadRetryInitialDelayMs = 150;
+    private const int ReadRetryStepDelayMs = 75;
+    private const int ReadRetryMaxDelayMs = 300;
 
     internal async ValueTask<StrongRoute> RouteAsync(HttpContext context, DatabaseInfo database, CancellationToken cancellationToken, bool atHome = false)
     {
@@ -54,12 +58,51 @@ public sealed partial class StrongAuthority
             ForgetHop(context);
         }
 
+        var canRetryRead = IsSafeToRepeat(context.Request)
+            && !context.Request.Headers.ContainsKey(HopHeader)
+            && _discovery.GetPeers().Count > 0;
+        var deadline = canRetryRead ? _time.GetTimestamp() + (long)(ReadTransitionBudget.TotalSeconds * _time.TimestampFrequency) : 0;
+        var delayMs = ReadRetryInitialDelayMs;
+        var retrying = false;
+
+        while (true)
+        {
+            if (await TryRouteAsync(context, database, state, retrying, cancellationToken).ConfigureAwait(false) is { } resolved)
+            {
+                return resolved;
+            }
+
+            if (!canRetryRead || context.Response.HasStarted || cancellationToken.IsCancellationRequested)
+            {
+                return new StrongNotServed(Unavailable(context));
+            }
+
+            if (IsChanging(database) || IsOutdated(database))
+            {
+                return new StrongModeChanged();
+            }
+
+            var remainingMs = (deadline - _time.GetTimestamp()) * 1000.0 / _time.TimestampFrequency;
+            if (remainingMs <= 0)
+            {
+                return new StrongNotServed(Unavailable(context));
+            }
+
+            var waitMs = (int)Math.Min(delayMs, Math.Ceiling(remainingMs));
+            await Task.Delay(TimeSpan.FromMilliseconds(waitMs), _time, cancellationToken).ConfigureAwait(false);
+            delayMs = Math.Min(delayMs + ReadRetryStepDelayMs, ReadRetryMaxDelayMs);
+            retrying = true;
+        }
+    }
+
+    private async ValueTask<StrongRoute?> TryRouteAsync(HttpContext context, DatabaseInfo database, StrongDatabase state, bool retrying, CancellationToken cancellationToken)
+    {
         if (await CanReadAsync(state, cancellationToken).ConfigureAwait(false))
         {
             return await ServeHereAsync(context, state, cancellationToken).ConfigureAwait(false);
         }
 
-        if (state.Entry is null && await FindOwnerAsync(state, cancellationToken).ConfigureAwait(false) is null)
+        if ((state.Entry is null || retrying) && await FindOwnerAsync(state, cancellationToken).ConfigureAwait(false) is null)
         {
             if (IsChanging(database) || IsOutdated(database)) { return new StrongModeChanged(); }
             return await ForwardToRegionAsync(context, state, cancellationToken).ConfigureAwait(false);
@@ -113,7 +156,7 @@ public sealed partial class StrongAuthority
             }
         }
 
-        return new StrongNotServed(Unavailable(context));
+        return null;
     }
 
     private async ValueTask<StrongRoute> ServeHereAsync(HttpContext context, StrongDatabase state, CancellationToken cancellationToken)
@@ -158,11 +201,11 @@ public sealed partial class StrongAuthority
             StrongStoreUnreachable => null,
         };
 
-    private async ValueTask<StrongRoute> ForwardToRegionAsync(HttpContext context, StrongDatabase state, CancellationToken cancellationToken)
+    private async ValueTask<StrongRoute?> ForwardToRegionAsync(HttpContext context, StrongDatabase state, CancellationToken cancellationToken)
     {
         if (AllowsHere(state) || context.Request.Headers.ContainsKey(HopHeader))
         {
-            return new StrongNotServed(Unavailable(context));
+            return null;
         }
 
         foreach (var peer in DatabaseRegionProxyMiddleware.SelectTargetPeers(_discovery, state.Regions ?? []))
@@ -180,7 +223,7 @@ public sealed partial class StrongAuthority
             }
         }
 
-        return new StrongNotServed(Unavailable(context));
+        return null;
     }
 
     private async ValueTask<StrongRoute> ForwardAsync(HttpContext context, StrongDatabase state, PeerDescriptor peer, CancellationToken cancellationToken)

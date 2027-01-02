@@ -66,15 +66,64 @@ internal static class FtsIndex
         };
     }
 
-    public static ValueTask<SqliteWriteOutcome> DeleteRowidAsync(
+    public static bool HasSearchableFields(CollectionDefinition schema)
+    {
+        if (schema.Mode != CollectionMode.Schema)
+        {
+            return true;
+        }
+
+        for (var i = 0; i < schema.Fields.Count; i++)
+        {
+            if (schema.Fields[i].Searchable)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public static ValueTask<SqliteScalarOutcome> ProbeExistsAsync(
+        SqliteConnection conn,
+        SqliteTransaction? tx,
+        string collection,
+        CancellationToken cancellationToken) =>
+        SqliteAdapter.ScalarAsync(
+            conn,
+            tx,
+            "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = @name LIMIT 1;",
+            [("@name", Identifiers.FtsTable(collection))],
+            cancellationToken);
+
+    public static async ValueTask<SqliteWriteOutcome> DeleteRowidAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
         string collection,
         long rowid,
         CancellationToken cancellationToken)
     {
+        var exists = await ProbeExistsAsync(conn, tx, collection, cancellationToken).ConfigureAwait(false);
+        switch (exists)
+        {
+            case SqliteScalarValue { Value: null or DBNull }:
+                return 0;
+            case SqliteScalarValue:
+                break;
+            case SqliteUniqueViolation u:
+                return u;
+            case SqliteForeignKeyViolation fk:
+                return fk;
+            case SqliteConstraintViolation c:
+                return c;
+            case SqliteBusy b:
+                return b;
+            case SqliteStorageFailure f:
+                return f;
+        }
+
         var fts = Identifiers.Quote(Identifiers.FtsTable(collection));
-        return SqliteAdapter.ExecuteAsync(conn, tx, $"DELETE FROM {fts} WHERE rowid = @rowid;", [("@rowid", rowid)], cancellationToken);
+        return await SqliteAdapter.ExecuteAsync(conn, tx, $"DELETE FROM {fts} WHERE rowid = @rowid;", [("@rowid", rowid)], cancellationToken).ConfigureAwait(false);
     }
 
     internal sealed class PendingRefresh
@@ -163,10 +212,32 @@ internal static class FtsIndex
             {
                 return new SqliteStorageFailure("Invalid collection metadata during search index repair.");
             }
-            if (!rebuildAll && !schema.Fields.Any(DeleteChildEdge.RefreshesSearch)) { continue; }
-            var repaired = rebuildAll
-                ? await ReindexAsync(conn, tx, schema, cancellationToken).ConfigureAwait(false)
-                : await ReindexRowsAsync(conn, tx, schema, cancellationToken, repairSetNull: true).ConfigureAwait(false);
+            if (rebuildAll)
+            {
+                var rebuilt = await ReindexAsync(conn, tx, schema, cancellationToken).ConfigureAwait(false);
+                if (rebuilt is not int) { return rebuilt; }
+                continue;
+            }
+            if (!schema.Fields.Any(DeleteChildEdge.RefreshesSearch) || !HasSearchableFields(schema)) { continue; }
+            var exists = await ProbeExistsAsync(conn, tx, schema.Name, cancellationToken).ConfigureAwait(false);
+            switch (exists)
+            {
+                case SqliteScalarValue { Value: null or DBNull }:
+                    continue;
+                case SqliteScalarValue:
+                    break;
+                case SqliteUniqueViolation u:
+                    return u;
+                case SqliteForeignKeyViolation fk:
+                    return fk;
+                case SqliteConstraintViolation c:
+                    return c;
+                case SqliteBusy b:
+                    return b;
+                case SqliteStorageFailure f:
+                    return f;
+            }
+            var repaired = await ReindexRowsAsync(conn, tx, schema, cancellationToken, repairSetNull: true).ConfigureAwait(false);
             if (repaired is not int) { return repaired; }
         }
         return 0;
@@ -178,10 +249,13 @@ internal static class FtsIndex
         CollectionDefinition schema,
         CancellationToken cancellationToken)
     {
+        if (!HasSearchableFields(schema))
+        {
+            return await SqliteAdapter.ExecuteAsync(conn, tx, SchemaCompiler.BuildDropFtsSql(schema.Name), [], cancellationToken).ConfigureAwait(false);
+        }
         var recreate = $"{SchemaCompiler.BuildDropFtsSql(schema.Name)} {SchemaCompiler.BuildCreateFtsSql(schema.Name)}";
         var reset = await SqliteAdapter.ExecuteAsync(conn, tx, recreate, [], cancellationToken).ConfigureAwait(false);
         if (reset is not int) { return reset; }
-        if (schema.Mode == CollectionMode.Schema && !schema.Fields.Any(static field => field.Searchable)) { return 0; }
         return await ReindexRowsAsync(conn, tx, schema, cancellationToken).ConfigureAwait(false);
     }
 
@@ -195,6 +269,25 @@ internal static class FtsIndex
         long[]? rowids = null,
         bool repairSetNull = false)
     {
+        if (!HasSearchableFields(schema))
+        {
+            if (rowids is not null || repairSetNull)
+            {
+                return 0;
+            }
+
+            return await SqliteAdapter.ExecuteAsync(conn, tx, SchemaCompiler.BuildDropFtsSql(schema.Name), [], cancellationToken).ConfigureAwait(false);
+        }
+
+        if (rowids is null && !repairSetNull)
+        {
+            var ensured = await SqliteAdapter.ExecuteAsync(conn, tx, SchemaCompiler.BuildCreateFtsSql(schema.Name), [], cancellationToken).ConfigureAwait(false);
+            if (ensured is not int)
+            {
+                return ensured;
+            }
+        }
+
         var table = Identifiers.Quote(Identifiers.CollectionTable(schema.Name));
         var selectCols = DocumentCodec.BuildSelectColumns(schema, "t0");
         var rowidOrdinal = DocumentCodec.SelectColumnCount(schema);
@@ -286,10 +379,24 @@ internal static class FtsIndex
         }
 
         var fts = Identifiers.Quote(Identifiers.FtsTable(collection));
+        if (!freshInsert)
+        {
+            var deleted = await SqliteAdapter.ExecuteAsync(
+                conn,
+                tx,
+                $"DELETE FROM {fts} WHERE rowid = @rowid;",
+                [("@rowid", rowid)],
+                cancellationToken).ConfigureAwait(false);
+            if (deleted is not int)
+            {
+                return deleted;
+            }
+        }
+
         return await SqliteAdapter.ExecuteAsync(
             conn,
             tx,
-            $"INSERT OR REPLACE INTO {fts} (rowid, doc_id, content) VALUES (@rowid, @id, @content);",
+            $"INSERT INTO {fts} (rowid, doc_id, content) VALUES (@rowid, @id, @content);",
             [("@rowid", rowid), ("@id", id), ("@content", searchText)],
             cancellationToken).ConfigureAwait(false);
     }

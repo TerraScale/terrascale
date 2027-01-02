@@ -295,7 +295,24 @@ internal static class ReplicationSchema
               AND x.kind IN ('{OpLogKinds.CollectionCreate}', '{OpLogKinds.CollectionDrop}')
               AND (instr(x.payload, '{OpLogApplier.EpochedMarker}') > 0) = 1
               AND (x.hlc, x.origin_node) > (o.epoch_hlc, COALESCE(o.epoch_origin, ''))
-              AND x.seq <= @horizon AND x.created_at < @deletedCutoff)))
+              AND x.seq <= @horizon AND x.created_at < @deletedCutoff))
+        OR (o.collection <> 'databases'
+            AND o.seq <= @settledHorizon
+            AND o.seq < (SELECT MAX(m.seq) FROM _ts_oplog m)
+            AND (SELECT MAX(m.seq) FROM _ts_oplog m) > @settledMinLastSeq
+            AND o.created_at < @settledCutoff
+            AND (o.kind IN (@insert, @update, @upsert)
+                OR (o.kind = '{OpLogKinds.DocumentDelete}'
+                    AND NOT EXISTS (
+                        SELECT 1 FROM _ts_delete_effects e
+                        WHERE e.parent_collection = o.collection AND e.parent_id = o.doc_id
+                          AND e.delete_hlc = o.hlc AND e.delete_origin = o.origin_node)))
+            AND NOT EXISTS (
+                SELECT 1 FROM _ts_deferred_ops d
+                WHERE d.collection = o.collection AND d.doc_id = o.doc_id)
+            AND NOT EXISTS (
+                SELECT 1 FROM _ts_dead_letters l
+                WHERE l.collection = o.collection AND l.doc_id = o.doc_id)))
         """;
 
     public const string CollectionVersionColumnCountSql = "SELECT COUNT(*) FROM pragma_table_info('_ts_collections') WHERE name = 'hlc';";

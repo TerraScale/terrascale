@@ -210,8 +210,12 @@ public sealed partial class OpLogCompactionWorker(
         var advances = HoldAdvancesOf(databaseKey);
         var resolution = coordinator.OpLogHolds.Resolve(databaseKey, names, scan.RestoreEpoch, config.PeerHoldBound);
         var scanned = now - scan.LastFullScan >= config.FullRescanEvery ? 0 : scan.ScannedThrough;
-        var plan = new OpLogCompactionPlan(scan.RestoreEpoch, resolution.Holds, now - config.Retention, now - config.DeletedRetention, scanned, config.BatchSize, config.MaxBatches, config.BatchPause);
+        var plan = new OpLogCompactionPlan(scan.RestoreEpoch, resolution.Holds, now - config.Retention, now - config.DeletedRetention, scanned, config.BatchSize, config.MaxBatches, config.BatchPause)
+        {
+            SettledHorizon = ResolveSettledHorizon(names, resolution),
+        };
         var outcome = await engine.CompactOpLogAsync(databaseKey, plan, cancellationToken);
+        await PruneStalePeerCursorsAsync(databaseKey, now, cancellationToken);
         await CountSplitsOnceAsync(databaseKey, cancellationToken);
         _ = outcome switch
         {
@@ -220,6 +224,54 @@ public sealed partial class OpLogCompactionWorker(
             OpLogEpochMoved moved => HandleEpochMoved(databaseKey, moved.RestoreEpoch, now),
             StorageFailure failure => HandlePassFailed(databaseKey, failure.Detail, now),
         };
+    }
+
+    private long ResolveSettledHorizon(IReadOnlyList<string> names, OpLogHoldResolution resolution)
+    {
+        if (!coordinator.HearsEveryPeer() || resolution.Stale.Count > 0 || coordinator.GetTrackedPeerNodes() is not { } tracked)
+        {
+            return 0;
+        }
+
+        tracked.UnionWith(names);
+        var holds = new Dictionary<string, long>(resolution.Holds.Count, StringComparer.Ordinal);
+        for (var i = 0; i < resolution.Holds.Count; i++)
+        {
+            holds[resolution.Holds[i].PeerNode] = resolution.Holds[i].Seq;
+        }
+
+        var settled = long.MaxValue;
+        foreach (var peer in tracked)
+        {
+            if (!holds.TryGetValue(peer, out var seq) || seq <= 0)
+            {
+                return 0;
+            }
+
+            if (seq < settled)
+            {
+                settled = seq;
+            }
+        }
+
+        return settled;
+    }
+
+    private async ValueTask PruneStalePeerCursorsAsync(string databaseKey, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        if (coordinator.GetTrackedPeerNodes() is not { } tracked)
+        {
+            return;
+        }
+
+        var retention = config.PeerHoldBound > DocumentEngine.SettledOpRetention
+            ? config.PeerHoldBound
+            : DocumentEngine.SettledOpRetention;
+        var outcome = await engine.PruneStalePeerCursorsAsync(databaseKey, tracked, now - retention, cancellationToken);
+        if (outcome is StorageFailure failure && ShouldWarn($"cursors:{databaseKey}", now))
+        {
+            LogPassFailed(logger, databaseKey, failure.Detail);
+        }
     }
 
     private int HandleCompacted(string databaseKey, OpLogCompactionPass pass, IReadOnlyList<OpLogHoldView> stale, ScanState scan, DateTimeOffset lastFullScan, DateTimeOffset now, long advances)

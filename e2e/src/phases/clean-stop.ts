@@ -133,7 +133,7 @@ async function runStops(root: string, nodes: ClusterNode[], step: Step): Promise
   await step("a stop in the middle of a schema job is clean, and the job goes on after the start", async () => {
     await upgradeToPro(h1, str(expectJson(await h1.get("/auth/me", { token }), 200, "me")["id"], "user id"), serverLimits.stripeEnterprisePriceId);
     for (const version of [1, 2]) {
-      const collections = Array.from({ length: 40 }, (_, i) => ({ name: `c${i}`, mode: "Schema", fields: [{ name: "title", type: "Text", required: true }, ...(version === 1 ? [] : [{ name: "added", type: "Text" }])] }));
+      const collections = Array.from({ length: 40 }, (_, i) => ({ name: `c${i}`, mode: "Schema", fields: [{ name: "title", type: "Text", required: true }, ...(version === 1 ? [] : [{ name: "added", type: "Text", searchable: true }])] }));
       expectStatus(await h1.post(`${project}/schema-templates`, { name: "ledger", version, collections }, { token }), 200, `template version ${version}`);
     }
     const types = [{ key: "organization", label: "Organization", databases: [{ name: "ledger", template: "ledger", version: 1 }] }];
