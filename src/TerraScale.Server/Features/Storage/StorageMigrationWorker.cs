@@ -17,9 +17,9 @@ public sealed partial class StorageMigrationWorker(
     private static readonly TimeSpan SweepInterval = TimeSpan.FromMinutes(30);
     private static readonly TimeSpan ClusterInitialDelay = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan StandaloneInitialDelay = TimeSpan.FromSeconds(1);
-    private static readonly TimeSpan ClusterBatchPause = TimeSpan.FromMilliseconds(100);
+    private static readonly TimeSpan ClusterBatchPause = TimeSpan.FromMilliseconds(250);
     private static readonly TimeSpan StandaloneBatchPause = TimeSpan.FromMilliseconds(5);
-    private static readonly TimeSpan ClusterInterDatabasePause = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan ClusterInterDatabasePause = TimeSpan.FromSeconds(5);
 
     private readonly Lock _queueLock = new();
     private readonly HashSet<string> _queued = new(StringComparer.Ordinal);

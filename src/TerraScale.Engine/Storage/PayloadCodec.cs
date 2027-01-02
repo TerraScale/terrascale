@@ -27,6 +27,7 @@ public static partial class PayloadCodec
     private const int EvictionTargetDictionaries = MaxRegisteredDictionaries * 9 / 10;
     private const long EvictionTargetDictionaryBytes = MaxRegisteredDictionaryBytes * 9 / 10;
     internal const int MaxDecompressedBytes = 32 * 1024 * 1024;
+    private const int MaxRetainedScratchBytes = 256 * 1024;
 
     private static ReadOnlySpan<byte> StandaloneMagic => "TSZ1"u8;
     private const byte TagZstdDict = 0x02;
@@ -60,6 +61,72 @@ public static partial class PayloadCodec
     private static readonly Lock CodecPoolLock = new();
     private static readonly CodecState?[] CodecPool = new CodecState?[Math.Clamp(Environment.ProcessorCount * 2, 8, 64)];
     private static int _codecPoolCount;
+    [ThreadStatic] private static ThreadDecodeState? _threadCodec;
+
+    private static ThreadDecodeState GetThreadCodec() => _threadCodec ??= new ThreadDecodeState();
+
+    private sealed class ThreadDecodeState : IDisposable
+    {
+        public readonly Decompressor PlainDecompressor = new();
+        public Decompressor? DictDecompressor;
+        public ulong DictDecompressorId;
+        public byte[]? Scratch;
+        public ArrayBufferWriter<byte>? VectorWriter;
+
+        ~ThreadDecodeState() => Dispose();
+
+        public void Dispose()
+        {
+            PlainDecompressor.Dispose();
+            DictDecompressor?.Dispose();
+            DictDecompressor = null;
+            Scratch = null;
+            VectorWriter = null;
+            GC.SuppressFinalize(this);
+        }
+
+        public byte[] EnsureScratch(int length)
+        {
+            if (length > MaxRetainedScratchBytes)
+            {
+                return new byte[length];
+            }
+
+            var buffer = Scratch;
+            if (buffer is null || buffer.Length < length)
+            {
+                var nextSize = buffer is null ? Math.Max(length, 4096) : Math.Max(length, Math.Min(buffer.Length * 2, MaxRetainedScratchBytes));
+                buffer = new byte[nextSize];
+                Scratch = buffer;
+            }
+
+            return buffer;
+        }
+
+        public ArrayBufferWriter<byte> RentVectorWriter()
+        {
+            var writer = VectorWriter;
+            if (writer is null)
+            {
+                writer = new ArrayBufferWriter<byte>(256);
+                VectorWriter = writer;
+            }
+            else
+            {
+                writer.ResetWrittenCount();
+            }
+
+            return writer;
+        }
+
+        public void TrimVectorWriter()
+        {
+            if (VectorWriter is { Capacity: > MaxRetainedScratchBytes })
+            {
+                VectorWriter = null;
+            }
+        }
+    }
 
     private sealed class DictionaryEntry(ulong id, byte[] bytes, long lastUsedTicks)
     {
@@ -75,8 +142,6 @@ public static partial class PayloadCodec
         public readonly Decompressor PlainDecompressor = new();
         public Compressor? DictCompressor;
         public ulong DictCompressorId;
-        public Decompressor? DictDecompressor;
-        public ulong DictDecompressorId;
 
         public void Dispose()
         {
@@ -84,7 +149,6 @@ public static partial class PayloadCodec
             VectorCompressor.Dispose();
             PlainDecompressor.Dispose();
             DictCompressor?.Dispose();
-            DictDecompressor?.Dispose();
         }
     }
 
@@ -430,19 +494,35 @@ public static partial class PayloadCodec
         }
     }
 
-    public static bool TryDecodeToUtf8(ReadOnlySpan<byte> data, out byte[] utf8)
+    public static bool TryDecodeToUtf8Span(ReadOnlySpan<byte> data, out ReadOnlySpan<byte> utf8) =>
+        TryDecodeCore(data, allocateArray: false, out _, out utf8);
+
+    public static bool TryDecodeToUtf8(ReadOnlySpan<byte> data, out byte[] utf8) =>
+        TryDecodeCore(data, allocateArray: true, out utf8, out _);
+
+    private static bool TryDecodeCore(ReadOnlySpan<byte> data, bool allocateArray, out byte[] array, out ReadOnlySpan<byte> span)
     {
-        utf8 = [];
+        array = [];
+        span = default;
         if (IsStandaloneZstd(data))
         {
             var length = BinaryPrimitives.ReadInt32LittleEndian(data.Slice(4, 4));
-            var state = RentCodecState();
+            var state = GetThreadCodec();
             try
             {
-                var buffer = new byte[length];
-                if (state.PlainDecompressor.TryUnwrap(data.Slice(StandaloneHeaderBytes), buffer, out var written) && written == length)
+                var buffer = allocateArray ? new byte[length] : state.EnsureScratch(length);
+                var target = buffer.AsSpan(0, length);
+                if (state.PlainDecompressor.TryUnwrap(data.Slice(StandaloneHeaderBytes), target, out var written) && written == length)
                 {
-                    utf8 = buffer;
+                    if (allocateArray)
+                    {
+                        array = buffer;
+                    }
+                    else
+                    {
+                        span = target;
+                    }
+
                     return true;
                 }
 
@@ -452,26 +532,28 @@ public static partial class PayloadCodec
             {
                 return false;
             }
-            finally
-            {
-                ReturnCodecState(state);
-            }
         }
 
         if (IsDictZstd(data))
         {
             var dictId = BinaryPrimitives.ReadUInt64LittleEndian(data.Slice(4, 8));
-            if (!TryGetDictionary(dictId, out var dictBytes))
+            if (dictId == 0)
             {
                 return false;
             }
 
-            var state = RentCodecState();
+            var state = GetThreadCodec();
             try
             {
-                if (state.DictDecompressor is null || state.DictDecompressorId != dictId)
+                var decomp = state.DictDecompressor;
+                if (decomp is null || state.DictDecompressorId != dictId)
                 {
-                    var decomp = new Decompressor();
+                    if (!TryGetDictionary(dictId, out var dictBytes))
+                    {
+                        return false;
+                    }
+
+                    decomp = new Decompressor();
                     try
                     {
                         decomp.LoadDictionary(dictBytes);
@@ -487,27 +569,35 @@ public static partial class PayloadCodec
                     state.DictDecompressorId = dictId;
                 }
 
-                return TryDecompress(data.Slice(DictHeaderBytes), state.DictDecompressor, out utf8);
+                return TryDecompressWithState(data.Slice(DictHeaderBytes), decomp, state, allocateArray, out array, out span);
             }
             catch (ZstdException)
             {
                 return false;
             }
-            finally
-            {
-                ReturnCodecState(state);
-            }
         }
 
         if (IsBinaryVector(data))
         {
-            var writer = new ArrayBufferWriter<byte>(256);
+            var state = GetThreadCodec();
+            var writer = state.RentVectorWriter();
             if (!TryWriteBinaryVectorJson(data, writer))
             {
+                state.TrimVectorWriter();
                 return false;
             }
 
-            utf8 = writer.WrittenSpan.ToArray();
+            var written = writer.WrittenSpan;
+            if (allocateArray)
+            {
+                array = written.ToArray();
+            }
+            else
+            {
+                span = written;
+            }
+
+            state.TrimVectorWriter();
             return true;
         }
 
@@ -521,7 +611,7 @@ public static partial class PayloadCodec
             return TryWriteBinaryVectorJson(data, writer);
         }
 
-        if (!TryDecodeToUtf8(data, out var decoded))
+        if (!TryDecodeToUtf8Span(data, out var decoded))
         {
             return false;
         }
@@ -533,7 +623,7 @@ public static partial class PayloadCodec
     }
 
     public static string DecodeStringOrRaw(ReadOnlySpan<byte> data) =>
-        TryDecodeToUtf8(data, out var decoded)
+        TryDecodeToUtf8Span(data, out var decoded)
             ? Encoding.UTF8.GetString(decoded)
             : Encoding.UTF8.GetString(data);
 
@@ -548,23 +638,34 @@ public static partial class PayloadCodec
     public static byte[] DecodeUtf8OrRaw(ReadOnlySpan<byte> data) =>
         TryDecodeToUtf8(data, out var decoded) ? decoded : data.ToArray();
 
-    private static bool TryDecompress(ReadOnlySpan<byte> frame, Decompressor decompressor, out byte[] raw)
+    private static bool TryDecompressWithState(
+        ReadOnlySpan<byte> frame,
+        Decompressor decompressor,
+        ThreadDecodeState state,
+        bool allocateArray,
+        out byte[] array,
+        out ReadOnlySpan<byte> span)
     {
-        raw = [];
+        array = [];
+        span = default;
         try
         {
             var expected = Decompressor.GetDecompressedSize(frame);
             if (expected > 0 && expected <= (ulong)MaxDecompressedBytes)
             {
-                var buffer = new byte[(int)expected];
-                var written = decompressor.Unwrap(frame, buffer);
-                if (written == buffer.Length)
+                var length = (int)expected;
+                var buffer = allocateArray ? new byte[length] : state.EnsureScratch(length);
+                var target = buffer.AsSpan(0, length);
+                var written = decompressor.Unwrap(frame, target);
+                if (allocateArray)
                 {
-                    raw = buffer;
-                    return true;
+                    array = written == buffer.Length ? buffer : buffer.AsSpan(0, written).ToArray();
+                }
+                else
+                {
+                    span = buffer.AsSpan(0, written);
                 }
 
-                raw = buffer.AsSpan(0, written).ToArray();
                 return true;
             }
 
@@ -574,7 +675,15 @@ public static partial class PayloadCodec
                 return false;
             }
 
-            raw = unwrapped.ToArray();
+            if (allocateArray)
+            {
+                array = unwrapped.ToArray();
+            }
+            else
+            {
+                span = unwrapped;
+            }
+
             return true;
         }
         catch (ZstdException)

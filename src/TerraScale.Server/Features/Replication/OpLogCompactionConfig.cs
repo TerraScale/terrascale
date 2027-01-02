@@ -34,7 +34,7 @@ public sealed record OpLogCompactionConfig(
 
     public const int DefaultMaxBatches = 200;
 
-    public const long DefaultBatchPauseMs = 5;
+    public const long DefaultBatchPauseMs = 25;
 
     public TimeSpan DeletedRetention => Retention > PeerHoldBound ? Retention : PeerHoldBound;
 

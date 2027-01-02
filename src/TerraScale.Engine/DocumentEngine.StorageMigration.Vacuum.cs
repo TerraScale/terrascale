@@ -9,6 +9,8 @@ namespace TerraScale.Engine;
 public sealed partial class DocumentEngine
 {
     private const long StorageMigrationIncrementalVacuumThresholdPages = 256;
+    private const long StorageMigrationVacuumMaxFileBytes = 4L * 1024 * 1024 * 1024;
+    private const long StorageMigrationVacuumMaxLiveBytes = 1024L * 1024 * 1024;
     private const long StorageMigrationVacuumHeadroomBytes = 256L * 1024 * 1024;
     private const string StorageMigrationTempStoreFilePragma = "PRAGMA temp_store = FILE;";
     private const string StorageMigrationIncrementalVacuumSql = "PRAGMA incremental_vacuum(0);";
@@ -57,12 +59,20 @@ public sealed partial class DocumentEngine
 
             var autoVacuum = ReadPragmaInt64(db, "PRAGMA auto_vacuum;");
             var freelistCount = ReadPragmaInt64(db, "PRAGMA freelist_count;");
+            var pageSize = ReadPragmaInt64(db, "PRAGMA page_size;");
+            if (pageSize <= 0)
+            {
+                pageSize = 4_096;
+            }
+
             var dbMainBytes = FileLength(slot.Path);
             var walBytes = FileLength($"{slot.Path}-wal");
+            var freelistBytes = Math.Max(0L, freelistCount * pageSize);
+            var liveBytes = Math.Max(0L, dbMainBytes - freelistBytes);
             var vacuumed = false;
             var canStamp = true;
 
-            if (dbMainBytes > LegacyVacuumMaxFileBytes)
+            if (dbMainBytes > StorageMigrationVacuumMaxFileBytes || liveBytes > StorageMigrationVacuumMaxLiveBytes)
             {
                 if (autoVacuum == 2)
                 {
@@ -71,7 +81,7 @@ public sealed partial class DocumentEngine
             }
             else
             {
-                var hasHeadroom = HasEnoughFreeSpaceForStorageVacuum(slot.Path, dbMainBytes, walBytes);
+                var hasHeadroom = HasEnoughFreeSpaceForStorageVacuum(slot.Path, liveBytes, walBytes);
                 if (autoVacuum != 2)
                 {
                     if (!hasHeadroom)
@@ -134,6 +144,12 @@ public sealed partial class DocumentEngine
                 }
             }
 
+            if (vacuumed)
+            {
+                slot.DrainLivePool();
+                SqliteAdapter.ClearPool(slot.Path);
+            }
+
             if (canStamp || vacuumed)
             {
                 _ = raw.sqlite3_busy_timeout(db, StorageMigrationCheckpointBusyTimeoutMs);
@@ -141,12 +157,6 @@ public sealed partial class DocumentEngine
                 {
                     _ = raw.sqlite3_wal_checkpoint_v2(db, null, raw.SQLITE_CHECKPOINT_PASSIVE, out _, out _);
                 }
-            }
-
-            if (vacuumed)
-            {
-                slot.DrainLivePool();
-                SqliteAdapter.ClearPool(slot.Path);
             }
 
             var bytesAfter = FileLength(slot.Path) + FileLength($"{slot.Path}-wal");
@@ -206,7 +216,7 @@ public sealed partial class DocumentEngine
         return baseCode;
     }
 
-    private static bool HasEnoughFreeSpaceForStorageVacuum(string dbPath, long dbMainBytes, long walBytes)
+    private static bool HasEnoughFreeSpaceForStorageVacuum(string dbPath, long liveBytes, long walBytes)
     {
         try
         {
@@ -216,7 +226,7 @@ public sealed partial class DocumentEngine
                 return false;
             }
 
-            var requiredDbBytes = checked(dbMainBytes * 3 + walBytes + StorageMigrationVacuumHeadroomBytes);
+            var requiredDbBytes = checked(liveBytes * 3 + walBytes + StorageMigrationVacuumHeadroomBytes);
             if (new DriveInfo(directory).AvailableFreeSpace <= requiredDbBytes)
             {
                 return false;
@@ -228,7 +238,7 @@ public sealed partial class DocumentEngine
                 return false;
             }
 
-            var requiredTempBytes = checked(dbMainBytes + StorageMigrationVacuumHeadroomBytes);
+            var requiredTempBytes = checked(liveBytes + StorageMigrationVacuumHeadroomBytes);
             return new DriveInfo(tempPath).AvailableFreeSpace > requiredTempBytes;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or OverflowException)

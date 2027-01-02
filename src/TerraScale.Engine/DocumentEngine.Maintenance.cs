@@ -49,6 +49,7 @@ public sealed partial class DocumentEngine
     private const long LegacyVacuumMinFreelistPages = 4_096;
     private const long LegacyVacuumMinFileBytes = LegacyVacuumMinFreelistPages * 1_024;
     private const long LegacyVacuumMaxFileBytes = 768L * 1024 * 1024;
+    private const long LegacyVacuumMaxTotalFileBytes = 4L * 1024 * 1024 * 1024;
     private const long LegacyVacuumFreeSpaceHeadroomBytes = 256L * 1024 * 1024;
     private const int LegacyVacuumBusyTimeoutMs = 2_000;
     private const int LegacyVacuumCheckpointBusyTimeoutMs = 1_000;
@@ -244,13 +245,13 @@ public sealed partial class DocumentEngine
                 }
 
                 var fileBytes = FileLength(peeked.Path);
-                if (fileBytes is < LegacyVacuumMinFileBytes or > LegacyVacuumMaxFileBytes)
+                if (fileBytes is < LegacyVacuumMinFileBytes or > LegacyVacuumMaxTotalFileBytes)
                 {
                     continue;
                 }
 
                 var walBytes = FileLength($"{peeked.Path}-wal");
-                var headerCheck = ProbeLegacyVacuumHeader(peeked.Path, walBytes);
+                var headerCheck = ProbeLegacyVacuumHeader(peeked.Path, fileBytes, walBytes, out var liveBytes);
                 if (headerCheck == LegacyVacuumHeaderCheck.SkipNonLegacy)
                 {
                     RecordLegacyVacuumBackoff(databaseKey, nowTimestamp, LegacyVacuumNonLegacyBackoff);
@@ -263,7 +264,12 @@ public sealed partial class DocumentEngine
                     continue;
                 }
 
-                if (!HasEnoughFreeSpaceForVacuum(peeked.Path, fileBytes))
+                if (liveBytes > LegacyVacuumMaxFileBytes)
+                {
+                    continue;
+                }
+
+                if (!HasEnoughFreeSpaceForLegacyVacuum(peeked.Path, liveBytes, walBytes))
                 {
                     RecordLegacyVacuumBackoff(databaseKey, nowTimestamp, LegacyVacuumBusyRetryBackoff);
                     continue;
@@ -497,8 +503,7 @@ public sealed partial class DocumentEngine
             }
 
             var beforeBytes = FileLength(slot.Path);
-            if (beforeBytes is < LegacyVacuumMinFileBytes or > LegacyVacuumMaxFileBytes
-                || !HasEnoughFreeSpaceForVacuum(slot.Path, beforeBytes))
+            if (beforeBytes is < LegacyVacuumMinFileBytes or > LegacyVacuumMaxTotalFileBytes)
             {
                 slot.ExitReader();
                 return null;
@@ -556,9 +561,25 @@ public sealed partial class DocumentEngine
             return null;
         }
 
+        var logicalBytes = Math.Max(beforeBytes, pageCount * pageSize);
+        var liveBytes = Math.Max(0L, logicalBytes - Math.Max(0L, freelistCount * pageSize));
+        var walBytes = FileLength($"{slot.Path}-wal");
+        if (liveBytes > LegacyVacuumMaxFileBytes)
+        {
+            RecordLegacyVacuumBackoff(slot.DatabaseKey, nowTimestamp, LegacyVacuumSmallFreelistBackoff);
+            return null;
+        }
+
+        if (!HasEnoughFreeSpaceForLegacyVacuum(slot.Path, liveBytes, walBytes))
+        {
+            RecordLegacyVacuumBackoff(slot.DatabaseKey, nowTimestamp, LegacyVacuumBusyRetryBackoff);
+            return null;
+        }
+
         SqliteAdapter.ForgetHandleConfiguration(conn);
         _ = raw.sqlite3_busy_timeout(db, LegacyVacuumBusyTimeoutMs);
         _ = raw.sqlite3_exec(db, DisableMmapPragma);
+        _ = raw.sqlite3_exec(db, StorageMigrationTempStoreFilePragma);
 
         int rc;
         using (cancellationToken.Register(static state => raw.sqlite3_interrupt((sqlite3)state!), db))
@@ -587,6 +608,9 @@ public sealed partial class DocumentEngine
         RecordLegacyVacuumRun(nowTimestamp);
         RecordLegacyVacuumBackoff(slot.DatabaseKey, nowTimestamp, LegacyVacuumNonLegacyBackoff);
 
+        slot.DrainLivePool();
+        SqliteAdapter.ClearPool(slot.Path);
+
         var afterPageCount = ReadPragmaInt64(db, "PRAGMA page_count;");
         var truncated = false;
         if (!cancellationToken.IsCancellationRequested)
@@ -608,13 +632,9 @@ public sealed partial class DocumentEngine
         return new LegacyAutoVacuumMigration(slot.DatabaseKey, beforeBytes, afterBytes);
     }
 
-    private static LegacyVacuumHeaderCheck ProbeLegacyVacuumHeader(string path, long walBytes)
+    private static LegacyVacuumHeaderCheck ProbeLegacyVacuumHeader(string path, long fileBytes, long walBytes, out long liveBytes)
     {
-        if (walBytes > 0)
-        {
-            return LegacyVacuumHeaderCheck.Candidate;
-        }
-
+        liveBytes = fileBytes;
         Span<byte> header = stackalloc byte[100];
         try
         {
@@ -634,6 +654,19 @@ public sealed partial class DocumentEngine
             return LegacyVacuumHeaderCheck.Candidate;
         }
 
+        var rawPageSize = BinaryPrimitives.ReadUInt16BigEndian(header[16..18]);
+        var pageSize = rawPageSize == 1 ? 65_536L : rawPageSize;
+        var freelistPages = (long)BinaryPrimitives.ReadUInt32BigEndian(header[36..40]);
+        if (pageSize > 0)
+        {
+            liveBytes = Math.Max(0L, fileBytes - freelistPages * pageSize);
+        }
+
+        if (walBytes > 0)
+        {
+            return LegacyVacuumHeaderCheck.Candidate;
+        }
+
         var largestRootBtreePage = BinaryPrimitives.ReadUInt32BigEndian(header[52..56]);
         if (largestRootBtreePage != 0)
         {
@@ -646,13 +679,12 @@ public sealed partial class DocumentEngine
             return LegacyVacuumHeaderCheck.Candidate;
         }
 
-        var freelistCount = (long)BinaryPrimitives.ReadUInt32BigEndian(header[36..40]);
-        return freelistCount >= LegacyVacuumMinFreelistPages && freelistCount * 10 >= pageCount
+        return freelistPages >= LegacyVacuumMinFreelistPages && freelistPages * 10 >= pageCount
             ? LegacyVacuumHeaderCheck.Candidate
             : LegacyVacuumHeaderCheck.SkipSmallFreelist;
     }
 
-    private static bool HasEnoughFreeSpaceForVacuum(string dbPath, long fileBytes)
+    private static bool HasEnoughFreeSpaceForLegacyVacuum(string dbPath, long liveBytes, long walBytes)
     {
         try
         {
@@ -662,10 +694,22 @@ public sealed partial class DocumentEngine
                 return false;
             }
 
-            var available = new DriveInfo(directory).AvailableFreeSpace;
-            return available >= fileBytes * 2 + LegacyVacuumFreeSpaceHeadroomBytes;
+            var requiredDbBytes = checked(liveBytes * 3 + walBytes + LegacyVacuumFreeSpaceHeadroomBytes);
+            if (new DriveInfo(directory).AvailableFreeSpace <= requiredDbBytes)
+            {
+                return false;
+            }
+
+            var tempPath = Path.GetTempPath();
+            if (string.IsNullOrEmpty(tempPath))
+            {
+                return false;
+            }
+
+            var requiredTempBytes = checked(liveBytes + LegacyVacuumFreeSpaceHeadroomBytes);
+            return new DriveInfo(tempPath).AvailableFreeSpace > requiredTempBytes;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or OverflowException)
         {
             return false;
         }

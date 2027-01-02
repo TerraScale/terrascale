@@ -68,7 +68,6 @@ internal static unsafe class JsonFilter
 
     private static int Evaluate(nint context, ReadOnlySpan<nint> arguments)
     {
-        byte[]? decoded = null;
         ReadOnlySpan<byte> token = default;
         var argType = NativeFunctions.TypeOf(arguments[0]);
         JsonTokenKind kind;
@@ -81,8 +80,7 @@ internal static unsafe class JsonFilter
             var blob = NativeFunctions.Bytes(arguments[0]);
             if (PayloadCodec.IsEncodedBlob(blob) && TryDecodeJsonBlob(context, blob, out var decodedUtf8))
             {
-                decoded = decodedUtf8;
-                kind = JsonLookup.Find(decoded, NativeFunctions.Bytes(arguments[1]), out token);
+                kind = JsonLookup.Find(decodedUtf8, NativeFunctions.Bytes(arguments[1]), out token);
             }
             else
             {
@@ -93,8 +91,6 @@ internal static unsafe class JsonFilter
         {
             kind = argType == raw.SQLITE_NULL ? JsonTokenKind.Absent : JsonTokenKind.Undecided;
         }
-
-        _ = decoded;
 
         if (kind == JsonTokenKind.Undecided)
         {
@@ -454,9 +450,9 @@ internal static unsafe class JsonFilter
 
     private static int Not(int value) => value == Undecided ? Undecided : 1 - value;
 
-    private static bool TryDecodeJsonBlob(nint context, ReadOnlySpan<byte> blob, out byte[] decoded) =>
-        PayloadCodec.TryDecodeToUtf8(blob, out decoded)
+    private static bool TryDecodeJsonBlob(nint context, ReadOnlySpan<byte> blob, out ReadOnlySpan<byte> decoded) =>
+        PayloadCodec.TryDecodeToUtf8Span(blob, out decoded)
         || (PayloadCodec.TryReadDictId(blob, out var dictId)
             && NativeFunctions.TryLoadDictionaryFromContext(context, dictId)
-            && PayloadCodec.TryDecodeToUtf8(blob, out decoded));
+            && PayloadCodec.TryDecodeToUtf8Span(blob, out decoded));
 }

@@ -420,7 +420,7 @@ public sealed partial class DocumentEngine
         longest = expired.GateHold > longest ? expired.GateHold : longest;
         if (removed > 0 || pruned.Removed > 0 || expired.Removed > 0)
         {
-            await VacuumAndRefreshDiskBytesAsync(databaseKey, plan.Standalone ? 0 : 4096, cancellationToken).ConfigureAwait(false);
+            await VacuumAndRefreshDiskBytesAsync(databaseKey, plan.Standalone ? 0 : 512, cancellationToken).ConfigureAwait(false);
         }
         var frontier = survey.OldestRetained is { } retained && retained.Seq <= survey.Window.Horizon ? retained.Seq - 1 : survey.Window.Horizon;
         return new OpLogCompactionPass(

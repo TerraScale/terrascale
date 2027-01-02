@@ -242,13 +242,13 @@ internal static unsafe class NativeFunctions
                 var blob = Bytes(arg);
                 if (PayloadCodec.IsEncodedBlob(blob))
                 {
-                    if (PayloadCodec.TryDecodeToUtf8(blob, out var utf8))
+                    if (PayloadCodec.TryDecodeToUtf8Span(blob, out var utf8))
                     {
                         ReturnUtf8(context, utf8);
                         return;
                     }
 
-                    if (PayloadCodec.TryReadDictId(blob, out var dictId) && TryLoadDictionaryFromContext(context, dictId) && PayloadCodec.TryDecodeToUtf8(blob, out utf8))
+                    if (PayloadCodec.TryReadDictId(blob, out var dictId) && TryLoadDictionaryFromContext(context, dictId) && PayloadCodec.TryDecodeToUtf8Span(blob, out utf8))
                     {
                         ReturnUtf8(context, utf8);
                         return;
