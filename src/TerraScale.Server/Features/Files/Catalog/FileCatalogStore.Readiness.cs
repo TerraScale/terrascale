@@ -1,3 +1,6 @@
+using System.Text.Json;
+using TerraScale.Server.Infrastructure;
+
 namespace TerraScale.Server.Features.Files.Catalog;
 
 public readonly record struct FilePeerContact(string Node, DateTimeOffset? FirstContactAt);
@@ -43,6 +46,40 @@ public sealed partial class FileCatalogStore
         {
             return _snapshotsCopying.Count > 0;
         }
+    }
+
+    internal async ValueTask<bool> AllPeersCaughtUpAsync(IReadOnlyList<FilePeerContact> peers, CancellationToken cancellationToken)
+    {
+        if (peers.Count == 0)
+        {
+            return true;
+        }
+
+        var read = await _db.ReadAsync<CatalogPopulatedOutcome>(
+            async (conn, ct) =>
+            {
+                await using var cmd = conn.CreateCommand();
+                cmd.CommandText = """
+                    SELECT NOT EXISTS (
+                        SELECT 1 FROM json_each(@peers) AS p
+                        LEFT JOIN file_peer_cursors AS c ON c.peer_node = p.value AND c.caught_up_at_ms > 0
+                        WHERE c.peer_node IS NULL);
+                    """;
+                cmd.Parameters.AddWithValue("@peers", JsonSerializer.Serialize(peers.Select(static p => p.Node), ServerJson.Options));
+                return Convert.ToInt64(await cmd.ExecuteScalarAsync(ct), System.Globalization.CultureInfo.InvariantCulture) != 0;
+            },
+            msg => new FileCatalogStorageError(msg),
+            cancellationToken);
+        if (read is FileCatalogStorageError failure)
+        {
+            ReadinessReadFailed(failure);
+        }
+
+        return read switch
+        {
+            bool caughtUp => caughtUp,
+            FileCatalogStorageError => false,
+        };
     }
 
     public async ValueTask<FileRouteReadiness> ReadinessAsync(

@@ -54,17 +54,9 @@ public sealed partial class RequestAuth
         AuthenticatedApiKey? callerKey = null;
         if (caller is AuthenticatedApiKey key)
         {
-            if (FileLinks.Applied(context) is { } claims)
+            if (FileLinks.Applied(context) is { } claims && (key.KeyId != claims.KeyId || key.Tenants is null))
             {
-                await systemStore.EnsureTokenSignerAsync(claims.KeyId, cancellationToken);
-                if (authCache.FindTokenSigner(claims.KeyId) is not { Active: true } signer
-                    || signer.Key.ProjectId != project.Id || signer.Key.KeyId != key.KeyId
-                    || (signer.Key.Scopes & key.Scopes) != key.Scopes)
-                {
-                    return hidden;
-                }
-
-                key = key with { Tenants = signer.Key.Identity.TenantAccess };
+                return hidden;
             }
 
             if (!key.TenantAccess.MayMatchTenantId(tenantId))

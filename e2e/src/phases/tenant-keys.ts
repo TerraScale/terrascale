@@ -50,7 +50,7 @@ async function tenantFiles(http: HttpClient, base: string, token: string, key: s
   code(await http.get(`/tenants/${acme}${path}`, restricted), 200, "selected tenant download");
   code(await http.get(`/tenants/${beta}${path}`, restricted), 404, "other tenant hidden");
 
-  const link = expectJson(await http.post(`/tenants/${acme}/buckets/shared/links`, { method: "GET", key: "note.txt" }, { token: key }), 201, "sign tenant download");
+  const link = expectJson(await http.post(`/tenants/${acme}/buckets/shared/links`, { method: "GET", key: "note.txt" }, restricted), 201, "sign tenant download");
   const url = new URL(str(link["url"], "download URL"));
   equal(url.pathname, `${base}/tenants/${acme}${path}`, "signed path names the tenant");
   const download = await fetch(url);
@@ -58,8 +58,43 @@ async function tenantFiles(http: HttpClient, base: string, token: string, key: s
   url.pathname = `${base}/tenants/${beta}${path}`;
   equal((await fetch(url)).status, 401, "signed download cannot move to another tenant");
 
+  url.pathname = `${base}/tenants/${acme}${path}`;
+  const restrictedId = str(obj(created["key"], "key")["id"], "key.id");
+  expectJson(await http.delete(`${base}/keys/${restrictedId}`, { token }), 200, "revoke Files key");
+  equal((await fetch(url)).status, 401, "revoking a selected key stops its signed download");
+
   const copy = { sourceBucket: `tenant:${acme}:shared`, sourceKey: "note.txt", key: "copy.txt" };
   equal(code(await http.post("/buckets/shared/copy", copy, { token: key }), 404, "physical copy source"), "bucket_not_found", "project cannot copy from a physical tenant bucket");
+
+  const listPage = async (scope: string, query: string, label: string) => {
+    const page = expectJson(await http.get(`${base}${scope}/buckets${query}`, { token }), 200, label);
+    return {
+      items: arr(page["items"], `${label}.items`).map((item) => str(obj(item, "bucket")["name"], "bucket.name")),
+      nextCursor: page["nextCursor"],
+    };
+  };
+  const pageAll = async (scope: string, expected: readonly string[], label: string): Promise<void> => {
+    let cursor: string | undefined;
+    for (let i = 0; i < expected.length; i++) {
+      const query = cursor === undefined ? "?limit=1" : `?limit=1&cursor=${encodeURIComponent(cursor)}`;
+      const page = await listPage(scope, query, `${label} page ${i + 1}`);
+      equal(page.items, [expected[i]], `${label} page ${i + 1} returns next bucket in order`);
+      if (i + 1 < expected.length) {
+        cursor = str(page.nextCursor, `${label} page ${i + 1} nextCursor`);
+      } else {
+        equal(page.nextCursor, undefined, `${label} terminal page has no nextCursor`);
+      }
+    }
+  };
+
+  equal(expectJson(await http.post(`${base}/buckets`, { name: "zeta" }, { token }), 201, "create project bucket after tenant prefix")["name"], "zeta", "project bucket name after tenant prefix");
+  equal(expectJson(await http.post(`${base}/tenants/${acme}/buckets`, { name: "alpha" }, { token }), 201, "create second tenant bucket")["name"], "alpha", "tenant bucket logical name");
+
+  await pageAll("", ["shared", "zeta"], "project buckets");
+  await pageAll(`/tenants/${acme}`, ["alpha", "shared"], "acme buckets");
+  await pageAll(`/tenants/${beta}`, ["shared"], "beta buckets");
+  equal(await listPage("", `?limit=1&cursor=${encodeURIComponent(b64("k:zeta"))}`, "project empty terminal"), { items: [], nextCursor: undefined }, "project empty terminal page after last bucket");
+  equal(await listPage(`/tenants/${acme}`, `?limit=1&cursor=${encodeURIComponent(b64("k:shared"))}`, "acme empty terminal"), { items: [], nextCursor: undefined }, "acme empty terminal page after last bucket");
 }
 
 export async function tenantKeys(ctx: Context): Promise<void> {

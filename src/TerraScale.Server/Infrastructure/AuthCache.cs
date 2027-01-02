@@ -149,7 +149,8 @@ public sealed record CachedReadKey(
     DateTimeOffset? ExpiresAt,
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt,
-    bool Active);
+    bool Active,
+    ApiKeyTenantAccess? Tenants = null);
 
 public readonly record struct UnknownApiKey(string Reason)
 {

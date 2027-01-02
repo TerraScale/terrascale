@@ -102,15 +102,16 @@ public sealed partial class TenantCatalog
 
         var peers = discovery.GetPeers();
         var contacts = new FilePeerContact[peers.Count];
+        var needContacts = !files.FileRoutesOpenLatched;
         for (var i = 0; i < peers.Count; i++)
         {
             var node = peers[i].Node;
-            if (await files.GetPeerCursorAsync(node, cancellationToken) is not FilePeerCursor { CaughtUpAtMs: > 0 })
-            {
-                return TenantAuthority.Syncing();
-            }
+            contacts[i] = new FilePeerContact(node, needContacts ? discovery.FirstContactAt(node) : null);
+        }
 
-            contacts[i] = new FilePeerContact(node, discovery.FirstContactAt(node));
+        if (!await files.AllPeersCaughtUpAsync(contacts, cancellationToken))
+        {
+            return TenantAuthority.Syncing();
         }
 
         return await files.ReadinessAsync(contacts, cancellationToken) switch

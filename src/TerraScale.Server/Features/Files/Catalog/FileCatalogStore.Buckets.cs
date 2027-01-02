@@ -9,6 +9,26 @@ namespace TerraScale.Server.Features.Files.Catalog;
 public sealed partial class FileCatalogStore
 {
     private const string TenantBucketPrefix = "tenant:";
+    private const string BucketPageSql = $"""
+        SELECT id, project_id, name, object_count, total_bytes, created_at_ms
+        FROM buckets b
+        WHERE NOT {BucketCoveredSql} AND project_id = @projectId
+        """;
+    private const string ProjectBucketPageSql = $"""
+        {BucketPageSql} AND substr(name, 1, 1) <> '_' AND name <> '{HostedAppsBucketName}'
+        """;
+    private const string ListProjectBucketsSql = $"""
+        {ProjectBucketPageSql}
+          AND @afterName < '{TenantBucketPrefix}' AND name > @afterName AND name < '{TenantBucketPrefix}'
+        UNION ALL
+        {ProjectBucketPageSql}
+          AND name >= max('tenant;', @afterName) AND name > @afterName
+        ORDER BY name ASC LIMIT @limitPlusOne;
+        """;
+    private const string ListTenantBucketsSql = $"""
+        {BucketPageSql} AND name > @afterName AND name < @upperBound
+        ORDER BY name ASC LIMIT @limitPlusOne;
+        """;
     private const int TenantIdLength = 32;
     private static readonly SearchValues<char> TenantIdCharacters = SearchValues.Create("0123456789abcdef");
 
@@ -123,22 +143,12 @@ public sealed partial class FileCatalogStore
             async (conn, ct) =>
             {
                 await using var cmd = conn.CreateCommand();
-                var scope = tenantId is null
-                    ? $"substr(name, 1, 1) <> '_' AND name <> '{HostedAppsBucketName}' AND name NOT GLOB '{TenantBucketPrefix}*'"
-                    : "substr(name, 1, length(@prefix)) = @prefix";
-                cmd.CommandText =
-                    $"""
-                    SELECT id, project_id, name, object_count, total_bytes, created_at_ms
-                    FROM buckets b
-                    WHERE NOT {BucketCoveredSql} AND project_id = @projectId AND {scope} AND name > @afterName
-                    ORDER BY name ASC
-                    LIMIT @limitPlusOne;
-                    """;
-                cmd.Parameters.AddWithValue("@projectId", projectId);
                 var prefix = tenantId is null ? string.Empty : TenantBucketName(tenantId, string.Empty);
+                cmd.CommandText = tenantId is null ? ListProjectBucketsSql : ListTenantBucketsSql;
+                cmd.Parameters.AddWithValue("@projectId", projectId);
                 if (tenantId is not null)
                 {
-                    cmd.Parameters.AddWithValue("@prefix", prefix);
+                    cmd.Parameters.AddWithValue("@upperBound", $"{TenantBucketPrefix}{tenantId};");
                 }
 
                 cmd.Parameters.AddWithValue("@afterName", prefix + afterName);

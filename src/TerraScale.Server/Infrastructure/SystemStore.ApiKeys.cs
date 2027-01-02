@@ -459,6 +459,9 @@ public sealed partial class SystemStore
             && (key.UpdatedAt <= key.CreatedAt || claims.IssuedAt > key.UpdatedAt.ToUnixTimeMilliseconds());
         return usable
             ? new AuthenticatedApiKey(claims.KeyId, claims.ProjectId, "signed link", claims.Scope)
+            {
+                Tenants = key.Tenants,
+            }
             : new UnauthorizedCaller("The API key that made this link no longer allows it.") { Code = "link_revoked" };
     }
 
@@ -485,18 +488,25 @@ public sealed partial class SystemStore
         var ledger = await ReadKeyLedgerAsync(doc.Id, null, cancellationToken);
         return ledger switch
         {
-            ApiKeyLedgerState state => authCache.RememberReadKey(
-                keyId,
-                new CachedReadKey(
-                    GetString(doc, "project_id"),
-                    UsableScopes(doc),
-                    OptionalInstant(doc, ApiKeyExpiresAtField),
-                    doc.CreatedAt,
-                    doc.UpdatedAt,
-                    Active: !state.Revoked),
-                epoch),
+            ApiKeyLedgerState state => RememberStoredReadKey(doc, keyId, state, epoch),
             SystemStorageError => null,
         };
+    }
+
+    private CachedReadKey RememberStoredReadKey(StoredDocument doc, string keyId, ApiKeyLedgerState state, AuthCacheEpoch epoch)
+    {
+        var scopes = UsableScopes(doc);
+        return authCache.RememberReadKey(
+            keyId,
+            new CachedReadKey(
+                GetString(doc, "project_id"),
+                scopes,
+                OptionalInstant(doc, ApiKeyExpiresAtField),
+                doc.CreatedAt,
+                doc.UpdatedAt,
+                Active: !state.Revoked,
+                Tenants: ApiKeyTenantAccess.Resolve(OptionalString(doc, ApiKeyTenantAccessField), scopes)),
+            epoch);
     }
 
     private CachedReadKey RememberInactiveReadKey(string keyId, AuthCacheEpoch epoch) =>
