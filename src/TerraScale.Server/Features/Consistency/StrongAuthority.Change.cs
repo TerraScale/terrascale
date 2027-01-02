@@ -299,6 +299,6 @@ public sealed partial class StrongAuthority
         }
     }
 
-    [LoggerMessage(7609, LogLevel.Information, "Changing database {Database} waits at step {Step} for {Node}: {Reason}")]
+    [LoggerMessage(7671, LogLevel.Information, "Changing database {Database} waits at step {Step} for {Node}: {Reason}")]
     private static partial void LogChangeWaits(ILogger logger, string database, string step, string node, string reason);
 }

@@ -18,6 +18,8 @@ public sealed partial class BackupSchedulerWorker(
 {
     public static readonly TimeSpan StartupDelay = TimeSpan.FromSeconds(30);
 
+    public static readonly TimeSpan StartupDegradedRetryInterval = TimeSpan.FromSeconds(60);
+
     public static readonly TimeSpan DegradedRetryInterval = TimeSpan.FromMinutes(30);
 
     public static readonly TimeSpan DegradedRetryWindow = TimeSpan.FromHours(3);
@@ -44,12 +46,19 @@ public sealed partial class BackupSchedulerWorker(
             }
 
             LogScheduleEnabled(logger, config.ScheduleInterval.TotalHours, config.RetentionCount, config.RetentionDays);
+            var startupSettlePending = true;
             using var timer = new PeriodicTimer(config.ScheduleInterval, timeProvider);
             do
             {
-                while (await RunTickAsync(stoppingToken) == TickResult.UploadsHeld)
+                var tick = await RunTickAsync(startupSettlePending, stoppingToken);
+                startupSettlePending = false;
+                while (tick is TickResult.UploadsHeld or TickResult.StartupSettleRetry)
                 {
-                    await Task.Delay(DegradedRetryInterval, timeProvider, stoppingToken);
+                    var retryDelay = tick == TickResult.StartupSettleRetry
+                        ? StartupDegradedRetryInterval
+                        : DegradedRetryInterval;
+                    await Task.Delay(retryDelay, timeProvider, stoppingToken);
+                    tick = await RunTickAsync(isStartupSettleCheck: false, stoppingToken);
                 }
             }
             while (await timer.WaitForNextTickAsync(stoppingToken));
@@ -66,6 +75,7 @@ public sealed partial class BackupSchedulerWorker(
         var firstNext = BackupConfig.NextScheduledRunUtc(timeProvider.GetUtcNow(), config.ScheduleDayOfWeek, hourUtc);
         LogWindowScheduleEnabled(logger, dayLabel, hourUtc, firstNext, config.RetentionCount, config.RetentionDays);
 
+        var startupSettlePending = true;
         DateTimeOffset? lastScheduledRun = null;
         while (!stoppingToken.IsCancellationRequested)
         {
@@ -85,20 +95,24 @@ public sealed partial class BackupSchedulerWorker(
 
             lastScheduledRun = nextRun;
             var windowEnd = nextRun + DegradedRetryWindow;
-            var tick = await RunTickAsync(stoppingToken);
+            var tick = await RunTickAsync(startupSettlePending && delay <= TimeSpan.Zero, stoppingToken);
+            startupSettlePending = false;
             while (tick != TickResult.Settled)
             {
                 var remaining = windowEnd - timeProvider.GetUtcNow();
-                if (tick == TickResult.RetryNeeded && remaining <= TimeSpan.Zero)
+                if (tick != TickResult.UploadsHeld && remaining <= TimeSpan.Zero)
                 {
                     break;
                 }
 
-                var retryDelay = tick == TickResult.RetryNeeded && remaining < DegradedRetryInterval
-                    ? remaining
+                var interval = tick == TickResult.StartupSettleRetry
+                    ? StartupDegradedRetryInterval
                     : DegradedRetryInterval;
+                var retryDelay = tick != TickResult.UploadsHeld && remaining < interval
+                    ? remaining
+                    : interval;
                 await Task.Delay(retryDelay, timeProvider, stoppingToken);
-                tick = await RunTickAsync(stoppingToken);
+                tick = await RunTickAsync(isStartupSettleCheck: false, stoppingToken);
             }
 
             if (tick != TickResult.Settled)
@@ -111,20 +125,26 @@ public sealed partial class BackupSchedulerWorker(
     private enum TickResult
     {
         Settled,
+        StartupSettleRetry,
         RetryNeeded,
         UploadsHeld,
     }
 
-    private async ValueTask<TickResult> RunTickAsync(CancellationToken stoppingToken)
+    private async ValueTask<TickResult> RunTickAsync(bool isStartupSettleCheck, CancellationToken stoppingToken)
     {
         var retryNeeded = false;
+        var deferredCount = 0;
         try
         {
             var result = await backups.RunScheduledBackupsAsync(
                 target =>
                 {
                     var turn = EvaluateTarget(target, out var deferred);
-                    retryNeeded |= deferred;
+                    if (deferred)
+                    {
+                        deferredCount++;
+                    }
+
                     return turn;
                 },
                 async (target, token) =>
@@ -151,6 +171,18 @@ public sealed partial class BackupSchedulerWorker(
             retryNeeded = true;
         }
 
+        if (deferredCount > 0)
+        {
+            if (isStartupSettleCheck && !retryNeeded)
+            {
+                LogRegionDegradedSettleDeferred(logger, deferredCount, serverConfig?.Region ?? "local");
+                return TickResult.StartupSettleRetry;
+            }
+
+            LogRegionDegradedDeferred(logger, deferredCount, serverConfig?.Region ?? "local");
+            return TickResult.RetryNeeded;
+        }
+
         return retryNeeded ? TickResult.RetryNeeded : TickResult.Settled;
     }
 
@@ -167,11 +199,6 @@ public sealed partial class BackupSchedulerWorker(
             serverConfig?.Region,
             discovery);
         deferred = ownership == TargetOwnership.DeferredRegionDegraded;
-        if (deferred)
-        {
-            LogRegionDegradedDeferred(logger, target.ProjectId, target.DatabaseName, serverConfig?.Region ?? "local");
-        }
-
         if (ownership != TargetOwnership.Owner)
         {
             return BackupTurn.Skip;
@@ -315,6 +342,9 @@ public sealed partial class BackupSchedulerWorker(
     [LoggerMessage(EventId = 7527, Level = LogLevel.Warning, Message = "Scheduled backup tick failed")]
     private static partial void LogTickFailed(ILogger logger, Exception exception);
 
-    [LoggerMessage(EventId = 7528, Level = LogLevel.Warning, Message = "Scheduled backup deferred for {ProjectId}/{DatabaseName}: region {Region} has no redundant healthy peer")]
-    private static partial void LogRegionDegradedDeferred(ILogger logger, string projectId, string databaseName, string region);
+    [LoggerMessage(EventId = 7528, Level = LogLevel.Warning, Message = "Scheduled backup deferred for {DeferredCount} database(s): region {Region} has no redundant healthy peer")]
+    private static partial void LogRegionDegradedDeferred(ILogger logger, int deferredCount, string region);
+
+    [LoggerMessage(EventId = 7534, Level = LogLevel.Information, Message = "Scheduled backup deferred for {DeferredCount} database(s) in region {Region} while peers settle; retrying shortly")]
+    private static partial void LogRegionDegradedSettleDeferred(ILogger logger, int deferredCount, string region);
 }
