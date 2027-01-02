@@ -133,6 +133,12 @@ public sealed partial class ReplicationCoordinator
         var queued = new QueuedPush(request, estimatedBytes);
         HashSet<string>? covered = null;
         var relay = peers.Count > 1 && IsTenantKey(request.DatabaseKey);
+        if (relay && peers.Count > 2)
+        {
+            peers = peers.OrderByDescending(peer => _client.RelayLimit(peer.Node))
+                .ThenByDescending(peer => ReceiverScore(request.DatabaseKey, peer.Node)).ToArray();
+        }
+
         var enqueuedAny = false;
         for (var i = 0; i < peers.Count; i++)
         {

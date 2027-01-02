@@ -20,6 +20,13 @@ public sealed partial class PeerHttpClient
 
     public bool SupportsRelay(string node) => _pushFeatures.GetValueOrDefault(node)?.Relay == true;
 
+    public int RelayLimit(string node) => _pushFeatures.GetValueOrDefault(node) switch
+    {
+        { Relay: true, RelayLimit: > 0 } caps => Math.Min(caps.RelayLimit, ReplicationCoordinator.MaxRelayTargets),
+        { Relay: true } => 8,
+        _ => 0,
+    };
+
     public bool SupportsDelta(string node) => _pushFeatures.GetValueOrDefault(node)?.BinaryDelta == true;
 
     public bool SupportsBatchPush(string peerNode) =>

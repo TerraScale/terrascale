@@ -61,11 +61,14 @@ public sealed record ReplicationWireCapabilities(
         KeyAccess = KeyAccessLevels.Current,
         QueueLeaseVersion = 1,
         Relay = true,
+        RelayLimit = ReplicationCoordinator.MaxRelayTargets,
         BinaryDelta = true,
         PushStream = true,
     };
 
     public bool Relay { get; init; }
+
+    public int RelayLimit { get; init; }
 
     public bool PushStream { get; init; }
 

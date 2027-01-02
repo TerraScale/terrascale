@@ -2,7 +2,18 @@ namespace TerraScale.Server.Features.Replication;
 
 public sealed partial class ReplicationCoordinator
 {
-    private const int MaxRelayTargets = 8;
+    internal const int MaxRelayTargets = 256;
+    private const int RelayConcurrency = 8;
+
+    private static ulong ReceiverScore(string databaseKey, string node)
+    {
+        var hash = 14695981039346656037UL;
+        foreach (var c in databaseKey) { hash = (hash ^ c) * 1099511628211UL; }
+        foreach (var c in node) { hash = (hash ^ c) * 1099511628211UL; }
+        hash ^= hash >> 33;
+        hash *= 0xff51afd7ed558ccdUL;
+        return hash ^ (hash >> 33);
+    }
 
     private string[]? RelayTargets(IReadOnlyList<PeerDescriptor> peers, int index, HashSet<string>? covered)
     {
@@ -12,6 +23,8 @@ public sealed partial class ReplicationCoordinator
             return null;
         }
 
+        var limit = _client.RelayLimit(peer.Node);
+        if (limit == 0) { return null; }
         List<string>? targets = null;
         for (var i = index + 1; i < peers.Count; i++)
         {
@@ -20,7 +33,7 @@ public sealed partial class ReplicationCoordinator
                 && _discovery.IsReachable(other.Node) && _client.SupportsRelay(other.Node))
             {
                 (targets ??= []).Add(other.Node);
-                if (targets.Count == MaxRelayTargets) { break; }
+                if (targets.Count == limit) { break; }
             }
         }
 
@@ -53,19 +66,25 @@ public sealed partial class ReplicationCoordinator
         var peers = await FilterPeersForDatabaseAsync(request.DatabaseKey, _discovery.GetPeers(), cancellationToken);
         var forwarded = request with { RelayTargets = null, RelayedBy = local ? _config.NodeId : null };
         var encoded = ReplicationCompression.EncodeJson(forwarded);
-        var results = await Task.WhenAll(targets.Select(async node =>
+        var failed = 0;
+        var options = new ParallelOptions { MaxDegreeOfParallelism = RelayConcurrency, CancellationToken = cancellationToken };
+        await Parallel.ForEachAsync(targets, options, async (node, token) =>
         {
             var peer = peers.FirstOrDefault(p => p.Node == node);
-            if (peer is null || (local && peer.Region != _config.Region)) { return false; }
-            var outcome = await _client.PushOpsEncodedAsync(peer, encoded, cancellationToken);
+            if (peer is null || (local && peer.Region != _config.Region))
+            {
+                Interlocked.Exchange(ref failed, 1);
+                return;
+            }
+            var outcome = await _client.PushOpsEncodedAsync(peer, encoded, token);
             if (outcome is ReplicationPushResponse { Deferred: 0 } response && response.Node == node && response.DatabaseKey == request.DatabaseKey)
             {
-                return true;
+                return;
             }
 
             if (!local) { OwePeer(node); }
-            return false;
-        }));
-        return results.All(static ok => ok);
+            Interlocked.Exchange(ref failed, 1);
+        });
+        return failed == 0;
     }
 }
