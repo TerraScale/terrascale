@@ -3,6 +3,7 @@ using System.Globalization;
 using Microsoft.Data.Sqlite;
 using SQLitePCL;
 using TerraScale.Engine.Storage;
+using TerraScale.Storage;
 
 namespace TerraScale.Engine;
 
@@ -151,6 +152,21 @@ public sealed partial class DocumentEngine
                 return failed;
             }
 
+            var prepareOutcome = await SqliteAdapter.PrepareStagedConsumeSourceAsync(
+                stagedPath,
+                PrepareVacuumedTargetAsync,
+                timeProvider,
+                cancellationToken).ConfigureAwait(false);
+            switch (prepareOutcome)
+            {
+                case SqliteBusy prepareBusy:
+                    return StorageFailure.Busy(prepareBusy.Detail);
+                case SqliteStorageFailure prepareFailure:
+                    return new StorageFailure(prepareFailure.Detail);
+                case not null:
+                    return new StorageFailure("Unexpected prepare outcome during storage migration vacuum.");
+            }
+
             var exclusive = await BeginExclusiveAsync(databaseKey, cancellationToken).ConfigureAwait(false);
             if (!exclusive.Acquired)
             {
@@ -160,12 +176,10 @@ public sealed partial class DocumentEngine
             try
             {
                 LeaveHotForCut(databaseKey, targetPath);
-                var restored = await SqliteAdapter.RestoreFromFileAsync(
+                var restored = await SqliteAdapter.CommitPreparedSourceAsync(
                     stagedPath,
                     targetPath,
-                    cancellationToken,
-                    PrepareVacuumedTargetAsync,
-                    consumeSource: true).ConfigureAwait(false);
+                    cancellationToken).ConfigureAwait(false);
                 switch (restored)
                 {
                     case SqliteRestoreCompleted:
@@ -199,7 +213,7 @@ public sealed partial class DocumentEngine
         }
     }
 
-    private static async ValueTask<StorageFailure?> BuildVacuumedStageAsync(
+    private async ValueTask<StorageFailure?> BuildVacuumedStageAsync(
         string targetPath,
         string stagedPath,
         CancellationToken cancellationToken)
@@ -233,6 +247,7 @@ public sealed partial class DocumentEngine
             SqliteAdapter.ForgetHandleConfiguration(sourceConn);
             _ = raw.sqlite3_busy_timeout(sourceDb, StorageMigrationBusyTimeoutMs);
             _ = raw.sqlite3_exec(sourceDb, DisableMmapPragma);
+            _ = raw.sqlite3_exec(sourceDb, StorageMigrationTempStoreFilePragma);
             PayloadCodec.LoadDictionariesRaw(sourceDb);
 
             var pragmaRc = raw.sqlite3_exec(sourceDb, SqliteAdapter.NewDatabasePragma) & 0xFF;
@@ -243,6 +258,7 @@ public sealed partial class DocumentEngine
 
             try
             {
+                await using var pacer = DurableFiles.StartWritebackPacer(stagedPath, timeProvider, cancellationToken);
                 await using var vacuumCmd = sourceConn.CreateCommand();
                 vacuumCmd.CommandText = StorageMigrationVacuumIntoSql;
                 vacuumCmd.CommandTimeout = 0;

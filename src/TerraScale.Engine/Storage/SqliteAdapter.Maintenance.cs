@@ -280,7 +280,10 @@ internal static partial class SqliteAdapter
                     }
                 }
 
-                source.BackupDatabase(target);
+                await using (var pacer = DurableFiles.StartWritebackPacer(tempPath, TimeProvider.System, cancellationToken))
+                {
+                    source.BackupDatabase(target);
+                }
                 PayloadCodec.LoadDictionariesRaw(handle);
                 if (prepareTarget is not null)
                 {
@@ -326,15 +329,41 @@ internal static partial class SqliteAdapter
         DeleteSidecars(path);
     }
 
-    private static async ValueTask<SqliteRestoreOutcome> RestoreByConsumingSourceAsync(
+    private static ValueTask<SqliteRestoreOutcome> RestoreByConsumingSourceAsync(
+        string sourceSnapshotPath,
+        string targetDbPath,
+        Func<SqliteConnection, CancellationToken, ValueTask<SqliteStorageFailure?>>? prepareTarget,
+        CancellationToken cancellationToken) =>
+        RestoreByConsumingSourceCoreAsync(sourceSnapshotPath, targetDbPath, prepareTarget, cancellationToken);
+
+    private static async ValueTask<SqliteRestoreOutcome> RestoreByConsumingSourceCoreAsync(
         string sourceSnapshotPath,
         string targetDbPath,
         Func<SqliteConnection, CancellationToken, ValueTask<SqliteStorageFailure?>>? prepareTarget,
         CancellationToken cancellationToken)
     {
+        if (await PrepareStagedConsumeSourceAsync(sourceSnapshotPath, prepareTarget, TimeProvider.System, cancellationToken).ConfigureAwait(false) is { } prepareFailure)
+        {
+            return prepareFailure;
+        }
+
+        return await CommitPreparedSourceAsync(sourceSnapshotPath, targetDbPath, cancellationToken).ConfigureAwait(false);
+    }
+
+    public static async ValueTask<SqliteRestoreOutcome?> PrepareStagedConsumeSourceAsync(
+        string stagedPath,
+        Func<SqliteConnection, CancellationToken, ValueTask<SqliteStorageFailure?>>? prepareTarget,
+        TimeProvider timeProvider,
+        CancellationToken cancellationToken)
+    {
+        if (ValidateSnapshotFile(stagedPath) is { } invalid)
+        {
+            return invalid;
+        }
+
         try
         {
-            await using (var target = new SqliteConnection(BuildDirectConnectionString(sourceSnapshotPath, SqliteOpenMode.ReadWrite)))
+            await using (var target = new SqliteConnection(BuildDirectConnectionString(stagedPath, SqliteOpenMode.ReadWrite)))
             {
                 await target.OpenAsync(cancellationToken).ConfigureAwait(false);
                 await using var stop = cancellationToken.Register(static state => raw.sqlite3_interrupt((sqlite3)state!), SqliteRaw.GetHandle(target));
@@ -369,7 +398,9 @@ internal static partial class SqliteAdapter
                 await pragma.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
             }
 
-            return await CommitRestoredFileAsync(sourceSnapshotPath, targetDbPath, cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            await DurableFiles.FlushFilePacedAsync(stagedPath, timeProvider, cancellationToken).ConfigureAwait(false);
+            return null;
         }
         catch (SqliteException ex) when (ex.SqliteErrorCode is SqliteBusyCode or SqliteLockedCode)
         {
@@ -381,8 +412,44 @@ internal static partial class SqliteAdapter
         }
         finally
         {
-            DeleteQuietly($"{sourceSnapshotPath}-journal");
-            DeleteSidecars(sourceSnapshotPath);
+            DeleteQuietly($"{stagedPath}-journal");
+            DeleteSidecars(stagedPath);
+        }
+    }
+
+    public static async ValueTask<SqliteRestoreOutcome> CommitPreparedSourceAsync(
+        string stagedPath,
+        string targetDbPath,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            ClearPool(targetDbPath);
+            if (await DrainTargetWalAsync(targetDbPath, cancellationToken).ConfigureAwait(false) is { } drainFailure)
+            {
+                return drainFailure;
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            DeleteSidecars(targetDbPath);
+            File.Move(stagedPath, targetDbPath, overwrite: true);
+            if (Path.GetDirectoryName(Path.GetFullPath(targetDbPath)) is { Length: > 0 } parentDir)
+            {
+                DurableFiles.SyncDirectory(parentDir);
+            }
+
+            DeleteSidecars(targetDbPath);
+            ClearPool(targetDbPath);
+            return new SqliteRestoreCompleted(targetDbPath);
+        }
+        catch (SqliteException ex) when (ex.SqliteErrorCode is SqliteBusyCode or SqliteLockedCode)
+        {
+            return new SqliteBusy(ex.Message);
+        }
+        catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException)
+        {
+            return new SqliteStorageFailure(ex.Message);
         }
     }
 
@@ -392,24 +459,8 @@ internal static partial class SqliteAdapter
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        FlushToDisk(stagedPath);
-        ClearPool(targetDbPath);
-        if (await DrainTargetWalAsync(targetDbPath, cancellationToken).ConfigureAwait(false) is { } drainFailure)
-        {
-            return drainFailure;
-        }
-
-        cancellationToken.ThrowIfCancellationRequested();
-        DeleteSidecars(targetDbPath);
-        File.Move(stagedPath, targetDbPath, overwrite: true);
-        if (Path.GetDirectoryName(Path.GetFullPath(targetDbPath)) is { Length: > 0 } parentDir)
-        {
-            DurableFiles.SyncDirectory(parentDir);
-        }
-
-        DeleteSidecars(targetDbPath);
-        ClearPool(targetDbPath);
-        return new SqliteRestoreCompleted(targetDbPath);
+        await DurableFiles.FlushFilePacedAsync(stagedPath, TimeProvider.System, cancellationToken).ConfigureAwait(false);
+        return await CommitPreparedSourceAsync(stagedPath, targetDbPath, cancellationToken).ConfigureAwait(false);
     }
 
     private static bool CanConsumeSourceInPlace(string sourcePath, string targetPath)
