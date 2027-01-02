@@ -162,7 +162,8 @@ public sealed partial class DocumentEngine
 
     private CollectionDefinition OnCollectionChanged(string databaseKey, CollectionDefinition schema)
     {
-        InvalidateCatalog(databaseKey, schema);
+        SchemaCatalogCache.Evict(DatabasePath(databaseKey));
+        InvalidateCatalog(databaseKey);
         return schema;
     }
 
@@ -236,7 +237,7 @@ public sealed partial class DocumentEngine
         }
 
         await using var tx = opened;
-        var ddl = await ApplyAddFieldDdlAsync(conn, tx, updated, field, now, cancellationToken).ConfigureAwait(false);
+        var ddl = await ApplyAddFieldDdlAsync(conn, tx, updated, field, now, cancellationToken, CompactStorageEnabled).ConfigureAwait(false);
         return await CommitSchemaChangeAsync(
             conn,
             tx,
@@ -431,7 +432,7 @@ public sealed partial class DocumentEngine
         }
 
         await using var tx = opened;
-        var ddl = await ApplyCreateIndexDdlAsync(conn, tx, updated, index, now, cancellationToken).ConfigureAwait(false);
+        var ddl = await ApplyCreateIndexDdlAsync(conn, tx, updated, index, now, cancellationToken, CompactStorageEnabled).ConfigureAwait(false);
         return await CommitSchemaChangeAsync(
             conn,
             tx,
@@ -488,7 +489,7 @@ public sealed partial class DocumentEngine
 
         await using var tx = opened;
 
-        var ddl = await ApplyDropIndexDdlAsync(conn, tx, updated, indexName, now, cancellationToken).ConfigureAwait(false);
+        var ddl = await ApplyDropIndexDdlAsync(conn, tx, updated, indexName, now, cancellationToken, CompactStorageEnabled).ConfigureAwait(false);
         if (MapDropIndexError(ddl) is { } ddlErr)
         {
             await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
@@ -514,7 +515,8 @@ public sealed partial class DocumentEngine
 
     private IndexDeleted OnIndexDropped(string databaseKey, CollectionDefinition updated, string indexName)
     {
-        InvalidateCatalog(databaseKey, updated);
+        SchemaCatalogCache.Evict(DatabasePath(databaseKey));
+        InvalidateCatalog(databaseKey);
         return new IndexDeleted(updated.Name, indexName);
     }
 

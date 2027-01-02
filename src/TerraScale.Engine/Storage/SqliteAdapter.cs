@@ -174,6 +174,7 @@ internal static partial class SqliteAdapter
                     state = new RawHandleState(cacheKb, isPooled: true);
                     ConfiguredHandles.AddOrUpdate(handle, state);
                     RegisterPooledHandle(poolPath, state);
+                    PayloadCodec.LoadDictionariesRaw(handle);
                 }
             }
 
@@ -214,6 +215,7 @@ internal static partial class SqliteAdapter
         }
 
         var state = new RawHandleState(cacheSizeKb, isPooled: true, isExclusiveHot: true);
+        PayloadCodec.LoadDictionariesRaw(db);
         entry = new RawHotEntry(db, state, schemaVersion) { ForWrites = forWrites };
         return true;
     }
@@ -260,6 +262,7 @@ internal static partial class SqliteAdapter
                         {
                             RegisterPooledHandle(poolPath, state);
                         }
+                        PayloadCodec.LoadDictionariesRaw(handle);
                     }
                 }
             }

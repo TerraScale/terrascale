@@ -108,8 +108,8 @@ public sealed partial class DocumentEngine
             {
                 var evaluating = timeProvider.GetTimestamp();
                 results[key] = limits.QueryBudget is { } budget
-                    ? await EvaluateLiveSpecWithinAsync(scope, spec, limits, catalog.Schemas, budget, cancellationToken).ConfigureAwait(false)
-                    : await EvaluateLiveSpecAsync(scope, spec, limits, catalog.Schemas, cancellationToken).ConfigureAwait(false);
+                    ? await EvaluateLiveSpecWithinAsync(scope, spec, limits, catalog, budget, cancellationToken).ConfigureAwait(false)
+                    : await EvaluateLiveSpecAsync(scope, spec, limits, catalog, cancellationToken).ConfigureAwait(false);
                 evaluations[key] = timeProvider.GetElapsedTime(evaluating);
             }
 

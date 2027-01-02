@@ -113,7 +113,9 @@ public sealed partial class DbLeaseSlot
         SqliteAdapter.ClearPool(Path);
         if (kept is not null)
         {
+            _ = SqliteAdapter.IncrementalVacuumRaw(kept.Handle, 0);
             CutLog(kept.Handle);
+            SetDiskBytes(ApproximateDiskBytes(Path));
         }
 
         if (kept is { ForWrites: true })
@@ -127,6 +129,20 @@ public sealed partial class DbLeaseSlot
 
         Volatile.Write(ref _writtenBeforeRest, LastWriteTick);
         Volatile.Write(ref _resting, true);
+    }
+
+    private static long ApproximateDiskBytes(string path)
+    {
+        try
+        {
+            var main = new FileInfo(path);
+            var wal = new FileInfo($"{path}-wal");
+            return (main.Exists ? main.Length : 0) + (wal.Exists ? wal.Length : 0);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return 0;
+        }
     }
 
     private static void CutLog(sqlite3 db)

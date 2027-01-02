@@ -114,7 +114,7 @@ public sealed partial class DocumentEngine
         var deadline = BeginFastDeadline(rawLease.Handle, rawLease.State, SqliteAdapter.ReadCommandTimeout, cancellationToken);
         try
         {
-            var store = new QueueStore(rawLease.Handle, rawLease.State, timeProvider.GetUtcNow().ToUnixTimeMilliseconds());
+            var store = new QueueStore(rawLease.Handle, rawLease.State, timeProvider.GetUtcNow().ToUnixTimeMilliseconds(), CompactStorageEnabled);
             outcome = read(in store);
             return true;
         }
@@ -156,7 +156,7 @@ public sealed partial class DocumentEngine
             {
                 var db = SqliteRaw.GetHandle(scope.Connection);
                 var state = SqliteAdapter.GetPooledHandleState(db);
-                var store = new QueueStore(db, state, timeProvider.GetUtcNow().ToUnixTimeMilliseconds());
+                var store = new QueueStore(db, state, timeProvider.GetUtcNow().ToUnixTimeMilliseconds(), CompactStorageEnabled);
                 return read(in store);
             }
             catch (SqliteException ex)
@@ -242,7 +242,7 @@ public sealed partial class DocumentEngine
             if (!SqliteRaw.TryBeginImmediateRaw(db, state, out var refused)) { outcome = fromStorageFailure(refused); return true; }
             var utcNow = timeProvider.GetUtcNow();
             var nowMs = utcNow.ToUnixTimeMilliseconds();
-            var store = new QueueStore(db, state, nowMs);
+            var store = new QueueStore(db, state, nowMs, CompactStorageEnabled);
             var recordOps = opLogEnabled || HasLocalCommitListeners;
             var pending = recordOps ? RentQueuePendingOps() : null;
             var committed = false;
@@ -336,7 +336,7 @@ public sealed partial class DocumentEngine
             await using var tx = opened;
             var recordOps = IsDatabaseOpLogPersistenceEnabled(databaseKey) || HasLocalCommitListeners;
             List<PendingOp>? pending = recordOps ? [] : null;
-            var store = new QueueStore(conn, tx, timeProvider.GetUtcNow().ToUnixTimeMilliseconds());
+            var store = new QueueStore(conn, tx, timeProvider.GetUtcNow().ToUnixTimeMilliseconds(), CompactStorageEnabled);
             var result = ExecuteQueueActionStore(in store, action, fromStorageFailure, fromQueueFailure, pending, out var mutated);
             if (isFailure(result) || !mutated)
             {

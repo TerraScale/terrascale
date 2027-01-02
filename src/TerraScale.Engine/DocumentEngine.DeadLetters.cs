@@ -37,6 +37,10 @@ public sealed partial class DocumentEngine
         SELECT (SELECT COUNT(*) FROM _ts_deferred_ops), (SELECT COUNT(*) FROM _ts_dead_letters), (SELECT COUNT(*) FROM _ts_pending_db_deletes);
         """;
 
+    private const string CustomerBacklogCountsSql = """
+        SELECT (SELECT COUNT(*) FROM _ts_deferred_ops), (SELECT COUNT(*) FROM _ts_dead_letters), 0;
+        """;
+
     private readonly ConcurrentDictionary<string, DatabaseBacklog> _databaseBacklogs = new(StringComparer.Ordinal);
 
     private readonly ConcurrentDictionary<string, RedriveProgress> _invalidRedrive = new(StringComparer.Ordinal);
@@ -128,16 +132,16 @@ public sealed partial class DocumentEngine
 
         await using (conn)
         {
-            return await ReadBacklogCountsAsync(conn, cancellationToken).ConfigureAwait(false);
+            return await ReadBacklogCountsAsync(conn, isPlatform: true, cancellationToken).ConfigureAwait(false);
         }
     }
 
-    private static async ValueTask<BacklogCountsOutcome> ReadBacklogCountsAsync(SqliteConnection conn, CancellationToken cancellationToken)
+    private static async ValueTask<BacklogCountsOutcome> ReadBacklogCountsAsync(SqliteConnection conn, bool isPlatform, CancellationToken cancellationToken)
     {
         var rows = await SqliteAdapter.QueryAsync(
             conn,
             transaction: null,
-            BacklogCountsSql,
+            isPlatform ? BacklogCountsSql : CustomerBacklogCountsSql,
             [],
             static reader => new BacklogCounts(reader.GetInt32(0), reader.GetInt32(1), reader.GetInt32(2)),
             cancellationToken).ConfigureAwait(false);
@@ -163,7 +167,7 @@ public sealed partial class DocumentEngine
             return;
         }
 
-        if (await ReadBacklogCountsAsync(conn, cancellationToken).ConfigureAwait(false) is not BacklogCounts counts)
+        if (await ReadBacklogCountsAsync(conn, IsPlatformDatabaseKey(databaseKey), cancellationToken).ConfigureAwait(false) is not BacklogCounts counts)
         {
             return;
         }

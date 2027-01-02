@@ -24,6 +24,8 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
     private readonly KeyedGatePool _gates = new();
     private readonly HotDatabaseCache _hot = new(maxHotDatabases, timeProvider);
 
+    public bool CompactStorageEnabled { get; init; } = StorageFormatOptions.ResolveCompactStorage(hasPeers: false);
+
     public DocumentEngine(string dataDirectory, TimeProvider timeProvider, string nodeId, int maxHotDatabases, int sqliteCacheKb)
         : this(dataDirectory, timeProvider, nodeId, maxHotDatabases) => SqliteAdapter.ConfigureCacheSizeKb(sqliteCacheKb);
 
@@ -267,7 +269,13 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         using var budget = new CancellationTokenSource(ShutdownCheckpointBudget, timeProvider);
         for (var i = 0; i < evicted.Count && !budget.IsCancellationRequested; i++)
         {
-            await SqliteAdapter.CheckpointTruncateQuietlyAsync(evicted[i].Path, budget.Token).ConfigureAwait(false);
+            var checkpointed = !IsPlatformDatabaseKey(evicted[i].DatabaseKey)
+                && StandaloneCheck?.Invoke() == true
+                && await CompactAndVacuumStandaloneFileQuietlyAsync(evicted[i].Path, budget.Token).ConfigureAwait(false);
+            if (!checkpointed)
+            {
+                await SqliteAdapter.CheckpointTruncateQuietlyAsync(evicted[i].Path, budget.Token).ConfigureAwait(false);
+            }
         }
         RecordCleanStops();
         _gates.Dispose();
@@ -636,67 +644,61 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
 
         var results = new TransactionResults(request.Operations.Count, request.ReturnDocuments);
         var pendingOps = new List<PendingOp>(request.Operations.Count);
-
         var operations = request.Operations;
-        for (var i = 0; i < operations.Count; i++)
+        var txDb = SqliteRaw.GetHandle(conn);
+        var committed = false;
+        List<(string Collection, ulong DictId)>? stagedDicts = null;
+        try
         {
-            var op = operations[i];
-            trace?.Reach(i);
-            if (trace?.Expired() is { } late) { await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false); return late; }
-
-            if (op is null || op.Collection is null || !Enum.IsDefined(op.Op))
+            for (var i = 0; i < operations.Count; i++)
             {
-                await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
-                return new EngineValidationFailure($"Operation {i} must declare a valid op and collection.");
-            }
-
-            if (op.Op is TransactionOpKind.Enqueue or TransactionOpKind.Ack or TransactionOpKind.Check or TransactionOpKind.Publish)
-            {
-                if (UnwrittenOpInTransaction(conn, tx, databaseKey, op, results.Items, pendingOps, trace) is { } error) { await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false); return Widen(error); }
-                continue;
-            }
-            if (!catalog.TryGetCollection(op.Collection, out var compiled))
-            {
-                await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
-                return new CollectionNotFound(op.Collection);
-            }
-
-            if (runs.TryGetValue(i, out var run))
-            {
-                trace?.ReachRun(i);
-                var db = SqliteRaw.GetHandle(conn);
-                var failure = run.Failure is { } unprepared
-                    ? FailedInRun(trace, run.Failed, unprepared)
-                    : ExecuteBulkCreateRun(db, SqliteAdapter.GetPooledHandleState(db), databaseKey, compiled, run.Documents, operations as ForkOperations, results, pendingOps, trace, cancellationToken);
-                if (failure is { } failedBatch)
+                var op = operations[i];
+                trace?.Reach(i);
+                if (trace?.Expired() is { } late) { await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false); return late; }
+                if (op is null || op.Collection is null || !Enum.IsDefined(op.Op))
                 {
                     await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
-                    return Widen(failedBatch);
+                    return new EngineValidationFailure($"Operation {i} must declare a valid op and collection.");
                 }
-
-                i += run.Documents.Length - 1;
-                continue;
+                if (op.Op is TransactionOpKind.Enqueue or TransactionOpKind.Ack or TransactionOpKind.Check or TransactionOpKind.Publish)
+                {
+                    if (UnwrittenOpInTransaction(conn, tx, databaseKey, op, results.Items, pendingOps, trace) is { } error) { await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false); return Widen(error); }
+                    continue;
+                }
+                if (!catalog.TryGetCollection(op.Collection, out var compiled))
+                {
+                    await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+                    return new CollectionNotFound(op.Collection);
+                }
+                if (runs.TryGetValue(i, out var run))
+                {
+                    trace?.ReachRun(i);
+                    var failure = run.Failure is { } unprepared
+                        ? FailedInRun(trace, run.Failed, unprepared)
+                        : ExecuteBulkCreateRun(txDb, SqliteAdapter.GetPooledHandleState(txDb), databaseKey, compiled, run.Documents, operations as ForkOperations, results, pendingOps, trace, ref stagedDicts, canStageDict: true, cancellationToken);
+                    if (failure is { } failedBatch) { await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false); return Widen(failedBatch); }
+                    i += run.Documents.Length - 1;
+                    continue;
+                }
+                var stepFailure = op.Op == TransactionOpKind.Create
+                    ? RecordTxCreate(conn, databaseKey, compiled, op, i, results, pendingOps, ref stagedDicts, cancellationToken)
+                    : await ExecuteTransactionOperationAsync(conn, tx, slot, databaseKey, catalog, compiled, op, i, results, pendingOps, cancellationToken).ConfigureAwait(false);
+                if (stepFailure is { } failed) { await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false); return Widen(failed); }
             }
-
-            var stepFailure = await ExecuteTransactionOperationAsync(conn, tx, slot, databaseKey, catalog, compiled, op, i, results, pendingOps, cancellationToken).ConfigureAwait(false);
-            if (stepFailure is { } failed)
+            trace?.Leave();
+            var commitOutcome = await CommitWithOpLogAsync(conn, tx, databaseKey, pendingOps, cancellationToken).ConfigureAwait(false);
+            if (commitOutcome is int) { committed = true; PublishTrainedDictionaries(txDb, databaseKey, stagedDicts); return new TransactionResponse(results.Items); }
+            return commitOutcome switch
             {
-                await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
-                return Widen(failed);
-            }
+                int => throw new UnreachableException(),
+                SqliteUniqueViolation u => new UniqueConstraintFailure(u.Detail),
+                SqliteForeignKeyViolation fk => new ForeignKeyFailure(fk.Detail),
+                SqliteConstraintViolation c => new EngineValidationFailure(c.Detail),
+                SqliteBusy b => StorageFailure.Busy(b.Detail),
+                SqliteStorageFailure f => new StorageFailure(f.Detail),
+            };
         }
-
-        trace?.Leave();
-        var commitOutcome = await CommitWithOpLogAsync(conn, tx, databaseKey, pendingOps, cancellationToken).ConfigureAwait(false);
-        return commitOutcome switch
-        {
-            int => new TransactionResponse(results.Items),
-            SqliteUniqueViolation u => new UniqueConstraintFailure(u.Detail),
-            SqliteForeignKeyViolation fk => new ForeignKeyFailure(fk.Detail),
-            SqliteConstraintViolation c => new EngineValidationFailure(c.Detail),
-            SqliteBusy b => StorageFailure.Busy(b.Detail),
-            SqliteStorageFailure f => new StorageFailure(f.Detail),
-        };
+        finally { if (!committed) { DiscardStagedDictionaries(txDb, databaseKey, stagedDicts); } }
     }
 
     private async ValueTask<TransactionOutcome?> ExecuteTransactionOperationAsync(

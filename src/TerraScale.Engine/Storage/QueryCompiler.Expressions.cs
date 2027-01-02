@@ -125,7 +125,8 @@ internal static partial class QueryCompiler
 
         if (field.Sql.StartsWith(JsonExtractPrefix, StringComparison.Ordinal))
         {
-            return new CompiledExpr(field.Sql, ExprType.Any, $"{JsonTypePrefix}{field.Sql[JsonExtractPrefix.Length..]}");
+            var wrapped = WrapJsonExtract(field.Sql, scope.Counter.Compiled);
+            return new CompiledExpr(wrapped, ExprType.Any, $"{JsonTypePrefix}{wrapped[JsonExtractPrefix.Length..]}");
         }
 
         return DeclaredType(scope.Schema, fieldPath) switch
@@ -135,10 +136,16 @@ internal static partial class QueryCompiler
             FieldType.Real => new CompiledExpr(field.Sql, ExprType.Real),
             FieldType.Bool => new CompiledExpr(field.Sql, ExprType.Bool),
             FieldType.DateTime => new CompiledExpr(field.Sql, ExprType.DateTime),
-            FieldType.Json => new CompiledExpr($"json_extract({field.Sql}, '$')", ExprType.Any, $"json_type({field.Sql})"),
+            FieldType.Json => CompileJsonColumnExpr(field.Sql, scope.Counter.Compiled),
             null => new CompiledExpr(field.Sql, ExprType.Any),
             _ => throw new UnreachableException(),
         };
+    }
+
+    private static CompiledExpr CompileJsonColumnExpr(string sql, CompiledCollection? compiled)
+    {
+        var wrappedCol = WrapJsonColumn(sql, compiled);
+        return new CompiledExpr($"json_extract({wrappedCol}, '$')", ExprType.Any, $"json_type({wrappedCol})");
     }
 
     private static string AddParameter(ExprScope scope, object? value, out int index)

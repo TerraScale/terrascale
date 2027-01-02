@@ -73,6 +73,7 @@ public sealed partial class DefaultIndexWorker(
             engine.AddDatabaseDeletedListener(deleted => ForgetDatabase(deleted.DatabaseKey)),
             engine.AddLocalCommitListener(OnCommitted),
             engine.AddRemoteApplyListener(OnCommitted),
+            engine.AddCreatedAtIndexRequestedListener(Enqueue),
         ];
         foreach (var (databaseKey, _, _) in engine.ListHotDatabases())
         {

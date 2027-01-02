@@ -14,6 +14,9 @@ public sealed partial class DocumentEngine
     private const string OpLogStatsSql =
         "SELECT COALESCE((SELECT MAX(seq) FROM _ts_oplog), 0), COALESCE((SELECT MAX(hlc) FROM _ts_oplog), 0);";
 
+    private const string ImportedForgottenDeleteSql =
+        "SELECT epoch_hlc, epoch_origin FROM _ts_oplog WHERE epoch_hlc > 0 AND NOT EXISTS (SELECT 1 FROM _ts_oplog o WHERE o.hlc <= _ts_oplog.epoch_hlc AND o.superseded = 0) ORDER BY epoch_hlc DESC, epoch_origin DESC LIMIT 1;";
+
     private static async ValueTask<PeerCursorOutcome> RunGetPeerCursorAsync(
         SqliteConnection conn,
         string peerNode,
@@ -415,6 +418,11 @@ public sealed partial class DocumentEngine
     {
         await using (conn)
         {
+            if (await RecordImportedForgottenDeleteAsync(conn, databaseKey, cancellationToken).ConfigureAwait(false) is { } borderFailure)
+            {
+                return borderFailure;
+            }
+
             var stats = await ReadOpLogStatsAsync(conn, cancellationToken).ConfigureAwait(false);
             return stats switch
             {
@@ -422,6 +430,73 @@ public sealed partial class DocumentEngine
                 StorageFailure f => f,
             };
         }
+    }
+
+    private async ValueTask<StorageFailure?> RecordImportedForgottenDeleteAsync(
+        SqliteConnection conn,
+        string databaseKey,
+        CancellationToken cancellationToken)
+    {
+        if (IsPlatformDatabaseKey(databaseKey))
+        {
+            return null;
+        }
+
+        var read = await SqliteAdapter.QueryAsync(
+            conn,
+            transaction: null,
+            ImportedForgottenDeleteSql,
+            [],
+            static reader => new CollectionEpoch(reader.GetInt64(0), reader.IsDBNull(1) ? string.Empty : reader.GetString(1)),
+            cancellationToken).ConfigureAwait(false);
+        if (read is not IReadOnlyList<CollectionEpoch> found)
+        {
+            return read switch
+            {
+                SqliteBusy b => new StorageFailure(b.Detail),
+                SqliteStorageFailure f => new StorageFailure(f.Detail),
+                IReadOnlyList<CollectionEpoch> => null,
+            };
+        }
+
+        if (found.Count == 0)
+        {
+            return null;
+        }
+
+        var current = await ReadTombstoneHlcAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        if (current is StorageFailure readTombstoneFailure)
+        {
+            return readTombstoneFailure;
+        }
+
+        var currentTombstoneHlc = current switch
+        {
+            long hlc => hlc,
+            StorageFailure => 0L,
+        };
+        var forgotten = found[0];
+        if (forgotten.Hlc <= currentTombstoneHlc)
+        {
+            return null;
+        }
+
+        var recorded = await WithSystemConnectionAsync(
+            async system => MapReplicationWriteFailure(await SqliteAdapter.ExecuteAsync(
+                system,
+                transaction: null,
+                ReplicationSchema.UpsertTombstoneSql,
+                [("@key", databaseKey), ("@hlc", forgotten.Hlc), ("@origin", forgotten.OriginNode), ("@at", QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow()))],
+                cancellationToken).ConfigureAwait(false)),
+            cancellationToken).ConfigureAwait(false);
+        if (recorded is { } failure)
+        {
+            return failure;
+        }
+
+        _hot.Peek(SystemDatabaseKey)?.UpsertTombstone(databaseKey, forgotten.Hlc, forgotten.OriginNode);
+        BumpTombstoneEpoch(databaseKey);
+        return null;
     }
 
     private SnapshotImported CompleteImport(string databaseKey, OpLogStats stats)

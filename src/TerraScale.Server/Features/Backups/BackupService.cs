@@ -1,3 +1,5 @@
+using System.Globalization;
+using Microsoft.Data.Sqlite;
 using TerraScale.Engine;
 using TerraScale.Engine.Replication;
 using TerraScale.Engine.Storage;
@@ -219,7 +221,7 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
             var pace = scheduled ? new DiskPace(_timeProvider) : null;
             var exported = resting && _tiering is { } tiering
                 ? await CopyRestingAsync(tiering, databaseKey, rawPath, pace, cancellationToken)
-                : await _engine.ExportCustomerBackupAsync(databaseKey, rawPath, pace is null ? null : pace.WroteAsync, cancellationToken);
+                : await ExportAndCompactHotBackupAsync(databaseKey, rawPath, pace, cancellationToken);
             return exported switch
             {
                 SnapshotExported snapshot when snapshot.SizeBytes > _config.MaxBytes =>
@@ -238,6 +240,214 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
         {
             StorageStreams.DeleteQuietly(rawPath);
         }
+    }
+
+    private async ValueTask<ExportSnapshotOutcome> ExportAndCompactHotBackupAsync(
+        string databaseKey,
+        string rawPath,
+        DiskPace? pace,
+        CancellationToken cancellationToken)
+    {
+        var exported = await _engine.ExportCustomerBackupAsync(databaseKey, rawPath, pace is null ? null : pace.WroteAsync, cancellationToken);
+        if (exported is not SnapshotExported snapshot)
+        {
+            return exported;
+        }
+
+        var vacuumInto = !_config.IncrementalEnabled || snapshot.SizeBytes > _config.MaxBytes;
+        if (await StripDisposableOpLogAsync(rawPath, vacuumInto, cancellationToken) is { } compactFailure)
+        {
+            return compactFailure;
+        }
+
+        return snapshot with { SizeBytes = new FileInfo(rawPath).Length };
+    }
+
+    private async ValueTask<StorageFailure?> StripDisposableOpLogAsync(string rawPath, bool vacuumInto, CancellationToken cancellationToken)
+    {
+        const string disposableKindsSql =
+            $"('{OpLogKinds.DocumentInsert}', '{OpLogKinds.DocumentUpdate}', '{OpLogKinds.DocumentUpsert}', '{OpLogKinds.DocumentDelete}', '{OpLogKinds.Queue}')";
+        const string oplogCompactedKey = "oplog_compacted_through";
+        const string queueCompactedKey = "queue_oplog_compacted_through";
+
+        string? compactPath = null;
+        var vacuumed = false;
+        try
+        {
+            var connectionString = new SqliteConnectionStringBuilder
+            {
+                DataSource = rawPath,
+                Mode = SqliteOpenMode.ReadWrite,
+                Pooling = false,
+                DefaultTimeout = 30,
+            }.ToString();
+
+            await using (var connection = new SqliteConnection(connectionString))
+            {
+                await connection.OpenAsync(cancellationToken);
+                await ExecuteCopySqlAsync(connection, null, "PRAGMA synchronous = OFF; PRAGMA journal_mode = MEMORY; PRAGMA secure_delete = ON;", cancellationToken);
+
+                if (await CopyTableExistsAsync(connection, "_ts_oplog", cancellationToken))
+                {
+                    var (maxDeleted, maxQueueDeleted) = await QueryDisposableOpLogBoundsAsync(connection, disposableKindsSql, cancellationToken);
+                    if (maxDeleted > 0)
+                    {
+                        var hasWatermarks = await CopyTableExistsAsync(connection, "_ts_origin_watermarks", cancellationToken);
+                        var hasMeta = await CopyTableExistsAsync(connection, "_ts_meta", cancellationToken);
+                        var triggerSql = await ReadCopyTriggerSqlAsync(connection, "_ts_oplog_compact_bookmark", cancellationToken);
+
+                        await using var tx = connection.BeginTransaction();
+                        if (hasWatermarks)
+                        {
+                            await ExecuteCopySqlAsync(
+                                connection,
+                                tx,
+                                """
+                                INSERT INTO _ts_origin_watermarks (origin_node, max_seq, max_hlc, updated_at)
+                                SELECT origin_node, MAX(seq), MAX(hlc), MAX(created_at)
+                                FROM _ts_oplog
+                                GROUP BY origin_node
+                                ON CONFLICT(origin_node) DO UPDATE SET
+                                    max_seq = MAX(max_seq, excluded.max_seq),
+                                    max_hlc = MAX(max_hlc, excluded.max_hlc),
+                                    updated_at = excluded.updated_at;
+                                """,
+                                cancellationToken);
+                        }
+
+                        if (triggerSql is not null)
+                        {
+                            await ExecuteCopySqlAsync(connection, tx, "DROP TRIGGER IF EXISTS _ts_oplog_compact_bookmark;", cancellationToken);
+                        }
+
+                        await ExecuteCopySqlAsync(
+                            connection,
+                            tx,
+                            $"""
+                            DELETE FROM _ts_oplog
+                            WHERE seq < (SELECT MAX(seq) FROM _ts_oplog)
+                              AND hlc < (SELECT MAX(hlc) FROM _ts_oplog)
+                              AND kind IN {disposableKindsSql};
+                            """,
+                            cancellationToken);
+
+                        if (hasMeta)
+                        {
+                            await RaiseCopyMetaFloorAsync(connection, tx, oplogCompactedKey, maxDeleted, cancellationToken);
+                            if (maxQueueDeleted > 0)
+                            {
+                                await RaiseCopyMetaFloorAsync(connection, tx, queueCompactedKey, maxQueueDeleted, cancellationToken);
+                            }
+                        }
+
+                        if (triggerSql is not null)
+                        {
+                            await ExecuteCopySqlAsync(connection, tx, triggerSql, cancellationToken);
+                        }
+
+                        await tx.CommitAsync(cancellationToken);
+                    }
+                }
+
+                if (vacuumInto && HasSnapshotSpace(_config.WorkDirectory, new FileInfo(rawPath).Length))
+                {
+                    compactPath = $"{rawPath}.vacuum.sqlite";
+                    await using var vacCmd = connection.CreateCommand();
+                    vacCmd.CommandText = "VACUUM INTO @compactPath;";
+                    vacCmd.Parameters.AddWithValue("@compactPath", compactPath);
+                    await vacCmd.ExecuteNonQueryAsync(cancellationToken);
+                    vacuumed = true;
+                }
+            }
+
+            if (vacuumed && compactPath is not null)
+            {
+                File.Move(compactPath, rawPath, overwrite: true);
+                compactPath = null;
+            }
+
+            return null;
+        }
+        catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException)
+        {
+            return new StorageFailure(ex.Message);
+        }
+        finally
+        {
+            if (compactPath is not null)
+            {
+                StorageStreams.DeleteQuietly(compactPath);
+            }
+        }
+    }
+
+    private static async ValueTask<bool> CopyTableExistsAsync(SqliteConnection connection, string tableName, CancellationToken cancellationToken)
+    {
+        await using var cmd = connection.CreateCommand();
+        cmd.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = @name;";
+        cmd.Parameters.AddWithValue("@name", tableName);
+        return await cmd.ExecuteScalarAsync(cancellationToken) is long count && count > 0;
+    }
+
+    private static async ValueTask<string?> ReadCopyTriggerSqlAsync(SqliteConnection connection, string triggerName, CancellationToken cancellationToken)
+    {
+        await using var cmd = connection.CreateCommand();
+        cmd.CommandText = "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = @name LIMIT 1;";
+        cmd.Parameters.AddWithValue("@name", triggerName);
+        return await cmd.ExecuteScalarAsync(cancellationToken) as string;
+    }
+
+    private static async ValueTask<(long MaxDeleted, long MaxQueueDeleted)> QueryDisposableOpLogBoundsAsync(
+        SqliteConnection connection,
+        string disposableKindsSql,
+        CancellationToken cancellationToken)
+    {
+        await using var cmd = connection.CreateCommand();
+        cmd.CommandText =
+            $"""
+            SELECT COALESCE(MAX(seq), 0),
+                   COALESCE(MAX(CASE WHEN kind = '{OpLogKinds.Queue}' THEN seq END), 0)
+            FROM _ts_oplog
+            WHERE seq < (SELECT MAX(seq) FROM _ts_oplog)
+              AND hlc < (SELECT MAX(hlc) FROM _ts_oplog)
+              AND kind IN {disposableKindsSql};
+            """;
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        return await reader.ReadAsync(cancellationToken)
+            ? (reader.GetInt64(0), reader.GetInt64(1))
+            : (0L, 0L);
+    }
+
+    private static async ValueTask RaiseCopyMetaFloorAsync(
+        SqliteConnection connection,
+        SqliteTransaction tx,
+        string key,
+        long seq,
+        CancellationToken cancellationToken)
+    {
+        await using var cmd = connection.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText =
+            """
+            INSERT INTO _ts_meta (key, value) VALUES (@key, @seq)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value
+            WHERE CAST(value AS INTEGER) < CAST(excluded.value AS INTEGER);
+            """;
+        cmd.Parameters.AddWithValue("@key", key);
+        cmd.Parameters.AddWithValue("@seq", seq.ToString(CultureInfo.InvariantCulture));
+        await cmd.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    private static async ValueTask ExecuteCopySqlAsync(
+        SqliteConnection connection,
+        SqliteTransaction? tx,
+        string sql,
+        CancellationToken cancellationToken)
+    {
+        await using var cmd = connection.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = sql;
+        await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
     private static async ValueTask<ExportSnapshotOutcome> CopyRestingAsync(

@@ -99,7 +99,7 @@ public sealed class SnapshotBlockIndex
             var rented = ArrayPool<byte>.Shared.Rent(bound);
             try
             {
-                using var compressor = new Compressor(SnapshotStreamCodec.Level);
+                using var compressor = new Compressor(SnapshotStreamCodec.FullSnapshotLevel);
                 var written = compressor.Wrap(span, rented);
                 return rented.AsSpan(0, written).ToArray();
             }
@@ -528,7 +528,7 @@ public static partial class IncrementalSnapshotCodec
                 FileOptions.Asynchronous | FileOptions.SequentialScan))
             await using (var hashingOut = new HashingWriteStream(output))
             {
-                await using (var compressor = new CompressionStream(hashingOut, SnapshotStreamCodec.Level, StorageStreams.BufferBytes, leaveOpen: true))
+                await using (var compressor = new CompressionStream(hashingOut, SnapshotStreamCodec.FullSnapshotLevel, StorageStreams.BufferBytes, leaveOpen: true))
                 {
                     int read;
                     while ((read = await input.ReadAsync(buffer.AsMemory(0, StorageStreams.BufferBytes), cancellationToken).ConfigureAwait(false)) > 0)

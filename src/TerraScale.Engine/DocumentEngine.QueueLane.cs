@@ -251,7 +251,7 @@ public sealed partial class DocumentEngine
 
             var utcNow = timeProvider.GetUtcNow();
             var nowMs = utcNow.ToUnixTimeMilliseconds();
-            var store = new QueueStore(db, state, nowMs);
+            var store = new QueueStore(db, state, nowMs, CompactStorageEnabled);
             var recordOps = opLogEnabled || HasLocalCommitListeners;
             var pending = recordOps ? RentQueuePendingOps() : null;
             var committed = false;
@@ -344,7 +344,7 @@ public sealed partial class DocumentEngine
     private void KeepQueueSchema(sqlite3 db, RawHandleState? state, string databaseKey)
     {
         if (_pendingRemoteDeletes.ContainsKey(databaseKey) || !SqliteRaw.TryBeginImmediateRaw(db, state, out _)) { return; }
-        var store = new QueueStore(db, state, timeProvider.GetUtcNow().ToUnixTimeMilliseconds());
+        var store = new QueueStore(db, state, timeProvider.GetUtcNow().ToUnixTimeMilliseconds(), CompactStorageEnabled);
         var kept = false;
         try
         {

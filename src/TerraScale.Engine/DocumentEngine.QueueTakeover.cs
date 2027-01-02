@@ -64,6 +64,18 @@ public sealed partial class DocumentEngine
         GROUP BY r.origin;
         """;
 
+    private const string CopyHasDictsSql = "SELECT 1 FROM copy.sqlite_schema WHERE type = 'table' AND name = '_ts_dicts' LIMIT 1;";
+
+    private const string CopyDictsToMainSql = """
+        CREATE TABLE IF NOT EXISTS main._ts_dicts (
+            dict_id INTEGER PRIMARY KEY,
+            collection TEXT NOT NULL,
+            bytes BLOB NOT NULL
+        ) WITHOUT ROWID;
+        INSERT OR IGNORE INTO main._ts_dicts (dict_id, collection, bytes)
+        SELECT dict_id, collection, bytes FROM copy._ts_dicts;
+        """;
+
     private const string TakenLabelSql = "SELECT 1 FROM main._ts_jobs WHERE queue = @queue AND tenant <> '' LIMIT 1;";
 
     private const string TakenPrioritySql = "SELECT 1 FROM main._ts_queues WHERE name = @queue AND flags & 1 LIMIT 1;";
@@ -242,6 +254,25 @@ public sealed partial class DocumentEngine
         if (found is not IReadOnlyList<NewerQueue> newer)
         {
             return QueryFailure(found);
+        }
+
+        if (newer.Count > 0)
+        {
+            var hasDicts = await SqliteAdapter.QueryAsync(conn, tx, CopyHasDictsSql, [], static reader => reader.GetInt64(0), cancellationToken).ConfigureAwait(false);
+            if (hasDicts is not IReadOnlyList<long> dictRows)
+            {
+                return QueryFailure(hasDicts);
+            }
+
+            if (dictRows.Count > 0)
+            {
+                if (MapReplicationWriteFailure(await SqliteAdapter.ExecuteAsync(conn, tx, CopyDictsToMainSql, [], cancellationToken).ConfigureAwait(false)) is { } dictFailure)
+                {
+                    return dictFailure;
+                }
+
+                await PayloadCodec.LoadDictionariesAsync(conn, tx, cancellationToken).ConfigureAwait(false);
+            }
         }
 
         for (var i = 0; i < newer.Count; i++)

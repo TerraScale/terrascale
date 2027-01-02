@@ -1,4 +1,6 @@
+using System.Collections.Concurrent;
 using Microsoft.Data.Sqlite;
+using TerraScale.Engine.Query;
 using TerraScale.Engine.Replication;
 using TerraScale.Engine.Schema;
 using TerraScale.Engine.Storage;
@@ -32,6 +34,76 @@ public readonly union DefaultIndexStepOutcome(
 
 public sealed partial class DocumentEngine
 {
+    private readonly ConcurrentDictionary<(string DatabaseKey, string Collection), byte> _createdAtIndexRequests = new();
+    private readonly Lock _createdAtIndexListenerLock = new();
+    private Action<string>[] _createdAtIndexListeners = [];
+
+    private sealed class CreatedAtIndexSubscription(DocumentEngine engine, Action<string> listener) : IDisposable
+    {
+        private int _disposed;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) == 0)
+            {
+                engine.UnsubscribeCreatedAtIndexListener(listener);
+            }
+        }
+    }
+
+    public IDisposable AddCreatedAtIndexRequestedListener(Action<string> listener)
+    {
+        ArgumentNullException.ThrowIfNull(listener);
+        lock (_createdAtIndexListenerLock)
+        {
+            var next = new Action<string>[_createdAtIndexListeners.Length + 1];
+            Array.Copy(_createdAtIndexListeners, next, _createdAtIndexListeners.Length);
+            next[^1] = listener;
+            Volatile.Write(ref _createdAtIndexListeners, next);
+        }
+
+        return new CreatedAtIndexSubscription(this, listener);
+    }
+
+    private void UnsubscribeCreatedAtIndexListener(Action<string> listener)
+    {
+        lock (_createdAtIndexListenerLock)
+        {
+            Volatile.Write(ref _createdAtIndexListeners, Without(_createdAtIndexListeners, listener));
+        }
+    }
+
+    public void RequestCreatedAtIndex(string databaseKey, string collectionName)
+    {
+        if (string.IsNullOrEmpty(databaseKey)
+            || string.IsNullOrEmpty(collectionName)
+            || string.Equals(databaseKey, SystemDatabaseKey, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        if (!_createdAtIndexRequests.TryAdd((databaseKey, collectionName), 0))
+        {
+            return;
+        }
+
+        var listeners = Volatile.Read(ref _createdAtIndexListeners);
+        for (var i = 0; i < listeners.Length; i++)
+        {
+            try
+            {
+                listeners[i](databaseKey);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                ListenerFaulted?.Invoke(new ListenerFault(listeners[i], databaseKey, ex));
+            }
+        }
+    }
+
+    internal bool IsCreatedAtIndexRequested(string databaseKey, string collectionName) =>
+        _createdAtIndexRequests.ContainsKey((databaseKey, collectionName));
+
     private readonly record struct DefaultIndexCreate(DefaultIndex Index, long Rows);
 
     private readonly record struct DefaultIndexDrop(string Name);
@@ -90,7 +162,7 @@ public sealed partial class DocumentEngine
         };
     }
 
-    private static async ValueTask<DefaultIndexPlanOutcome> SurveyDefaultIndexesAsync(
+    private async ValueTask<DefaultIndexPlanOutcome> SurveyDefaultIndexesAsync(
         SqliteConnection conn,
         string databaseKey,
         long maxRows,
@@ -153,16 +225,51 @@ public sealed partial class DocumentEngine
             return planned switch
             {
                 DeclaredIndexRebuild rebuild => await RepairDeclaredIndexAsync(conn, databaseKey, rebuild, started, cancellationToken).ConfigureAwait(false),
-                DefaultIndexCreate create => ToStepOutcome(
+                DefaultIndexCreate create => CompleteDefaultIndexCreate(
+                    databaseKey,
+                    create.Index.Name,
                     await ApplyDefaultIndexCreateAsync(conn, create.Index, cancellationToken).ConfigureAwait(false),
                     new DefaultIndexBuilt(databaseKey, create.Index.Name, create.Rows, timeProvider.GetElapsedTime(started))),
-                DefaultIndexDrop drop => ToStepOutcome(
+                DefaultIndexDrop drop => CompleteDefaultIndexDrop(
+                    databaseKey,
                     await ApplyDefaultIndexDropAsync(conn, drop.Name, cancellationToken).ConfigureAwait(false),
                     new DefaultIndexDropped(databaseKey, drop.Name, timeProvider.GetElapsedTime(started))),
                 DefaultIndexesInPlace done => done,
                 StorageFailure f => f,
             };
         }
+    }
+
+    private DefaultIndexStepOutcome CompleteDefaultIndexCreate(
+        string databaseKey,
+        string indexName,
+        SqliteWriteOutcome written,
+        DefaultIndexStepOutcome applied)
+    {
+        if (written is int)
+        {
+            if (DefaultIndexes.IsCreatedAtAutoIndex(indexName, out var collection))
+            {
+                _createdAtIndexRequests.TryRemove((databaseKey, collection), out _);
+            }
+
+            InvalidateCatalog(databaseKey);
+        }
+
+        return ToStepOutcome(written, applied);
+    }
+
+    private DefaultIndexStepOutcome CompleteDefaultIndexDrop(
+        string databaseKey,
+        SqliteWriteOutcome written,
+        DefaultIndexStepOutcome applied)
+    {
+        if (written is int)
+        {
+            InvalidateCatalog(databaseKey);
+        }
+
+        return ToStepOutcome(written, applied);
     }
 
     private static DefaultIndexStepOutcome ToStepOutcome(SqliteWriteOutcome written, DefaultIndexStepOutcome applied) => written switch
@@ -175,7 +282,7 @@ public sealed partial class DocumentEngine
         SqliteStorageFailure f => new StorageFailure(f.Detail),
     };
 
-    private static async ValueTask<DefaultIndexPlanOutcome> PlanDefaultIndexChangeAsync(
+    private async ValueTask<DefaultIndexPlanOutcome> PlanDefaultIndexChangeAsync(
         SqliteConnection conn,
         string databaseKey,
         long maxRows,
@@ -186,7 +293,7 @@ public sealed partial class DocumentEngine
         var loaded = await LoadSchemasAsync(conn, transaction: null, cancellationToken).ConfigureAwait(false);
         return loaded switch
         {
-            Dictionary<string, CollectionDefinition> schemas => await SurveyDeclaredIndexesAsync(conn, schemas, blocked, cancellationToken).ConfigureAwait(false) switch
+            Dictionary<string, CollectionDefinition> schemas => await SurveyDeclaredIndexesAsync(conn, schemas, blocked, CompactStorageEnabled, cancellationToken).ConfigureAwait(false) switch
             {
                 DeclaredIndexRebuild rebuild => rebuild,
                 DeclaredIndexesSound sound => await PlanDefaultIndexChangeAsync(conn, databaseKey, schemas, sound.Unrepairable, maxRows, rowCounts, cancellationToken).ConfigureAwait(false),
@@ -196,7 +303,7 @@ public sealed partial class DocumentEngine
         };
     }
 
-    private static async ValueTask<DefaultIndexPlanOutcome> PlanDefaultIndexChangeAsync(
+    private async ValueTask<DefaultIndexPlanOutcome> PlanDefaultIndexChangeAsync(
         SqliteConnection conn,
         string databaseKey,
         Dictionary<string, CollectionDefinition> schemas,
@@ -254,7 +361,7 @@ public sealed partial class DocumentEngine
         };
     }
 
-    private static async ValueTask<DefaultIndexPlanOutcome> PlanDefaultIndexChangeAsync(
+    private async ValueTask<DefaultIndexPlanOutcome> PlanDefaultIndexChangeAsync(
         SqliteConnection conn,
         string databaseKey,
         DefaultIndexCatalog catalog,
@@ -268,7 +375,10 @@ public sealed partial class DocumentEngine
         var wanted = maxRows > 0 && !string.Equals(databaseKey, SystemDatabaseKey, StringComparison.Ordinal);
         foreach (var collection in wanted ? catalog.Schemas.Keys.Order(StringComparer.Ordinal).ToArray() : [])
         {
-            foreach (var index in DefaultIndexes.For(catalog.Schemas[collection]))
+            var schema = catalog.Schemas[collection];
+            var includeCreatedAt = DefaultIndexes.CreatedAtFor(schema) is { } createdCandidate
+                && (catalog.Present.Contains(createdCandidate.Name) || IsCreatedAtIndexRequested(databaseKey, collection));
+            foreach (var index in DefaultIndexes.For(schema, includeCreatedAt))
             {
                 desired.Add(index.Name);
                 if (catalog.WithStats.Contains(index.Name) && catalog.Present.Contains(index.Name))
@@ -404,5 +514,63 @@ public sealed partial class DocumentEngine
         }
 
         return await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false);
+    }
+
+    internal void MaybeRequestCreatedAtIndex(string databaseKey, string collectionName, QueryRequest request)
+    {
+        if (string.Equals(databaseKey, SystemDatabaseKey, StringComparison.Ordinal) || !ReferencesCreatedAt(request))
+        {
+            return;
+        }
+
+        RequestCreatedAtIndex(databaseKey, collectionName);
+    }
+
+    private static bool ReferencesCreatedAt(QueryRequest request)
+    {
+        if (request.Sort is { Count: > 0 } sort)
+        {
+            for (var i = 0; i < sort.Count; i++)
+            {
+                if (string.Equals(sort[i].Field, "createdAt", StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return request.Where is not null && FilterReferencesCreatedAt(request.Where);
+    }
+
+    private static bool FilterReferencesCreatedAt(FilterNode node)
+    {
+        if (string.Equals(node.Field, "createdAt", StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        if (node.Fields is { Count: > 0 } fields)
+        {
+            for (var i = 0; i < fields.Count; i++)
+            {
+                if (string.Equals(fields[i], "createdAt", StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+        }
+
+        if (node.Children is { Count: > 0 } children)
+        {
+            for (var i = 0; i < children.Count; i++)
+            {
+                if (FilterReferencesCreatedAt(children[i]))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 }

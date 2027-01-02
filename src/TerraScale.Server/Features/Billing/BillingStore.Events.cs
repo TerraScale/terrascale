@@ -9,6 +9,10 @@ public sealed partial class BillingStore
 {
     private const int CompactionBatchSize = 200;
     private const int MaxCompactionBatches = 25;
+    private const int EventPruneBatchSize = 250;
+    private const int MaxEventPruneBatches = 8;
+    private static readonly string[] IdOnlySelect = ["id"];
+    private static readonly JsonElement JsonTrue = BuildElement(static writer => writer.WriteBooleanValue(true));
 
     public async ValueTask<int> CompactBillingEventsAsync(DateTimeOffset olderThan, CancellationToken cancellationToken)
     {
@@ -73,6 +77,66 @@ public sealed partial class BillingStore
         }
 
         return compacted;
+    }
+
+    public async ValueTask<int> PruneCompactedBillingEventsAsync(DateTimeOffset olderThan, CancellationToken cancellationToken)
+    {
+        var filter = new FilterNode(
+            FilterOperator.And,
+            Children:
+            [
+                new FilterNode(FilterOperator.Eq, CompactedField, JsonTrue),
+                new FilterNode(FilterOperator.Lt, "processed_at", BuildElement(writer => writer.WriteStringValue(olderThan.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffffffZ", CultureInfo.InvariantCulture)))),
+            ]);
+        var removed = 0;
+        for (var batch = 0; batch < MaxEventPruneBatches; batch++)
+        {
+            var res = await engine.QueryAsync(
+                Db,
+                BillingEventsCol,
+                new QueryRequest(Where: filter, Sort: [new SortSpec("processed_at")], Select: IdOnlySelect, Limit: EventPruneBatchSize, IncludeTotal: false),
+                cancellationToken);
+            var page = res switch
+            {
+                QueryResponse r => r.Items,
+                CollectionNotFound => [],
+                EngineValidationFailure => [],
+                StorageFailure => [],
+            };
+            if (page.Count == 0)
+            {
+                return removed;
+            }
+
+            var ids = new string[page.Count];
+            for (var i = 0; i < page.Count; i++)
+            {
+                ids[i] = page[i].Id;
+            }
+
+            var deleted = await engine.DeleteManyAsync(
+                Db,
+                BillingEventsCol,
+                new BulkDeleteRequest(new FilterNode(FilterOperator.In, "id", StringArray(ids))),
+                cancellationToken);
+            var affected = deleted switch
+            {
+                BulkWriteResponse response => response.Affected,
+                BulkWriteLimitExceeded or CollectionNotFound or EngineValidationFailure or UniqueConstraintFailure or ForeignKeyFailure or StorageFailure => -1,
+            };
+            if (affected <= 0)
+            {
+                return removed;
+            }
+
+            removed += affected;
+            if (page.Count < EventPruneBatchSize)
+            {
+                return removed;
+            }
+        }
+
+        return removed;
     }
 
     private static readonly JsonElement CompactedPayload = BuildObject(static writer =>

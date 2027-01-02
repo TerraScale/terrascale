@@ -660,7 +660,7 @@ public sealed partial class DocumentEngine
         var schemasOutcome = await LoadSchemasAsync(conn, tx, cancellationToken).ConfigureAwait(false);
         return schemasOutcome switch
         {
-            Dictionary<string, CollectionDefinition> schemas => CompiledSchemaCatalog.Build(schemas),
+            Dictionary<string, CollectionDefinition> schemas => await CompiledSchemaCatalog.BuildAsync(conn, tx, schemas, cancellationToken).ConfigureAwait(false),
             StorageFailure f => f,
         };
     }

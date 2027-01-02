@@ -94,6 +94,7 @@ public sealed partial class DocumentEngine
     {
         await using (conn)
         {
+            EnsureDictionariesLoadedRaw(SqliteRaw.GetHandle(conn), databaseKey);
             var loaded = await LoadCatalogAsync(databaseKey, conn, transaction: null, cancellationToken).ConfigureAwait(false);
             return loaded switch
             {
@@ -118,8 +119,8 @@ public sealed partial class DocumentEngine
         }
 
         var schema = compiled.Schema;
-        var whereOutcome = QueryCompiler.CompileWhere(schema, request.Where, catalog.Schemas, "t0");
-        var keysOutcome = QueryCompiler.BuildSortKeys(schema, request.Sort, "t0");
+        var whereOutcome = QueryCompiler.CompileWhere(schema, request.Where, catalog.Schemas, "t0", compiled: compiled);
+        var keysOutcome = QueryCompiler.BuildSortKeys(schema, request.Sort, "t0", compiled: compiled);
         if (whereOutcome is QueryCompileError whereError)
         {
             return new EngineValidationFailure(whereError.Message);
@@ -197,7 +198,7 @@ public sealed partial class DocumentEngine
         {
             if (compiled.ExportSelectSqlExpr is { } prebuilt)
             {
-                selectExpr = prebuilt;
+                selectExpr = BuildCompactSafeExportSelectExpr(compiled, prebuilt);
                 hasExtraCol = compiled.ExportHasExtraColumn;
                 typedFieldCount = compiled.Schema.Mode == CollectionMode.Schemaless ? 0 : compiled.Schema.Fields.Count;
                 return true;
@@ -236,7 +237,7 @@ public sealed partial class DocumentEngine
 
         var sb = new StringBuilder(256);
         CompiledCollection.AppendExportRowHeader(sb);
-        CompiledCollection.AppendJsonObjectFieldsSql(sb, projection.TypedFields, quotedFieldColumns: null);
+        AppendSafeJsonObjectFieldsSql(sb, projection.TypedFields, quotedFieldColumns: null);
         sb.Append(')');
         hasExtraCol = projection.IncludeExtra && projection.ExtraWhitelist is { Count: > 0 };
         if (hasExtraCol)
@@ -247,6 +248,48 @@ public sealed partial class DocumentEngine
         selectExpr = sb.ToString();
         typedFieldCount = projection.TypedFields.Count;
         return true;
+    }
+
+    private static string BuildCompactSafeExportSelectExpr(CompiledCollection compiled, string prebuilt)
+    {
+        var schema = compiled.Schema;
+        if (schema.Mode == CollectionMode.Schemaless)
+        {
+            var sb = new StringBuilder(256);
+            CompiledCollection.AppendExportRowHeader(sb);
+            sb.Append("CASE WHEN json_valid(ts_json(t0._data)) AND json_type(ts_json(t0._data)) = 'object' THEN json(ts_json(t0._data)) ELSE json('{}') END)");
+            return sb.ToString();
+        }
+
+        var hasJson = false;
+        for (var i = 0; i < schema.Fields.Count; i++)
+        {
+            if (schema.Fields[i].Type == FieldType.Json) { hasJson = true; break; }
+        }
+
+        if (!hasJson) { return prebuilt; }
+
+        var typed = new StringBuilder(256);
+        CompiledCollection.AppendExportRowHeader(typed);
+        AppendSafeJsonObjectFieldsSql(typed, schema.Fields, compiled.QuotedFieldColumns);
+        typed.Append(')');
+        if (schema.Mode == CollectionMode.Hybrid) { CompiledCollection.AppendExportExtraColumn(typed); }
+        return typed.ToString();
+    }
+
+    private static void AppendSafeJsonObjectFieldsSql(StringBuilder sb, IReadOnlyList<FieldDefinition> fields, string[]? quotedFieldColumns)
+    {
+        if (fields.Count == 0) { sb.Append("json('{}')"); return; }
+        sb.Append("json_object(");
+        for (var i = 0; i < fields.Count; i++)
+        {
+            if (i > 0) { sb.Append(", "); }
+            var field = fields[i];
+            var col = quotedFieldColumns is not null ? quotedFieldColumns[i] : Identifiers.Quote(Identifiers.FieldColumn(field.Name));
+            sb.Append('\'').Append(field.Name).Append("', ");
+            CompactWriteHelpers.AppendSafeFieldJsonExpr(sb, field.Type, col);
+        }
+        sb.Append(')');
     }
 
     private static async ValueTask<ExportStreamOutcome> ExecuteNativeJsonExportAsync(
@@ -310,7 +353,7 @@ public sealed partial class DocumentEngine
                     pendingBytes += frame.Open(destination, ref docSpan, count);
                 }
 
-                var extraSpan = hasExtraCol ? raw.sqlite3_column_blob(stmt, 1) : default;
+                var extraSpan = hasExtraCol ? DocumentCodec.DecodeColJson(stmt, 0, 1, out _) : default;
                 var prefixByte = !ndjson && count > 0 ? (byte)',' : (byte)0;
                 var suffixByte = ndjson ? (byte)'\n' : (byte)0;
 
@@ -635,7 +678,7 @@ public sealed partial class DocumentEngine
         var mode = projection?.Mode ?? compiled.Schema.Mode;
         if (mode == CollectionMode.Schemaless)
         {
-            var dataSpan = raw.sqlite3_column_blob(stmt, 3);
+            var dataSpan = DocumentCodec.DecodeColJson(stmt, 0, 3, out _);
             if (projection is null)
             {
                 WriteSchemalessExportData(writer, dataSpan, ndjson);
@@ -667,7 +710,7 @@ public sealed partial class DocumentEngine
         var includeExtra = projection is not null ? projection.IncludeExtra : mode == CollectionMode.Hybrid;
         if (includeExtra)
         {
-            var extraSpan = raw.sqlite3_column_blob(stmt, 3 + fieldCount);
+            var extraSpan = DocumentCodec.DecodeColJson(stmt, 0, 3 + fieldCount, out _);
             if (!DocumentCodec.IsEmptyJsonObject(extraSpan))
             {
                 WriteRawExtraProperties(writer, extraSpan, compiled.FieldMap, projection?.ExtraWhitelist, singleLine: ndjson);

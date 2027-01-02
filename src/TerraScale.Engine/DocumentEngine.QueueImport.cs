@@ -45,7 +45,7 @@ public sealed partial class DocumentEngine
             bool mutated;
             try
             {
-                var store = new QueueStore(conn, tx, timeProvider.GetUtcNow().ToUnixTimeMilliseconds());
+                var store = new QueueStore(conn, tx, timeProvider.GetUtcNow().ToUnixTimeMilliseconds(), CompactStorageEnabled);
                 result = store.ImportBatch(batch, pending, out mutated);
             }
             catch (Microsoft.Data.Sqlite.SqliteException ex)

@@ -9,7 +9,7 @@ namespace TerraScale.Engine.Storage;
 
 internal static class OpLogPayload
 {
-    private const int Limit = 4 * 1024 * 1024;
+    private const int Limit = 16 * 1024 * 1024;
     private const int Header = 8;
     private static ReadOnlySpan<byte> Magic => "TSZ1"u8;
     private static readonly BoundedPool<Compressor> Encoders = new(Math.Clamp(Environment.ProcessorCount, 2, 16), Encoder);
@@ -21,7 +21,7 @@ internal static class OpLogPayload
     private static readonly bool Enabled = Environment.GetEnvironmentVariable("TS_OPLOG_COMPRESSION") == "zstd";
 
     public static string Insert(string kind, string payload) => Enabled
-        ? $"CASE WHEN {kind} IN ('doc_insert','doc_update','doc_upsert') AND length(CAST({payload} AS BLOB)) >= 128 THEN ts_pack({payload}) ELSE {payload} END"
+        ? $"CASE WHEN typeof({payload}) = 'text' AND {kind} IN ('doc_insert','doc_update','doc_upsert') AND length(CAST({payload} AS BLOB)) >= 128 THEN ts_pack({payload}) ELSE {payload} END"
         : payload;
 
     public static bool Register(sqlite3 db) =>
@@ -71,7 +71,7 @@ internal static class OpLogPayload
         try
         {
             var length = Length(raw.sqlite3_value_blob(args[0]));
-            if (length is >= 128 and <= Limit) { raw.sqlite3_result_int(context, length); return; }
+            if (length is >= 1 and <= Limit) { raw.sqlite3_result_int(context, length); return; }
         }
         catch (Exception) { }
         raw.sqlite3_result_error(context, "Invalid replication payload size.");
@@ -83,7 +83,7 @@ internal static class OpLogPayload
         {
             var input = raw.sqlite3_value_blob(args[0]);
             var length = Length(input);
-            if (length is >= 128 and <= Limit)
+            if (length is >= 1 and <= Limit)
             {
                 var buffer = ArrayPool<byte>.Shared.Rent(length);
                 var decoder = Decoders.Rent();

@@ -90,8 +90,7 @@ public sealed record BackupConfig(string Directory, long MaxBytes)
         return new BackupConfig(directory, maxBytes)
         {
             MaxPerDatabase = ReadInt("TS_BACKUPS_MAX_PER_DB", DefaultMaxPerDatabase, 1, 1000),
-            IncrementalEnabled = ReadBool("TS_BACKUPS_INCREMENTAL_ENABLED",
-                DefaultIncrementalEnabled && serverConfig.Regions.Count == 1 && serverConfig.PeersFile is null),
+            IncrementalEnabled = ReadBool("TS_BACKUPS_INCREMENTAL_ENABLED", DefaultIncrementalEnabled),
             MaxIncrementalChainDepth = ReadInt("TS_BACKUPS_MAX_CHAIN_DEPTH", DefaultMaxIncrementalChainDepth, 1, 32),
             MaxIncrementalDeltaRatio = ReadDouble("TS_BACKUPS_MAX_DELTA_RATIO", DefaultMaxIncrementalDeltaRatio, 0.10, 0.95),
             IncrementalMinBytes = ReadLong("TS_BACKUPS_INCREMENTAL_MIN_BYTES", DefaultIncrementalMinBytes, 4096, 64L * 1024 * 1024),

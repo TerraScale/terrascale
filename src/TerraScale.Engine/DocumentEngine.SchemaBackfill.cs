@@ -25,7 +25,7 @@ public sealed partial class DocumentEngine
             var batch = await SqliteAdapter.QueryAsync(
                 conn,
                 tx,
-                $"SELECT rowid, json_extract(_extra, @path) FROM {table} WHERE rowid > @after AND json_type(_extra, @path) = 'text' ORDER BY rowid ASC LIMIT @limit;",
+                $"SELECT rowid, json_extract(ts_json(_extra), @path) FROM {table} WHERE rowid > @after AND json_type(ts_json(_extra), @path) = 'text' ORDER BY rowid ASC LIMIT @limit;",
                 [("@path", path), ("@after", after), ("@limit", DateTimeBackfillBatch)],
                 static reader => (Rowid: reader.GetInt64(0), Value: reader.GetString(1)),
                 cancellationToken).ConfigureAwait(false);

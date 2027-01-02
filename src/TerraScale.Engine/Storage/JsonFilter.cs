@@ -53,7 +53,7 @@ internal static unsafe class JsonFilter
         int result;
         try
         {
-            result = count < FixedArguments ? Undecided : Evaluate(new ReadOnlySpan<nint>(arguments, count));
+            result = count < FixedArguments ? Undecided : Evaluate(context, new ReadOnlySpan<nint>(arguments, count));
         }
         catch (Exception)
         {
@@ -66,15 +66,36 @@ internal static unsafe class JsonFilter
         }
     }
 
-    private static int Evaluate(ReadOnlySpan<nint> arguments)
+    private static int Evaluate(nint context, ReadOnlySpan<nint> arguments)
     {
+        byte[]? decoded = null;
         ReadOnlySpan<byte> token = default;
-        var kind = NativeFunctions.TypeOf(arguments[0]) switch
+        var argType = NativeFunctions.TypeOf(arguments[0]);
+        JsonTokenKind kind;
+        if (argType == raw.SQLITE_TEXT)
         {
-            raw.SQLITE_TEXT => JsonLookup.Find(NativeFunctions.Bytes(arguments[0]), NativeFunctions.Bytes(arguments[1]), out token),
-            raw.SQLITE_NULL => JsonTokenKind.Absent,
-            _ => JsonTokenKind.Undecided,
-        };
+            kind = JsonLookup.Find(NativeFunctions.Bytes(arguments[0]), NativeFunctions.Bytes(arguments[1]), out token);
+        }
+        else if (argType == raw.SQLITE_BLOB)
+        {
+            var blob = NativeFunctions.Bytes(arguments[0]);
+            if (PayloadCodec.IsEncodedBlob(blob) && TryDecodeJsonBlob(context, blob, out var decodedUtf8))
+            {
+                decoded = decodedUtf8;
+                kind = JsonLookup.Find(decoded, NativeFunctions.Bytes(arguments[1]), out token);
+            }
+            else
+            {
+                kind = JsonTokenKind.Undecided;
+            }
+        }
+        else
+        {
+            kind = argType == raw.SQLITE_NULL ? JsonTokenKind.Absent : JsonTokenKind.Undecided;
+        }
+
+        _ = decoded;
+
         if (kind == JsonTokenKind.Undecided)
         {
             return Undecided;
@@ -322,4 +343,10 @@ internal static unsafe class JsonFilter
     private static int Truth(bool value) => value ? 1 : 0;
 
     private static int Not(int value) => value == Undecided ? Undecided : 1 - value;
+
+    private static bool TryDecodeJsonBlob(nint context, ReadOnlySpan<byte> blob, out byte[] decoded) =>
+        PayloadCodec.TryDecodeToUtf8(blob, out decoded)
+        || (PayloadCodec.TryReadDictId(blob, out var dictId)
+            && NativeFunctions.TryLoadDictionaryFromContext(context, dictId)
+            && PayloadCodec.TryDecodeToUtf8(blob, out decoded));
 }

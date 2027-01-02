@@ -262,12 +262,13 @@ public sealed partial class DocumentEngine
         }
 
         await using var tx = opened;
+        var compact = CompactStorageEnabled;
         var indexed = DefaultIndexMaxRows > 0 && !string.Equals(databaseKey, SystemDatabaseKey, StringComparison.Ordinal);
         var indexes = new List<DefaultIndex>();
         for (var i = 0; i < plan.Created.Count; i++)
         {
             var schema = plan.Created[i];
-            var table = await ApplyCreateCollectionTableAsync(conn, tx, schema, now, plan.Ops[i].Hlc, nodeId, cancellationToken).ConfigureAwait(false);
+            var table = await ApplyCreateCollectionTableAsync(conn, tx, schema, now, plan.Ops[i].Hlc, nodeId, cancellationToken, compact).ConfigureAwait(false);
             if (MapCreateCollectionError(table) is { } failedTable)
             {
                 await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
@@ -282,7 +283,7 @@ public sealed partial class DocumentEngine
 
         for (var i = 0; i < plan.Created.Count; i++)
         {
-            var declared = await ApplyCreateCollectionIndexesAsync(conn, tx, plan.Created[i], cancellationToken).ConfigureAwait(false);
+            var declared = await ApplyCreateCollectionIndexesAsync(conn, tx, plan.Created[i], cancellationToken, compact).ConfigureAwait(false);
             if (MapCreateCollectionError(declared) is { } failedDeclared)
             {
                 await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
@@ -299,7 +300,12 @@ public sealed partial class DocumentEngine
 
         for (var i = 0; i < plan.Created.Count; i++)
         {
-            var fts = await ApplyCreateCollectionFtsAsync(conn, tx, plan.Created[i].Name, cancellationToken).ConfigureAwait(false);
+            if (compact && !ShouldCreateFtsEagerly(plan.Created[i]))
+            {
+                continue;
+            }
+
+            var fts = await ApplyCreateCollectionFtsAsync(conn, tx, plan.Created[i].Name, cancellationToken, compact).ConfigureAwait(false);
             if (MapCreateCollectionError(fts) is { } failedFts)
             {
                 await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);

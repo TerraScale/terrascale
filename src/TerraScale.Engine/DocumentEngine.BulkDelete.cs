@@ -57,7 +57,7 @@ public sealed partial class DocumentEngine
         if (slot.Catalog is not { } catalog) { outcome = default; return false; }
         if (!catalog.TryGetCollection(collectionName, out var compiled)) { outcome = new CollectionNotFound(collectionName); return true; }
 
-        var compiledWhere = QueryCompiler.CompileWhere(compiled.Schema, where, catalog.Schemas, "t0");
+        var compiledWhere = QueryCompiler.CompileWhere(compiled.Schema, where, catalog.Schemas, "t0", compiled: compiled);
         if (compiledWhere is QueryCompileError whereError) { outcome = new EngineValidationFailure(whereError.Message); return true; }
         var clause = compiledWhere switch { CompiledWhere w => w, QueryCompileError => new CompiledWhere("1 = 0", []) };
 
@@ -173,7 +173,7 @@ public sealed partial class DocumentEngine
             if (loaded is StorageFailure loadFailure) { return loadFailure; }
             if (loaded is not CompiledSchemaCatalog catalog || !catalog.TryGetCollection(collectionName, out var compiled)) { return new CollectionNotFound(collectionName); }
 
-            var compiledWhere = QueryCompiler.CompileWhere(compiled.Schema, where, catalog.Schemas, "t0");
+            var compiledWhere = QueryCompiler.CompileWhere(compiled.Schema, where, catalog.Schemas, "t0", compiled: compiled);
             if (compiledWhere is QueryCompileError whereError) { return new EngineValidationFailure(whereError.Message); }
             var clause = compiledWhere switch { CompiledWhere w => w, QueryCompileError => new CompiledWhere("1 = 0", []) };
 
@@ -328,7 +328,7 @@ public sealed partial class DocumentEngine
         for (var offset = 0; offset < rows.Count; offset += DeleteBatchChunkSize)
         {
             var count = Math.Min(DeleteBatchChunkSize, rows.Count - offset);
-            if (compiled.HasSearchableFields)
+            if (compiled.HasFtsTable && compiled.HasSearchableFields)
             {
                 if (ExecuteBatchDeleteInRaw(db, compiled.QuotedFtsTable, "rowid", rows, offset, count, useRowid: true) is { } ftsErr)
                 {
@@ -450,11 +450,11 @@ public sealed partial class DocumentEngine
         {
             if (ExecuteDeleteByIdRaw(db, state, compiled, id, out var changes) is { } deleteErr) { return MapDeleteError(deleteErr); }
             if (changes == 0) { return new DocumentNotFound(compiled.Schema.Name, id); }
-            if (compiled.HasSearchableFields && ExecuteFtsDeleteRaw(db, state, compiled, providedRowid) is { } ftsErr) { return MapDeleteError(ftsErr); }
+            if (compiled.HasFtsTable && compiled.HasSearchableFields && ExecuteFtsDeleteRaw(db, state, compiled, providedRowid) is { } ftsErr) { return MapDeleteError(ftsErr); }
             return new DocumentDeleted(compiled.Schema.Name, id);
         }
 
-        if (!compiled.HasRefFields && !compiled.HasSearchableFields)
+        if (!compiled.HasRefFields && (!compiled.HasFtsTable || !compiled.HasSearchableFields))
         {
             if (ExecuteDeleteByIdRaw(db, state, compiled, id, out var changes) is { } deleteErr) { return MapDeleteError(deleteErr); }
             return changes > 0 ? new DocumentDeleted(compiled.Schema.Name, id) : new DocumentNotFound(compiled.Schema.Name, id);
@@ -495,7 +495,7 @@ public sealed partial class DocumentEngine
         }
 
         if (!found) { return new DocumentNotFound(compiled.Schema.Name, id); }
-        if (compiled.HasSearchableFields && ExecuteFtsDeleteRaw(db, state, compiled, rowid) is { } ftsFail) { return MapDeleteError(ftsFail); }
+        if (compiled.HasFtsTable && compiled.HasSearchableFields && ExecuteFtsDeleteRaw(db, state, compiled, rowid) is { } ftsFail) { return MapDeleteError(ftsFail); }
         return new DocumentDeleted(compiled.Schema.Name, id) { Refs = deletedRefs };
     }
 
@@ -683,7 +683,7 @@ public sealed partial class DocumentEngine
                 PendingOp pendingOp;
                 if (!exists)
                 {
-                    var insertOutcome = ExecuteInsertPreparedRaw(db, state, compiled, prepared, utcNow, nowUtf8, out var snapshotUtf8, out var dataBytes, cancellationToken);
+                    var insertOutcome = ExecuteInsertPreparedRaw(db, state, compiled, prepared, utcNow, nowUtf8, out var snapshotUtf8, out var dataBytes, cancellationToken, databaseKey: databaseKey);
                     if (insertOutcome is not StoredDocument inserted) { outcome = insertOutcome; return true; }
                     var opOut = BuildPendingWriteOp(OpLogKinds.DocumentUpsert, compiled.Schema.Name, inserted, snapshotUtf8, dataBytes, nowUtf8);
                     if (opOut is not PendingOp op) { outcome = opOut switch { EngineValidationFailure v => v, PendingOp => new StorageFailure("Unexpected write op state.") }; return true; }
@@ -692,7 +692,7 @@ public sealed partial class DocumentEngine
                 }
                 else
                 {
-                    var updateOutcome = ExecuteUpsertOverwriteRaw(db, state, compiled, prepared, nowUtf8, cancellationToken);
+                    var updateOutcome = ExecuteUpsertOverwriteRaw(db, state, compiled, prepared, nowUtf8, cancellationToken, databaseKey);
                     if (updateOutcome is not StoredDocument updated) { outcome = updateOutcome; return true; }
                     ObserveWriteTimestamp(databaseKey, updated.UpdatedAt);
                     var opOut = DocumentWriteOp(OpLogKinds.DocumentUpsert, compiled.Schema.Name, updated);
@@ -737,14 +737,14 @@ public sealed partial class DocumentEngine
         finally { if (!healthy) { SqliteRaw.EvictExclusiveStatement(state, compiled.SelectCreatedAtPositionalSql); } }
     }
 
-    private static unsafe WriteDocumentOutcome ExecuteUpsertOverwriteRaw(
-        sqlite3 db, RawHandleState state, CompiledCollection compiled, PreparedDocument prepared, ReadOnlySpan<byte> nowUtf8, CancellationToken cancellationToken)
+    private unsafe WriteDocumentOutcome ExecuteUpsertOverwriteRaw(
+        sqlite3 db, RawHandleState state, CompiledCollection compiled, PreparedDocument prepared, ReadOnlySpan<byte> nowUtf8, CancellationToken cancellationToken, string? databaseKey = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (SqliteRaw.BorrowExclusiveStatement(db, state, compiled.UpdateReturningPositionalSql, out var stmt, out var pStmt, skipClearBindings: true) is { } prepErr) { return MapWriteError(prepErr); }
-        StoredDocument? stored = null;
-        long rowid = 0;
-        var healthy = false;
+        var compact = CompactStorageEnabled;
+        var dictId = compact ? GetCollectionDictIdRaw(db, databaseKey, compiled) : 0UL;
+        StoredDocument? stored = null; long rowid = 0; var healthy = false;
         try
         {
             if (pStmt != 0)
@@ -759,7 +759,7 @@ public sealed partial class DocumentEngine
                     if (prepared.Id.Length <= 128 && Ascii.FromUtf16(prepared.Id.AsSpan(), idBuf, out var idLen) == OperationStatus.Done) { NativeSqlite.BindUtf8Static(pStmt, 1, idBuf[..idLen]); }
                     else { NativeSqlite.BindText(pStmt, 1, prepared.Id); }
                     NativeSqlite.BindUtf8Static(pStmt, 2, nowUtf8);
-                    BindPreparedColumnsNative(pStmt, compiled, prepared, rawUtf8, startIndex: 3);
+                    BindPreparedColumnsNative(pStmt, compiled, prepared, rawUtf8, startIndex: 3, compactStorage: compact, dictId: dictId);
                     var rc = useFastStep ? NativeSqlite.StepFast(pStmt) : NativeSqlite.Step(pStmt);
                     if (rc == raw.SQLITE_ROW)
                     {
@@ -776,7 +776,7 @@ public sealed partial class DocumentEngine
             {
                 raw.sqlite3_bind_text(stmt, 1, prepared.Id);
                 SqliteRaw.BindUtf8(stmt, 2, nowUtf8);
-                BindPreparedColumns(stmt, compiled, prepared, startIndex: 3);
+                BindPreparedColumns(stmt, compiled, prepared, startIndex: 3, compactStorage: compact, dictId: dictId);
                 if (StepReturningRow(db, stmt, compiled, out stored, out rowid) is { } stepErr) { return MapWriteError(stepErr); }
                 healthy = raw.sqlite3_reset(stmt) == raw.SQLITE_OK;
             }
@@ -784,7 +784,7 @@ public sealed partial class DocumentEngine
         finally { if (!healthy) { SqliteRaw.EvictExclusiveStatement(state, compiled.UpdateReturningPositionalSql); } }
 
         if (stored is null) { return new StorageFailure("Document update did not return the stored row."); }
-        if (compiled.HasSearchableFields && rowid != 0)
+        if (compiled.HasFtsTable && compiled.HasSearchableFields && rowid != 0)
         {
             var ftsErr = prepared.SearchTextUtf8Length > 0
                 ? ExecuteFtsUpsertRawUtf8(db, state, compiled, rowid, prepared.Id, prepared.SearchTextUtf8.AsSpan(0, prepared.SearchTextUtf8Length), refresh: true)

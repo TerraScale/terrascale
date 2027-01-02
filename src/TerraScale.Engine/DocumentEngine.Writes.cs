@@ -89,12 +89,12 @@ public sealed partial class DocumentEngine
         var utcNow = NextWriteTimestamp(databaseKey, db);
         Span<byte> nowBuf = stackalloc byte[28];
         var nowLen = StoredDocumentJsonConverter.WriteUtcTimestampIsoZ(utcNow, nowBuf);
-        return ExecuteInsertPreparedRaw(db, SqliteAdapter.GetPooledHandleState(db), compiled, prepared, utcNow, nowBuf[..nowLen], out _, out _, cancellationToken);
+        return ExecuteInsertPreparedRaw(db, SqliteAdapter.GetPooledHandleState(db), compiled, prepared, utcNow, nowBuf[..nowLen], out _, out _, cancellationToken, databaseKey: databaseKey);
     }
 
-    private static WriteDocumentOutcome ExecuteInsertPreparedRaw(
+    private WriteDocumentOutcome ExecuteInsertPreparedRaw(
         sqlite3 db, RawHandleState? state, CompiledCollection compiled, PreparedDocument prepared,
-        DateTimeOffset utcNow, ReadOnlySpan<byte> nowUtf8, out byte[]? snapshotUtf8, out int dataBytes, CancellationToken cancellationToken, StoredDocument? forkSource = null)
+        DateTimeOffset utcNow, ReadOnlySpan<byte> nowUtf8, out byte[]? snapshotUtf8, out int dataBytes, CancellationToken cancellationToken, ref List<(string Collection, ulong DictId)>? stagedDicts, StoredDocument? forkSource = null, string? databaseKey = null, bool canStageDict = false)
     {
         snapshotUtf8 = null;
         dataBytes = 0;
@@ -102,7 +102,9 @@ public sealed partial class DocumentEngine
 
         long rowid = 0;
         var hasFtsUtf8 = prepared.SearchTextUtf8Length > 0;
-        var needRowid = compiled.HasSearchableFields && (hasFtsUtf8 || prepared.SearchText.Length > 0);
+        var needRowid = compiled.HasFtsTable && compiled.HasSearchableFields && (hasFtsUtf8 || prepared.SearchText.Length > 0);
+        var compact = CompactStorageEnabled;
+        var dictId = compact ? GetOrTrainSingleDictionaryRaw(db, databaseKey, compiled, in prepared, ref stagedDicts, canStageDict) : 0UL;
 
         if (state is { IsExclusiveHot: true })
         {
@@ -110,7 +112,7 @@ public sealed partial class DocumentEngine
             var healthy = false;
             try
             {
-                if (BindAndStepInsert(db, state, stmt, pStmt, compiled, prepared, nowUtf8, needRowid, out rowid, forkSource) is { } stepErr) { return MapWriteError(stepErr); }
+                if (BindAndStepInsert(db, state, stmt, pStmt, compiled, prepared, nowUtf8, needRowid, out rowid, forkSource, compact, dictId) is { } stepErr) { return MapWriteError(stepErr); }
                 healthy = (pStmt != 0 ? NativeSqlite.Reset(pStmt) : raw.sqlite3_reset(stmt)) == raw.SQLITE_OK;
             }
             finally { if (!healthy) { SqliteRaw.EvictExclusiveStatement(state, compiled.InsertPositionalSql); } }
@@ -126,7 +128,7 @@ public sealed partial class DocumentEngine
                 var stmt = lease.Stmt!;
                 var pStmt = lease.StmtPtr;
                 if (pStmt == 0 && NativeSqlite.IsAvailable) { stmt.DangerousAddRef(ref stmtAdded); pStmt = stmt.DangerousGetHandle(); }
-                if (BindAndStepInsert(db, state, stmt, pStmt, compiled, prepared, nowUtf8, needRowid, out rowid, forkSource) is { } stepErr) { return MapWriteError(stepErr); }
+                if (BindAndStepInsert(db, state, stmt, pStmt, compiled, prepared, nowUtf8, needRowid, out rowid, forkSource, compact, dictId) is { } stepErr) { return MapWriteError(stepErr); }
                 if (pStmt != 0) { healthy = NativeSqlite.Reset(pStmt) == raw.SQLITE_OK; wasReset = healthy; }
                 else { healthy = true; }
             }
@@ -140,8 +142,8 @@ public sealed partial class DocumentEngine
         if (needRowid)
         {
             var ftsErr = hasFtsUtf8
-                ? ExecuteFtsUpsertRawUtf8(db, state, compiled, rowid, prepared.Id, prepared.SearchTextUtf8.AsSpan(0, prepared.SearchTextUtf8Length))
-                : ExecuteFtsUpsertRaw(db, state, compiled, rowid, prepared.Id, prepared.SearchText);
+                ? ExecuteFtsUpsertRawUtf8(db, state, compiled, rowid, prepared.Id, prepared.SearchTextUtf8.AsSpan(0, prepared.SearchTextUtf8Length), isFreshInsert: true)
+                : ExecuteFtsUpsertRaw(db, state, compiled, rowid, prepared.Id, prepared.SearchText, isFreshInsert: true);
             if (ftsErr is { } err) { return MapWriteError(err); }
         }
 
@@ -153,7 +155,7 @@ public sealed partial class DocumentEngine
 
     private static unsafe SqliteWriteOutcome? BindAndStepInsert(
         sqlite3 db, RawHandleState? state, sqlite3_stmt stmt, nint pStmt, CompiledCollection compiled,
-        PreparedDocument prepared, ReadOnlySpan<byte> nowUtf8, bool needRowid, out long rowid, StoredDocument? forkSource)
+        PreparedDocument prepared, ReadOnlySpan<byte> nowUtf8, bool needRowid, out long rowid, StoredDocument? forkSource, bool compactStorage, ulong dictId)
     {
         rowid = 0;
         if (pStmt != 0)
@@ -181,7 +183,7 @@ public sealed partial class DocumentEngine
                         NativeSqlite.BindText(pStmt, 2, QueryCompiler.FormatTimestamp(forkSource.CreatedAt));
                         NativeSqlite.BindText(pStmt, 3, QueryCompiler.FormatTimestamp(forkSource.UpdatedAt));
                     }
-                    BindPreparedColumnsNative(pStmt, compiled, prepared, rawUtf8, startIndex: 4);
+                    BindPreparedColumnsNative(pStmt, compiled, prepared, rawUtf8, startIndex: 4, compactStorage: compactStorage, dictId: dictId);
                     var rc = state is { HasProgressHandler: false } ? NativeSqlite.StepFast(pStmt) : NativeSqlite.Step(pStmt);
                     if (rc != raw.SQLITE_DONE) { return SqliteRaw.MapError(db, rc); }
                 }
@@ -202,7 +204,7 @@ public sealed partial class DocumentEngine
             raw.sqlite3_bind_text(stmt, 2, QueryCompiler.FormatTimestamp(forkSource.CreatedAt));
             raw.sqlite3_bind_text(stmt, 3, QueryCompiler.FormatTimestamp(forkSource.UpdatedAt));
         }
-        BindPreparedColumns(stmt, compiled, prepared, startIndex: 4);
+        BindPreparedColumns(stmt, compiled, prepared, startIndex: 4, compactStorage: compactStorage, dictId: dictId);
         if (SqliteRaw.StepDone(db, stmt) is { } err) { return err; }
         if (needRowid) { rowid = raw.sqlite3_last_insert_rowid(db); }
         return null;
@@ -231,7 +233,7 @@ public sealed partial class DocumentEngine
                 && CheckPatchedTypedText(compiled, compiledPatch) is null)
             {
                 var now = QueryCompiler.FormatTimestamp(NextWriteTimestamp(databaseKey, db));
-                var directOutcome = ExecuteDirectPartialTypedUpdate(db, state, compiled, id, compiledPatch, now, out _, cancellationToken);
+                var directOutcome = ExecuteDirectPartialTypedUpdate(db, state, compiled, id, compiledPatch, now, out _, cancellationToken, databaseKey);
                 if (directOutcome is StoredDocument updatedDoc) { ObserveWriteTimestamp(databaseKey, updatedDoc.UpdatedAt); }
                 return directOutcome;
             }
@@ -307,7 +309,7 @@ public sealed partial class DocumentEngine
 
         string? newSearchText = null;
         var updateFts = false;
-        if (compiledPatch.TouchesSearchable && compiled.HasSearchableFields)
+        if (compiledPatch.TouchesSearchable && compiled.HasFtsTable && compiled.HasSearchableFields)
         {
             var previousSearchText = DocumentCodec.ComputeSearchText(compiled, existing.Data);
             var candidateSearchText = DocumentCodec.ComputeSearchText(compiled, nextData);
@@ -333,12 +335,14 @@ public sealed partial class DocumentEngine
         var healthy = false;
         try
         {
+            var compact = CompactStorageEnabled;
+            var dictId = compact ? GetCollectionDictIdRaw(db, databaseKey, compiled) : 0UL;
             var stmt = lease.Stmt!;
             raw.sqlite3_bind_text(stmt, 1, id);
             raw.sqlite3_bind_text(stmt, 2, now);
             var idx = 3;
-            for (var i = 0; i < compiledPatch.TypedColumns.Count; i++) { SqliteRaw.BindValue(stmt, idx++, compiledPatch.TypedColumns[i].SqlValue); }
-            if (compiledPatch.TouchesExtras) { raw.sqlite3_bind_text(stmt, idx, nextExtraJson!); }
+            for (var i = 0; i < compiledPatch.TypedColumns.Count; i++) { BindPatchedColumnValue(stmt, idx++, compiled, compiledPatch.TypedColumns[i], compact, dictId); }
+            if (compiledPatch.TouchesExtras) { CompactWriteHelpers.BindCompactJsonString(stmt, idx, nextExtraJson!, compact && !compiled.HasLegacyExpressionIndexOnColumn("_extra"), dictId); }
 
             if (StepReturningRow(db, stmt, compiled, out stored, out rowid) is { } stepErr) { return MapWriteError(stepErr); }
             healthy = true;
@@ -368,7 +372,7 @@ public sealed partial class DocumentEngine
         var released = await CaptureUniqueValuesIfNeededAsync(conn, tx, slot, compiled, prepared.Id, cancellationToken).ConfigureAwait(false);
         if (released.Failure is { } captureFailure) { return captureFailure; }
 
-        var updateFts = compiled.HasSearchableFields
+        var updateFts = compiled.HasFtsTable && compiled.HasSearchableFields
             && (existingData is null || !string.Equals(DocumentCodec.ComputeSearchText(compiled, existingData), prepared.SearchText, StringComparison.Ordinal));
 
         var db = SqliteRaw.GetHandle(conn);
@@ -380,10 +384,12 @@ public sealed partial class DocumentEngine
         var healthy = false;
         try
         {
+            var compact = CompactStorageEnabled;
+            var dictId = compact ? GetCollectionDictIdRaw(db, databaseKey, compiled) : 0UL;
             var stmt = lease.Stmt!;
             raw.sqlite3_bind_text(stmt, 1, prepared.Id);
             raw.sqlite3_bind_text(stmt, 2, now);
-            BindPreparedColumns(stmt, compiled, prepared, startIndex: 3);
+            BindPreparedColumns(stmt, compiled, prepared, startIndex: 3, compactStorage: compact, dictId: dictId);
             if (StepReturningRow(db, stmt, compiled, out stored, out var returnedRowid) is { } stepErr) { return MapWriteError(stepErr); }
             if (returnedRowid != 0) { rowid = returnedRowid; }
             healthy = true;
@@ -492,8 +498,9 @@ public sealed partial class DocumentEngine
     }
 
     private static SqliteWriteOutcome? ExecuteFtsUpsertRawUtf8(
-        sqlite3 db, RawHandleState? state, CompiledCollection compiled, long rowid, string id, ReadOnlySpan<byte> contentUtf8, bool refresh = false)
+        sqlite3 db, RawHandleState? state, CompiledCollection compiled, long rowid, string id, ReadOnlySpan<byte> contentUtf8, bool refresh = false, bool isFreshInsert = false)
     {
+        if (compiled.IsContentlessFts) { return CompactWriteHelpers.ExecuteContentlessFtsUpsertRawUtf8(db, state, compiled, rowid, contentUtf8, isFreshInsert); }
         var sql = refresh ? compiled.FtsRefreshPositionalSql : compiled.FtsUpsertPositionalSql;
         var useFastStep = state is { HasProgressHandler: false };
         if (state is { IsExclusiveHot: true })
@@ -555,8 +562,9 @@ public sealed partial class DocumentEngine
     private static SqliteWriteOutcome? ExecuteFtsUpsertRaw(sqlite3 db, CompiledCollection compiled, long rowid, string id, string content) =>
         ExecuteFtsUpsertRaw(db, SqliteAdapter.GetPooledHandleState(db), compiled, rowid, id, content);
 
-    private static SqliteWriteOutcome? ExecuteFtsUpsertRaw(sqlite3 db, RawHandleState? state, CompiledCollection compiled, long rowid, string id, string content, bool refresh = false)
+    private static SqliteWriteOutcome? ExecuteFtsUpsertRaw(sqlite3 db, RawHandleState? state, CompiledCollection compiled, long rowid, string id, string content, bool refresh = false, bool isFreshInsert = false)
     {
+        if (compiled.IsContentlessFts) { return CompactWriteHelpers.ExecuteContentlessFtsUpsertRaw(db, state, compiled, rowid, content, isFreshInsert); }
         var sql = refresh ? compiled.FtsRefreshPositionalSql : compiled.FtsUpsertPositionalSql;
         if (SqliteRaw.RentStatement(db, state, sql, out var lease, skipClearBindings: true) is { } prepErr) { return prepErr; }
         var healthy = false;
@@ -593,15 +601,10 @@ public sealed partial class DocumentEngine
     }
 
     private static SqliteWriteOutcome? ExecuteFtsDeleteRaw(sqlite3 db, CompiledCollection compiled, long rowid) =>
-        ExecuteFtsDeleteRaw(db, SqliteAdapter.GetPooledHandleState(db), compiled, rowid);
+        CompactWriteHelpers.ExecuteFtsDeleteRaw(db, SqliteAdapter.GetPooledHandleState(db), compiled, rowid);
 
-    private static SqliteWriteOutcome? ExecuteFtsDeleteRaw(sqlite3 db, RawHandleState? state, CompiledCollection compiled, long rowid)
-    {
-        if (SqliteRaw.RentStatement(db, state, compiled.FtsDeletePositionalSql, out var lease) is { } prepErr) { return prepErr; }
-        var healthy = false;
-        try { var stmt = lease.Stmt!; raw.sqlite3_bind_int64(stmt, 1, rowid); var err = SqliteRaw.StepDone(db, stmt); healthy = err is null; return err; }
-        finally { lease.Return(healthy); }
-    }
+    private static SqliteWriteOutcome? ExecuteFtsDeleteRaw(sqlite3 db, RawHandleState? state, CompiledCollection compiled, long rowid) =>
+        CompactWriteHelpers.ExecuteFtsDeleteRaw(db, state, compiled, rowid);
 
     private readonly record struct UniqueCapture(DisplacedRow? Row, StorageFailure? Failure);
 
@@ -695,7 +698,7 @@ public sealed partial class DocumentEngine
         }
         if (ExecuteDeleteByIdRaw(db, compiled, id, out var changes) is { } deleteErr) { return MapDeleteError(deleteErr); }
         if (changes == 0) { return new DocumentNotFound(compiled.Schema.Name, id); }
-        if (compiled.HasSearchableFields && ExecuteFtsDeleteRaw(db, compiled, liveRowid) is { } ftsErr) { return MapDeleteError(ftsErr); }
+        if (compiled.HasFtsTable && compiled.HasSearchableFields && ExecuteFtsDeleteRaw(db, compiled, liveRowid) is { } ftsErr) { return MapDeleteError(ftsErr); }
 
         if (refresh is not null && MapDeleteFailure(await refresh.ApplyAsync(conn, tx, cancellationToken).ConfigureAwait(false)) is { } refreshFailure) { return refreshFailure; }
         var deletedAt = NextWriteTimestamp(key, db);
@@ -734,8 +737,9 @@ public sealed partial class DocumentEngine
         }
     }
 
-    private static void BindPreparedColumnsNative(nint pStmt, CompiledCollection compiled, PreparedDocument prepared, ReadOnlySpan<byte> rawUtf8, int startIndex, bool skipExtraBind = false)
+    private static void BindPreparedColumnsNative(nint pStmt, CompiledCollection compiled, PreparedDocument prepared, ReadOnlySpan<byte> rawUtf8, int startIndex, bool skipExtraBind = false, bool compactStorage = false, ulong dictId = 0)
     {
+        if (compactStorage) { BindPreparedColumnsCompactNative(pStmt, compiled, prepared, rawUtf8, startIndex, skipExtraBind, dictId); return; }
         var schema = compiled.Schema;
         if (schema.Mode == CollectionMode.Schemaless) { NativeSqlite.BindText(pStmt, startIndex, prepared.FullDataJson); return; }
         var fieldCount = schema.Fields.Count;
@@ -752,8 +756,9 @@ public sealed partial class DocumentEngine
         }
     }
 
-    private static void BindPreparedColumns(sqlite3_stmt stmt, CompiledCollection compiled, PreparedDocument prepared, int startIndex)
+    private static void BindPreparedColumns(sqlite3_stmt stmt, CompiledCollection compiled, PreparedDocument prepared, int startIndex, bool compactStorage = false, ulong dictId = 0)
     {
+        if (compactStorage) { BindPreparedColumnsCompact(stmt, compiled, prepared, startIndex, dictId); return; }
         var schema = compiled.Schema;
         if (schema.Mode == CollectionMode.Schemaless) { raw.sqlite3_bind_text(stmt, startIndex, prepared.FullDataJson); return; }
         var fieldCount = schema.Fields.Count;

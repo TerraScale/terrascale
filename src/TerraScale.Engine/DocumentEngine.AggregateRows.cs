@@ -48,8 +48,11 @@ public sealed partial class DocumentEngine
                         healthy = true;
                         return new EngineValidationFailure($"Aggregate produces more than {QueryLimits.MaxAggregateRows} rows; narrow the filter or group by fewer fields.");
                     }
-                    var row = ReadAggregateRowRaw(columns, stmt, pStmt, buffer, writer, wholeAsText);
-                    if (row is null) { return AggregateOverflow(); }
+                    var row = ReadAggregateRowRaw(db, columns, stmt, pStmt, buffer, writer, wholeAsText, out var decodeFailed);
+                    if (row is null)
+                    {
+                        return decodeFailed ? new StorageFailure("Failed to decode compact aggregate column payload.") : AggregateOverflow();
+                    }
                     rows.Add(row);
                     if (paging is { } current) { lastKeys = ReadKeyValues(stmt, pStmt, current.KeyOrdinals); }
                 }
@@ -73,8 +76,9 @@ public sealed partial class DocumentEngine
     }
 
     private static RawJsonDocumentData? ReadAggregateRowRaw(
-        List<AggregateColumn> columns, sqlite3_stmt stmt, nint pStmt, ArrayBufferWriter<byte> buffer, Utf8JsonWriter writer, bool wholeAsText)
+        sqlite3 db, List<AggregateColumn> columns, sqlite3_stmt stmt, nint pStmt, ArrayBufferWriter<byte> buffer, Utf8JsonWriter writer, bool wholeAsText, out bool decodeFailed)
     {
+        decodeFailed = false;
         buffer.ResetWrittenCount();
         writer.Reset(buffer);
         writer.WriteStartObject();
@@ -96,7 +100,28 @@ public sealed partial class DocumentEngine
                 if (!double.IsFinite(value)) { return null; }
                 writer.WriteNumberValue(value);
             }
-            else { writer.WriteStringValue(pStmt != 0 ? NativeSqlite.ColumnBlobSpan(pStmt, i) : raw.sqlite3_column_blob(stmt, i)); }
+            else
+            {
+                var span = pStmt != 0 ? NativeSqlite.ColumnBlobSpan(pStmt, i) : raw.sqlite3_column_blob(stmt, i);
+                if (colType == raw.SQLITE_BLOB && PayloadCodec.IsEncodedBlob(span))
+                {
+                    if (!PayloadCodec.TryDecodeToUtf8(span, out var decoded)
+                        && !(PayloadCodec.TryReadDictId(span, out var dictId)
+                            && ((pStmt != 0 && NativeFunctions.TryLoadDictionaryFromStmt(pStmt, dictId))
+                                || PayloadCodec.TryLoadDictionaryRaw(db, dictId))
+                            && PayloadCodec.TryDecodeToUtf8(span, out decoded)))
+                    {
+                        decodeFailed = true;
+                        return null;
+                    }
+
+                    writer.WriteStringValue(decoded);
+                }
+                else
+                {
+                    writer.WriteStringValue(span);
+                }
+            }
         }
         writer.WriteEndObject();
         writer.Flush();

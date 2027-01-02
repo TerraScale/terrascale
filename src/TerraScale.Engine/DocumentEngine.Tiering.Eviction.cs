@@ -288,6 +288,13 @@ public sealed partial class DocumentEngine
                     return failure;
             }
 
+            if (StandaloneCheck?.Invoke() == true)
+            {
+                await CompactStandaloneInPlaceAsync(conn, cancellationToken).ConfigureAwait(false);
+            }
+
+            _ = await SqliteAdapter.IncrementalVacuumAsync(conn, null, 0, cancellationToken).ConfigureAwait(false);
+
             var checkpoint = await SqliteAdapter.CheckpointAsync(conn, truncate: true, cancellationToken).ConfigureAwait(false);
             if (checkpoint is SqliteCheckpointed { Complete: true })
             {

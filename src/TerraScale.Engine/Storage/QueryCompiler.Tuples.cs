@@ -40,7 +40,7 @@ internal static partial class QueryCompiler
             }
             types[i] = DeclaredType(schema, fields[i]);
         }
-        var columns = TupleColumns(schema, fields, alias, untyped);
+        var columns = TupleColumns(schema, fields, alias, untyped, counter.Compiled);
         if (columns is QueryCompileError columnError)
         {
             return columnError;
@@ -84,7 +84,7 @@ internal static partial class QueryCompiler
         }
         var inner = $"{alias}_g";
         var each = $"{alias}_j";
-        var innerColumns = TupleColumns(schema, fields, inner, new bool[fields.Count]);
+        var innerColumns = TupleColumns(schema, fields, inner, new bool[fields.Count], counter.Compiled);
         var innerExpressions = innerColumns switch { TupleColumnList found => found.Expressions, QueryCompileError => [] };
         var outerId = SchemaCompiler.ResolveFieldExpression(schema, "id", alias);
         var innerId = SchemaCompiler.ResolveFieldExpression(schema, "id", inner);
@@ -101,7 +101,12 @@ internal static partial class QueryCompiler
 
     private readonly union TupleColumnsOutcome(TupleColumnList, QueryCompileError);
 
-    private static TupleColumnsOutcome TupleColumns(CollectionDefinition schema, IReadOnlyList<string> fields, string alias, bool[] untyped)
+    private static TupleColumnsOutcome TupleColumns(
+        CollectionDefinition schema,
+        IReadOnlyList<string> fields,
+        string alias,
+        bool[] untyped,
+        CompiledCollection? compiled)
     {
         var expressions = new List<string>(fields.Count * 2);
         for (var i = 0; i < fields.Count; i++)
@@ -109,11 +114,12 @@ internal static partial class QueryCompiler
             switch (SchemaCompiler.ResolveFieldExpression(schema, fields[i], alias))
             {
                 case FieldExpression expr:
-                    expressions.Add(expr.Sql);
-                    if (expr.Sql.StartsWith(JsonExtractPrefix, StringComparison.Ordinal))
+                    var wrapped = WrapFieldExpression(expr.Sql, DeclaredType(schema, fields[i]), compiled);
+                    expressions.Add(wrapped);
+                    if (wrapped.StartsWith(JsonExtractPrefix, StringComparison.Ordinal))
                     {
                         untyped[i] = true;
-                        expressions.Add($"CASE {JsonTypePrefix}{expr.Sql[JsonExtractPrefix.Length..]} WHEN 'true' THEN 'b' WHEN 'false' THEN 'b' WHEN 'integer' THEN 'n' WHEN 'real' THEN 'n' WHEN 'text' THEN 't' END");
+                        expressions.Add($"CASE {JsonTypePrefix}{wrapped[JsonExtractPrefix.Length..]} WHEN 'true' THEN 'b' WHEN 'false' THEN 'b' WHEN 'integer' THEN 'n' WHEN 'real' THEN 'n' WHEN 'text' THEN 't' END");
                     }
                     break;
                 case FieldPathError err:

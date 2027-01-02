@@ -33,6 +33,11 @@ public sealed partial class DocumentEngine
         Func<long, CancellationToken, ValueTask>? onWatermark = null,
         CancellationToken cancellationToken = default)
     {
+        if (specs.Count > 0 && await EnsureLiveSearchFtsAsync(databaseKey, specs, cancellationToken).ConfigureAwait(false) is { } ftsFailure)
+        {
+            return ftsFailure;
+        }
+
         var openOutcome = await OpenExistingAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
@@ -120,8 +125,50 @@ public sealed partial class DocumentEngine
         return loaded switch
         {
             StorageFailure f => f,
-            CompiledSchemaCatalog catalog => await EvaluateLiveSpecsAsync(scope, watermark, specs, limits, catalog.Schemas, cancellationToken).ConfigureAwait(false),
+            CompiledSchemaCatalog catalog => await EvaluateLiveSpecsAsync(scope, watermark, specs, limits, catalog, cancellationToken).ConfigureAwait(false),
         };
+    }
+
+    private async ValueTask<StorageFailure?> EnsureLiveSearchFtsAsync(
+        string databaseKey,
+        IReadOnlyDictionary<string, LiveQuerySpec> specs,
+        CancellationToken cancellationToken)
+    {
+        HashSet<string>? searchCollections = null;
+        foreach (var spec in specs.Values)
+        {
+            if (spec?.Search is not null && !string.IsNullOrWhiteSpace(spec.Collection))
+            {
+                searchCollections ??= new HashSet<string>(StringComparer.Ordinal);
+                searchCollections.Add(spec.Collection);
+            }
+        }
+
+        if (searchCollections is null)
+        {
+            return null;
+        }
+
+        var cached = _hot.Peek(databaseKey)?.Catalog;
+        foreach (var collection in searchCollections)
+        {
+            if (cached is not null && cached.TryGetCollection(collection, out var existing) && (!existing.CanSearch || existing.HasFtsTable))
+            {
+                continue;
+            }
+
+            var ensured = await EnsureFtsTableMaterializedAsync(databaseKey, collection, cancellationToken).ConfigureAwait(false);
+            switch (ensured)
+            {
+                case FtsMaterialized:
+                case CollectionNotFound:
+                    break;
+                case StorageFailure failure:
+                    return failure;
+            }
+        }
+
+        return null;
     }
 
     private LiveWatermarkOutcome ReadLiveWatermark(ReadScope scope, CancellationToken cancellationToken)
@@ -199,7 +246,7 @@ public sealed partial class DocumentEngine
         LiveWatermark watermark,
         IReadOnlyDictionary<string, LiveQuerySpec> specs,
         LiveLimits limits,
-        Dictionary<string, CollectionDefinition> schemas,
+        CompiledSchemaCatalog catalog,
         CancellationToken cancellationToken)
     {
         var results = new Dictionary<string, LiveQueryItemOutcome>(specs.Count, StringComparer.Ordinal);
@@ -214,8 +261,8 @@ public sealed partial class DocumentEngine
 
             var begun = timeProvider.GetTimestamp();
             results[key] = limits.QueryBudget is { } budget
-                ? await EvaluateLiveSpecWithinAsync(scope, spec, limits, schemas, budget, cancellationToken).ConfigureAwait(false)
-                : await EvaluateLiveSpecAsync(scope, spec, limits, schemas, cancellationToken).ConfigureAwait(false);
+                ? await EvaluateLiveSpecWithinAsync(scope, spec, limits, catalog, budget, cancellationToken).ConfigureAwait(false)
+                : await EvaluateLiveSpecAsync(scope, spec, limits, catalog, cancellationToken).ConfigureAwait(false);
             costs[key] = timeProvider.GetElapsedTime(begun);
         }
 
@@ -226,14 +273,14 @@ public sealed partial class DocumentEngine
         ReadScope scope,
         LiveQuerySpec spec,
         LiveLimits limits,
-        Dictionary<string, CollectionDefinition> schemas,
+        CompiledSchemaCatalog catalog,
         TimeSpan budget,
         CancellationToken cancellationToken)
     {
         return await WithinDeadlineAsync(
             scope.Conn,
             budget,
-            token => EvaluateLiveSpecAsync(scope with { Token = token }, spec, limits, schemas, token),
+            token => EvaluateLiveSpecAsync(scope with { Token = token }, spec, limits, catalog, token),
             static elapsed => (LiveQueryItemOutcome)LiveBudgetExceeded(elapsed),
             cancellationToken).ConfigureAwait(false);
     }
@@ -245,9 +292,10 @@ public sealed partial class DocumentEngine
         ReadScope scope,
         LiveQuerySpec? spec,
         LiveLimits limits,
-        Dictionary<string, CollectionDefinition> schemas,
+        CompiledSchemaCatalog catalog,
         CancellationToken cancellationToken)
     {
+        var schemas = catalog.Schemas;
         if (spec is null || string.IsNullOrWhiteSpace(spec.Collection))
         {
             return LiveError(LiveErrorCodes.InvalidSpec, "Live query spec requires a collection.");
@@ -281,7 +329,7 @@ public sealed partial class DocumentEngine
         }
 
         return spec.Search is { } search
-            ? await EvaluateLiveSearchAsync(scope, spec, search, limits, schemas, cancellationToken).ConfigureAwait(false)
+            ? await EvaluateLiveSearchAsync(scope, spec, search, limits, catalog, cancellationToken).ConfigureAwait(false)
             : await EvaluateLiveQueryAsync(scope, spec, spec.Query ?? new QueryRequest(), limits, schemas, cancellationToken).ConfigureAwait(false);
     }
 
@@ -342,7 +390,7 @@ public sealed partial class DocumentEngine
         LiveQuerySpec spec,
         SearchRequest search,
         LiveLimits limits,
-        Dictionary<string, CollectionDefinition> schemas,
+        CompiledSchemaCatalog catalog,
         CancellationToken cancellationToken)
     {
         if (search.Offset > 0)
@@ -379,7 +427,7 @@ public sealed partial class DocumentEngine
             return LiveError(LiveErrorCodes.InvalidQuery, SearchTokensExceededMessage);
         }
 
-        var outcome = await ExecuteSearchAsync(scope, spec.Collection, request, fts.Expression, schemas, cancellationToken).ConfigureAwait(false);
+        var outcome = await ExecuteSearchCatalogAsync(scope, spec.Collection, request, fts.Expression, catalog, vectorHits: null, cancellationToken).ConfigureAwait(false);
         return ToLiveRows(outcome, spec.IncludeTotal);
     }
 

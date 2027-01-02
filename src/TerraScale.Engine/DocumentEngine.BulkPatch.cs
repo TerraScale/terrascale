@@ -16,7 +16,6 @@ namespace TerraScale.Engine;
 
 public sealed partial class DocumentEngine
 {
-    private readonly record struct BulkFtsChange(long Rowid, string Id, string NewSearchText);
     private readonly record struct PatchedColumn(string Name, string QuotedColumn, object? SqlValue, JsonElement Element, bool Searchable);
     internal readonly record struct FastPatchCol(int FieldIndex, TypedSqlValue Value);
 
@@ -48,7 +47,7 @@ public sealed partial class DocumentEngine
     {
         if (type is FieldType.Text or FieldType.DateTime or FieldType.Ref or FieldType.Json)
         {
-            var span = raw.sqlite3_column_blob(stmt, ordinal);
+            var span = type == FieldType.Json ? DocumentCodec.DecodeColJson(stmt, 0, ordinal, out _) : raw.sqlite3_column_blob(stmt, ordinal);
             if (span.IsEmpty && raw.sqlite3_column_type(stmt, ordinal) == raw.SQLITE_NULL) { writer.WriteNullValue(); return; }
             if (type == FieldType.Json && singleLine && span.IndexOfAny((byte)'\r', (byte)'\n') >= 0) { WriteSingleLineJson(writer, span); }
             else if (type == FieldType.Json) { WriteRawJsonOrString(writer, span); }
@@ -68,12 +67,13 @@ public sealed partial class DocumentEngine
     }
 
     internal static void WriteRawJsonOrString(Utf8JsonWriter writer, ReadOnlySpan<byte> utf8)
-    { try { writer.WriteRawValue(utf8, skipInputValidation: false); } catch (JsonException) { writer.WriteStringValue(utf8); } }
+    { var decoded = DocumentCodec.DecodeSpanIfEncoded(utf8, out _); try { writer.WriteRawValue(decoded, skipInputValidation: false); } catch (JsonException) { writer.WriteStringValue(decoded); } }
 
     internal static void WriteRawExtraProperties(
         Utf8JsonWriter writer, ReadOnlySpan<byte> utf8,
         Dictionary<string, FieldDefinition>? excludeFields, HashSet<string>? whitelist, bool singleLine = false)
     {
+        utf8 = DocumentCodec.DecodeSpanIfEncoded(utf8, out _);
         if (DocumentCodec.IsEmptyJsonObject(utf8)) { return; }
 
         try
@@ -175,7 +175,7 @@ public sealed partial class DocumentEngine
         }
 
         var typedList = new List<PatchedColumn>(typedByName.Count);
-        var touchesSearchable = schema.Mode == CollectionMode.Hybrid && (extraSets.Count > 0 || extraUnsets.Count > 0);
+        var touchesSearchable = compiled.IndexExtraForSearch && (extraSets.Count > 0 || extraUnsets.Count > 0);
         foreach (var col in typedByName.Values) { typedList.Add(col); if (col.Searchable) { touchesSearchable = true; } }
         var touchesExtras = schema.Mode == CollectionMode.Hybrid && (extraSets.Count > 0 || extraUnsets.Count > 0);
         return new CompiledBulkPatch(typedList, extraSets, extraUnsets, touchesSearchable, touchesExtras);
@@ -221,7 +221,7 @@ public sealed partial class DocumentEngine
                 var field = fields[c];
                 sb.Append('\'').Append(field.Name).Append("', ");
                 if (patchedByIndex[c] is not null) { sb.Append("json(@_bp").Append(c).Append(')'); }
-                else { CompiledCollection.AppendFieldJsonExpr(sb, field.Type, compiled.QuotedFieldColumns[c]); }
+                else { CompactWriteHelpers.AppendSafeFieldJsonExpr(sb, field.Type, compiled.QuotedFieldColumns[c]); }
             }
             sb.Append(')');
         }
@@ -270,7 +270,7 @@ public sealed partial class DocumentEngine
                     var ticks = QueryCompiler.ParseTimestampUtf8(updatedSpan).UtcTicks;
                     if (ticks > maxUpdatedTicks) { maxUpdatedTicks = ticks; }
                 }
-                var extraSpan = isHybrid ? raw.sqlite3_column_blob(selectStmt, 4) : default;
+                var extraSpan = isHybrid ? DocumentCodec.DecodeColJson(selectStmt, 0, 4, out _) : default;
 
                 var snapshotJson = extraSpan.IsEmpty
                     ? Encoding.UTF8.GetString(docSpan)
@@ -299,7 +299,7 @@ public sealed partial class DocumentEngine
         }
 
         if (written.Count == 0) { return new BulkApplied(new BulkWriteResponse(0, 0, []), []); }
-        if (ExecuteBulkUpdateSetBased(db, compiled, compiledPatch, now, rowids, cancellationToken) is { } failed) { return new BulkApplied(MapBulkWriteError(failed), []); }
+        if (ExecuteBulkUpdateSetBased(db, databaseKey, compiled, compiledPatch, now, rowids, cancellationToken) is { } failed) { return new BulkApplied(MapBulkWriteError(failed), []); }
         if (maxUpdatedTicks > utcNow.UtcTicks) { ObserveWriteTimestamp(databaseKey, new DateTimeOffset(maxUpdatedTicks, TimeSpan.Zero)); }
         _ = state;
         return new BulkApplied(new BulkWriteResponse(written.Count, written.Count, written), pending);
@@ -646,7 +646,7 @@ public sealed partial class DocumentEngine
                 }
                 if (fType is FieldType.Text or FieldType.DateTime or FieldType.Ref or FieldType.Json)
                 {
-                    var span = pStmt != 0 ? NativeSqlite.ColumnBlobSpan(pStmt, retCol) : raw.sqlite3_column_blob(stmt, retCol);
+                    var span = fType == FieldType.Json ? DocumentCodec.DecodeColJson(stmt, pStmt, retCol, out _) : (pStmt != 0 ? NativeSqlite.ColumnBlobSpan(pStmt, retCol) : raw.sqlite3_column_blob(stmt, retCol));
                     if (span.IsEmpty && !spec.Required && (pStmt != 0 ? NativeSqlite.ColumnType(pStmt, retCol) : raw.sqlite3_column_type(stmt, retCol)) == raw.SQLITE_NULL) { WriteRawLiteral(buffer, ref dst, ref pos, prefix, "null"u8); continue; }
                     if (fType != FieldType.Json) { WriteRawUtf8String(buffer, ref dst, ref pos, prefix, span); continue; }
                     FlushPrefix(buffer, ref dst, ref pos, prefix);
@@ -664,7 +664,7 @@ public sealed partial class DocumentEngine
 
             if (plan.ExtraRetCol >= 0)
             {
-                var extraSpan = pStmt != 0 ? NativeSqlite.ColumnBlobSpan(pStmt, plan.ExtraRetCol) : raw.sqlite3_column_blob(stmt, plan.ExtraRetCol);
+                var extraSpan = DocumentCodec.DecodeColJson(stmt, pStmt, plan.ExtraRetCol, out _);
                 if (!DocumentCodec.IsEmptyJsonObject(extraSpan))
                 {
                     EnsureSpan(buffer, ref dst, ref pos, 1);
@@ -766,9 +766,9 @@ public sealed partial class DocumentEngine
     private static void FlushPrefix(ArrayBufferWriter<byte> buffer, ref Span<byte> dst, ref int pos, byte[] prefix)
     { EnsureSpan(buffer, ref dst, ref pos, prefix.Length); prefix.CopyTo(dst.Slice(pos)); buffer.Advance(pos + prefix.Length); pos = 0; }
 
-    private static WriteDocumentOutcome ExecuteDirectPartialTypedUpdate(
+    private WriteDocumentOutcome ExecuteDirectPartialTypedUpdate(
         sqlite3 db, RawHandleState? state, CompiledCollection compiled, string id,
-        CompiledBulkPatch compiledPatch, string now, out string createdAtText, CancellationToken cancellationToken)
+        CompiledBulkPatch compiledPatch, string now, out string createdAtText, CancellationToken cancellationToken, string? databaseKey = null)
     {
         createdAtText = string.Empty;
         cancellationToken.ThrowIfCancellationRequested();
@@ -779,10 +779,12 @@ public sealed partial class DocumentEngine
         var healthy = false;
         try
         {
+            var compact = CompactStorageEnabled;
+            var dictId = compact ? GetCollectionDictIdRaw(db, databaseKey, compiled) : 0UL;
             var stmt = lease.Stmt!;
             raw.sqlite3_bind_text(stmt, 1, id);
             raw.sqlite3_bind_text(stmt, 2, now);
-            for (var i = 0; i < compiledPatch.TypedColumns.Count; i++) { SqliteRaw.BindValue(stmt, i + 3, compiledPatch.TypedColumns[i].SqlValue); }
+            for (var i = 0; i < compiledPatch.TypedColumns.Count; i++) { BindPatchedColumnValue(stmt, i + 3, compiled, compiledPatch.TypedColumns[i], compact, dictId); }
             if (StepReturningDocOnly(db, stmt, compiled, out stored, out createdAtText) is { } stepErr) { return MapWriteError(stepErr); }
             healthy = true;
         }

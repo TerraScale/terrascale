@@ -21,9 +21,9 @@ internal static partial class QueryCompiler
 
     private const string CursorValuesProperty = "v";
 
-    public static BuildOrderByOutcome BuildOrderBy(CollectionDefinition schema, IReadOnlyList<SortSpec>? sorts, string alias)
+    public static BuildOrderByOutcome BuildOrderBy(CollectionDefinition schema, IReadOnlyList<SortSpec>? sorts, string alias, CompiledCollection? compiled = null)
     {
-        var keys = BuildSortKeys(schema, sorts, alias);
+        var keys = BuildSortKeys(schema, sorts, alias, compiled: compiled);
         return keys switch
         {
             IReadOnlyList<SortKey> list => new CompiledOrderBy(OrderBySql(list)),
@@ -77,7 +77,8 @@ internal static partial class QueryCompiler
         CollectionDefinition schema,
         IReadOnlyList<SortSpec>? sorts,
         string alias,
-        IReadOnlyDictionary<string, CollectionDefinition>? expressionCollections = null)
+        IReadOnlyDictionary<string, CollectionDefinition>? expressionCollections = null,
+        CompiledCollection? compiled = null)
     {
         var count = sorts?.Count ?? 0;
         if (count > QueryLimits.MaxSortEntries)
@@ -104,7 +105,7 @@ internal static partial class QueryCompiler
                 {
                     return new QueryCompileError($"Sort entry {i} uses an expression; sorting by an expression is available in query only.");
                 }
-                var compiledKey = CompileSortExpression(schema, expressionCollections, sortExpr, sort, alias, i);
+                var compiledKey = CompileSortExpression(schema, expressionCollections, sortExpr, sort, alias, i, compiled);
                 if (compiledKey is QueryCompileError keyError)
                 {
                     return keyError;
@@ -116,7 +117,7 @@ internal static partial class QueryCompiler
             var resolved = SchemaCompiler.ResolveFieldExpression(schema, sort.Field, alias);
             var error = resolved switch
             {
-                FieldExpression expr => AddSortKey(keys, new SortKey(sort.Field, expr.Sql, sort.Direction == SortDirection.Desc)),
+                FieldExpression expr => AddSortKey(keys, new SortKey(sort.Field, WrapFieldExpression(expr.Sql, DeclaredType(schema, sort.Field), compiled), sort.Direction == SortDirection.Desc)),
                 FieldPathError err => new QueryCompileError($"Sort {err.Message}"),
             };
             if (error is { } failed)

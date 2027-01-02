@@ -180,11 +180,16 @@ public sealed partial class DocumentEngine
             Text(stmt, 4),
             Text(stmt, 5),
             IsNull(stmt, 6) ? null : Text(stmt, 6),
-            Text(stmt, 7),
+            PayloadText(stmt, 7),
             Text(stmt, 8))
         {
             Epoch = IsNull(stmt, 9) ? null : new CollectionEpoch(raw.sqlite3_column_int64(stmt, 9), IsNull(stmt, 10) ? string.Empty : Text(stmt, 10)),
         };
+
+    private static string PayloadText(sqlite3_stmt stmt, int column) =>
+        raw.sqlite3_column_type(stmt, column) == raw.SQLITE_BLOB
+            ? PayloadCodec.DecodeStringOrRaw(raw.sqlite3_column_blob(stmt, column))
+            : Text(stmt, column);
 
     private static bool IsNull(sqlite3_stmt stmt, int column) => raw.sqlite3_column_type(stmt, column) == raw.SQLITE_NULL;
 

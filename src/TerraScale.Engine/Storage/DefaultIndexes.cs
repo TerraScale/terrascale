@@ -34,14 +34,44 @@ internal static partial class DefaultIndexes
 
     private static readonly string[] IndexHeads = ["CREATE INDEX ", "CREATE UNIQUE INDEX "];
 
-    public static List<DefaultIndex> For(CollectionDefinition schema)
+    public static DefaultIndex? CreatedAtFor(CollectionDefinition schema)
+    {
+        if (LeadsDeclaredIndex(schema, CreatedAtField))
+        {
+            return null;
+        }
+
+        var tableName = Identifiers.CollectionTable(schema.Name);
+        var table = Identifiers.Quote(tableName);
+        return Create($"{NamePrefix}{schema.Name}.created", tableName, table, "_created_at, id", $"{AssumedRows} {RowsPerEqualKey} 1");
+    }
+
+    public static bool IsCreatedAtAutoIndex(string indexName, out string collectionName)
+    {
+        const string suffix = ".created";
+        if (indexName.StartsWith(NamePrefix, StringComparison.Ordinal)
+            && indexName.EndsWith(suffix, StringComparison.Ordinal)
+            && indexName.Length > NamePrefix.Length + suffix.Length)
+        {
+            collectionName = indexName[NamePrefix.Length..^suffix.Length];
+            return true;
+        }
+
+        collectionName = string.Empty;
+        return false;
+    }
+
+    public static List<DefaultIndex> For(CollectionDefinition schema) =>
+        For(schema, includeCreatedAt: false);
+
+    public static List<DefaultIndex> For(CollectionDefinition schema, bool includeCreatedAt)
     {
         var tableName = Identifiers.CollectionTable(schema.Name);
         var table = Identifiers.Quote(tableName);
-        var indexes = new List<DefaultIndex>(schema.Fields.Count + 1);
-        if (!LeadsDeclaredIndex(schema, CreatedAtField))
+        var indexes = new List<DefaultIndex>(schema.Fields.Count + (includeCreatedAt ? 1 : 0));
+        if (includeCreatedAt && CreatedAtFor(schema) is { } createdAt)
         {
-            indexes.Add(Create($"{NamePrefix}{schema.Name}.created", tableName, table, "_created_at, id", $"{AssumedRows} {RowsPerEqualKey} 1"));
+            indexes.Add(createdAt);
         }
 
         for (var i = 0; i < schema.Fields.Count; i++)
@@ -76,7 +106,7 @@ internal static partial class DefaultIndexes
             $"SELECT id, hlc, origin, DENSE_RANK() OVER (ORDER BY {aliases}) AS grp FROM dup ORDER BY grp, id;";
     }
 
-    [GeneratedRegex(@"json_extract\(\s*_extra\s*,\s*'\$\.([A-Za-z][A-Za-z0-9_]*)", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"json_extract\(\s*(?:ts_json\(\s*)?_extra\s*\)?\s*,\s*'\$\.([A-Za-z][A-Za-z0-9_]*)", RegexOptions.CultureInvariant)]
     private static partial Regex ExtraPathRegex();
 
     internal static HashSet<string> ExtraRoots(string sql)

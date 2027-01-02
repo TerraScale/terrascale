@@ -68,7 +68,8 @@ export async function uploadBudgetPhase(_ctx: Context, step: Step): Promise<void
       const evict = (): ReturnType<HttpClient["post"]> => http.post(`${base}/evict`, {}, { token });
       await write("first");
       store.failNextUpload = true;
-      const rawBytes = num(expectJson(await backup(), 201, "backup after one failed attempt")["rawBytes"], "rawBytes");
+      const firstBackup = expectJson(await backup(), 201, "backup after one failed attempt");
+      const compressedBytes = num(firstBackup["compressedBytes"], "compressedBytes");
       const counted = await uploads();
       ok(store.background.requests >= 2, "the failed attempt was sent again");
       equal([counted["windowPuts"], counted["windowBytes"]], [store.background.requests, store.background.bytes], "every attempt is counted, failed ones too");
@@ -76,7 +77,7 @@ export async function uploadBudgetPhase(_ctx: Context, step: Step): Promise<void
       equal([budgetBytes, counted["exhausted"]], [4 * 1024 ** 3, false], "a small node gets the floor");
 
       await node.stop();
-      const seeded = budgetBytes - Math.round(rawBytes * 1.4);
+      const seeded = budgetBytes - Math.max(compressedBytes + 16_384, Math.round(compressedBytes * 1.35));
       editLedger(ledger, (hours) => hours.forEach((hour, i) => (hour.Bytes = i === 0 ? seeded : 0)));
       await boot();
       expectJson(await evict(), 200, "the last eviction that fits");

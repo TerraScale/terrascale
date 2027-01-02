@@ -8,6 +8,7 @@ namespace TerraScale.Server.Features.Hosting.Queues;
 
 public sealed partial class AppJobStore
 {
+    internal ILogger<AppJobStore>? Logger { get; set; } = logger;
     public async ValueTask<AppJobClaimOutcome> ClaimAsync(
         int maxJobs,
         TimeSpan? leaseDuration = null,
@@ -90,8 +91,142 @@ public sealed partial class AppJobStore
             }
         }
 
+        MaybePruneTerminal(cancellationToken);
         return new AppJobClaimBatch(claimed);
     }
+
+    public async ValueTask<int> PruneTerminalAsync(CancellationToken cancellationToken = default)
+    {
+        var now = time.GetUtcNow();
+        var succeededCutoffMs = (now - SucceededRetention).ToUnixTimeMilliseconds();
+        var failedCutoffMs = (now - FailedRetention).ToUnixTimeMilliseconds();
+
+        var succeededFilter = new FilterNode(
+            FilterOperator.And,
+            Children:
+            [
+                new FilterNode(FilterOperator.Eq, "state", SucceededState),
+                new FilterNode(FilterOperator.Lt, "finished_at", JsonSerializer.SerializeToElement(succeededCutoffMs)),
+            ]);
+
+        var removed = await PruneByFilterAsync(succeededFilter, PruneBatchLimit, cancellationToken).ConfigureAwait(false);
+        if (removed >= PruneBatchLimit)
+        {
+            return removed;
+        }
+
+        var failedFilter = new FilterNode(
+            FilterOperator.And,
+            Children:
+            [
+                new FilterNode(FilterOperator.In, "state", FailedOrCancelledStates),
+                new FilterNode(FilterOperator.Lt, "finished_at", JsonSerializer.SerializeToElement(failedCutoffMs)),
+            ]);
+
+        removed += await PruneByFilterAsync(failedFilter, PruneBatchLimit - removed, cancellationToken).ConfigureAwait(false);
+        return removed;
+    }
+
+    private async ValueTask<int> PruneByFilterAsync(FilterNode filter, int maxRows, CancellationToken cancellationToken)
+    {
+        var deletedTotal = 0;
+        var selectIds = new[] { "id" };
+        while (deletedTotal < maxRows)
+        {
+            var limit = Math.Min(PruneChunkSize, maxRows - deletedTotal);
+            var scanned = await engine.QueryAsync(
+                database.DatabaseKey,
+                Collection,
+                new QueryRequest(Where: filter, Select: selectIds, Limit: limit, IncludeTotal: false),
+                cancellationToken).ConfigureAwait(false);
+            if (scanned is not QueryResponse { Items: { Count: > 0 } items })
+            {
+                break;
+            }
+
+            var ids = new string[items.Count];
+            for (var i = 0; i < items.Count; i++)
+            {
+                ids[i] = items[i].Id;
+            }
+
+            var bulkWhere = new FilterNode(FilterOperator.In, "id", JsonSerializer.SerializeToElement(ids));
+            var deleted = await engine.DeleteManyAsync(
+                database.DatabaseKey,
+                Collection,
+                new BulkDeleteRequest(bulkWhere),
+                cancellationToken).ConfigureAwait(false);
+            var affected = deleted switch
+            {
+                BulkWriteResponse response => response.Affected,
+                BulkWriteLimitExceeded or CollectionNotFound or EngineValidationFailure or UniqueConstraintFailure or ForeignKeyFailure or StorageFailure => -1,
+            };
+            if (affected <= 0)
+            {
+                break;
+            }
+
+            deletedTotal += affected;
+            if (items.Count < limit)
+            {
+                break;
+            }
+        }
+
+        return deletedTotal;
+    }
+
+    private void MaybePruneTerminal(CancellationToken cancellationToken)
+    {
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return;
+        }
+
+        var nowMs = NowMs();
+        var nextMs = Volatile.Read(ref _nextPruneAtMs);
+        if (nextMs == 0)
+        {
+            Interlocked.CompareExchange(ref _nextPruneAtMs, nowMs + (long)PruneInterval.TotalMilliseconds, 0);
+            return;
+        }
+
+        if (nowMs < nextMs)
+        {
+            return;
+        }
+
+        if (Interlocked.CompareExchange(ref _pruning, 1, 0) != 0)
+        {
+            return;
+        }
+
+        Volatile.Write(ref _nextPruneAtMs, nowMs + (long)PruneInterval.TotalMilliseconds);
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                _ = await PruneTerminalAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                if (Logger is { } logger)
+                {
+                    LogPruneFailed(logger, ex);
+                }
+            }
+            finally
+            {
+                Volatile.Write(ref _pruning, 0);
+            }
+        }, CancellationToken.None);
+    }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Pruning terminal hosted app jobs failed.")]
+    private static partial void LogPruneFailed(ILogger logger, Exception exception);
 
     public async ValueTask<AppJobCompleteOutcome> CompleteAsync(
         string id,

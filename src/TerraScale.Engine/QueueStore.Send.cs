@@ -146,7 +146,7 @@ internal readonly partial struct QueueStore
                         var iPtr = insertLease.StmtPtr;
                         if (hasAsciiId) { BindUtf8Static(iStmt, iPtr, 3, idUtf8); } else { BindText(iStmt, iPtr, 3, item.Id); }
                         var bodyUtf8 = item.Body is { ValueKind: not JsonValueKind.Undefined } b ? JsonMarshal.GetRawUtf8Value(b) : "null"u8;
-                        BindUtf8(iStmt, iPtr, 4, bodyUtf8);
+                        BindBody(iStmt, iPtr, 4, queueUtf8, bodyUtf8);
                         BindInt64(iStmt, iPtr, 5, item.Due);
                         if (item.Lane is not null) { BindText(iStmt, iPtr, 6, item.Lane); } else { BindNull(iStmt, iPtr, 6); }
                         StepDoneAndReset(iStmt, iPtr, ref insertHealthy, ref insertReset);
@@ -284,7 +284,10 @@ internal readonly partial struct QueueStore
             {
                 var item = messages[i];
                 var bytes = item.BodyUtf8Span().Length;
-                var token = ScopeValue(item.Tenant, item.DeduplicationId ?? (options.ContentDeduplication ? ContentToken(item) : null));
+                var rawToken = item.DeduplicationId ?? (options.ContentDeduplication ? ContentToken(item) : null);
+                var token = ScopeValue(item.Tenant, rawToken);
+                string? altToken = null;
+                var matchedAlt = false;
                 string? replaced = null;
                 if (token is not null)
                 {
@@ -308,6 +311,21 @@ internal readonly partial struct QueueStore
                         var fReset = Reset(fStmt, fPtr);
                         if (fReset != raw.SQLITE_OK) { ThrowSqliteError(fReset); }
                         findKeyHealthy = findKeyReset = true;
+                        if (existing is null)
+                        {
+                            altToken = ScopeValueAlternate(item.Tenant, rawToken, _compactStorage);
+                            if (altToken is not null)
+                            {
+                                findKeyHealthy = findKeyReset = false;
+                                BindText(fStmt, fPtr, 2, altToken);
+                                fRc = StepStmt(fStmt, fPtr);
+                                if (fRc == raw.SQLITE_ROW) { existing = ColString(fStmt, fPtr, 0); matchedAlt = true; }
+                                else if (fRc != raw.SQLITE_DONE) { ThrowSqliteError(fRc); }
+                                fReset = Reset(fStmt, fPtr);
+                                if (fReset != raw.SQLITE_OK) { ThrowSqliteError(fReset); }
+                                findKeyHealthy = findKeyReset = true;
+                            }
+                        }
                         if (existing is not null) { seen[token] = existing; }
                     }
                     if (existing is not null && !item.Replaces)
@@ -329,6 +347,10 @@ internal readonly partial struct QueueStore
                             RemoveWaiting(queueUtf8, existing, waiting, pending);
                             mutated = true;
                             replaced = existing;
+                        }
+                        if (matchedAlt && altToken is not null)
+                        {
+                            DeleteKey(queueUtf8, altToken);
                         }
                     }
                 }
@@ -443,10 +465,18 @@ internal readonly partial struct QueueStore
                 BindInt64(stmt, pStmt, 5, due);
                 if (lane is not null) { BindText(stmt, pStmt, 6, lane); } else { BindNull(stmt, pStmt, 6); }
             }
-            fixed (byte* _ = bodyUtf8)
+            if (TryEncodeBody(queueUtf8, bodyUtf8, out var compressed))
             {
-                BindUtf8Static(stmt, pStmt, 4, bodyUtf8);
+                BindBlob(stmt, pStmt, 4, compressed);
                 StepDoneAndReset(stmt, pStmt, ref healthy, ref wasReset);
+            }
+            else
+            {
+                fixed (byte* _ = bodyUtf8)
+                {
+                    BindUtf8Static(stmt, pStmt, 4, bodyUtf8);
+                    StepDoneAndReset(stmt, pStmt, ref healthy, ref wasReset);
+                }
             }
         }
         finally { lease.Return(healthy, alreadyReset: wasReset); }
@@ -472,6 +502,7 @@ internal readonly partial struct QueueStore
     private void InsertRows(ReadOnlySpan<byte> queueUtf8, long timestamp, ReadOnlySpan<SendEntry> entries, bool simpleUniform, bool extras = false, bool labels = false)
     {
         var sqls = labels ? InsertWithLabelsSqls : extras ? InsertWithExtrasSqls : simpleUniform ? InsertSimpleSqls : InsertGeneralSqls;
+        var queueDictId = EnsureQueueDictForBatch(queueUtf8, entries);
         var offset = 0;
         var remaining = entries.Length;
         Span<byte> idBuf = stackalloc byte[64];
@@ -516,7 +547,12 @@ internal readonly partial struct QueueStore
                             }
 
                             var bodyUtf8 = entry.BodyUtf8Span();
-                            if (scratchPos + bodyUtf8.Length <= scratch.Length)
+                            if (TryEncodeBodyWithDict(bodyUtf8, queueDictId, out var compressed))
+                            {
+                                _ = NativeSqlite.BindBlob(pStmt, p + 1, compressed);
+                                usedTransient = true;
+                            }
+                            else if (scratchPos + bodyUtf8.Length <= scratch.Length)
                             {
                                 bodyUtf8.CopyTo(scratch.AsSpan(scratchPos));
                                 _ = NativeSqlite.BindUtf8Static(pStmt, p + 1, scratch.AsSpan(scratchPos, bodyUtf8.Length));
@@ -561,7 +597,7 @@ internal readonly partial struct QueueStore
                         {
                             ref readonly var entry = ref entries[offset + i];
                             BindUtf8(stmt, pStmt, p, EncodeAscii(entry.Id, idBuf));
-                            BindUtf8(stmt, pStmt, p + 1, entry.BodyUtf8Span());
+                            BindBodyWithDict(stmt, pStmt, p + 1, entry.BodyUtf8Span(), queueDictId);
                             chunkBytes += entry.BodyBytes;
                             if (simpleUniform) { p += 2; }
                             else
@@ -619,6 +655,22 @@ internal readonly partial struct QueueStore
                 if (TryEncodeAscii(entry.Id, idBuf, out var idUtf8)) { BindUtf8Static(stmt, pStmt, 3, idUtf8); } else { BindText(stmt, pStmt, 3, entry.Id); }
                 StepDoneAndReset(stmt, pStmt, ref healthy, ref wasReset);
             }
+        }
+        finally { lease.Return(healthy, alreadyReset: wasReset); }
+    }
+
+    private void DeleteKey(ReadOnlySpan<byte> queueUtf8, string token)
+    {
+        Borrow(DeleteKeySql, out var lease);
+        var healthy = false;
+        var wasReset = false;
+        try
+        {
+            var stmt = lease.Stmt!;
+            var pStmt = lease.StmtPtr;
+            BindUtf8Static(stmt, pStmt, 1, queueUtf8);
+            BindText(stmt, pStmt, 2, token);
+            StepDoneAndReset(stmt, pStmt, ref healthy, ref wasReset);
         }
         finally { lease.Return(healthy, alreadyReset: wasReset); }
     }

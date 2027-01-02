@@ -24,6 +24,8 @@ public sealed partial class AuthCleanupWorker(
     private static readonly TimeSpan InitialDelay = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan Interval = TimeSpan.FromMinutes(15);
     private static readonly TimeSpan BillingEventRetention = TimeSpan.FromDays(90);
+    private static readonly TimeSpan BillingEventPruneRetention = TimeSpan.FromDays(180);
+    private static readonly TimeSpan UsageRequestRetention = TimeSpan.FromDays(180);
     private static readonly TimeSpan InviteRetention = TimeSpan.FromDays(7);
     private static readonly TimeSpan AuditLogRetention = TimeSpan.FromDays(90);
 
@@ -107,6 +109,12 @@ public sealed partial class AuthCleanupWorker(
             var now = timeProvider.GetUtcNow();
             var compacted = await billingStore.CompactBillingEventsAsync(now - BillingEventRetention, cancellationToken);
             LogCompacted(logger, compacted);
+            var prunedEvents = await billingStore.PruneCompactedBillingEventsAsync(now - BillingEventPruneRetention, cancellationToken);
+            var prunedUsage = await billingStore.PruneOldUsageRequestsAsync(now - UsageRequestRetention, cancellationToken);
+            if (prunedEvents > 0 || prunedUsage > 0)
+            {
+                LogBillingRetentionPruned(logger, prunedEvents, prunedUsage);
+            }
 
             var prunedInvites = await teamStore.PruneExpiredInvitesAsync(now - InviteRetention, cancellationToken);
             var prunedAudit = await auditStore.PruneOldEntriesAsync(now - AuditLogRetention, cancellationToken);
@@ -145,6 +153,9 @@ public sealed partial class AuthCleanupWorker(
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Billing event compaction rewrote {Compacted} payloads")]
     private static partial void LogCompacted(ILogger logger, int compacted);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Billing retention pruned {Events} compacted billing events and {UsageRows} aged usage rows")]
+    private static partial void LogBillingRetentionPruned(ILogger logger, int events, int usageRows);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Auth cleanup crashed")]
     private static partial void LogCleanupCrashed(ILogger logger, Exception exception);

@@ -23,7 +23,7 @@ internal readonly record struct PendingOp(
     long Hlc = 0,
     byte[]? PayloadUtf8 = null);
 
-internal static class OpLogWriter
+internal static partial class OpLogWriter
 {
     private sealed class CachedUtf8(string text, byte[] utf8)
     {
@@ -221,24 +221,24 @@ internal static class OpLogWriter
 
     public static SqliteWriteOutcome AppendLocalSingleRaw(
         sqlite3 db, RawHandleState? state, string nodeId, HybridLogicalClock clock, in PendingOp op, CollectionEpoch epoch,
-        long nowMs, ReadOnlySpan<byte> nowUtf8, ReadOnlySpan<byte> collectionUtf8, List<OpLogEntry>? entries, out long maxSeq, out long maxHlc, CancellationToken cancellationToken) =>
-        AppendLocalSingleCore(db, state, nodeId, clock, in op, epoch, nowMs, nowUtf8, collectionUtf8, null, entries, out maxSeq, out maxHlc, cancellationToken);
+        long nowMs, ReadOnlySpan<byte> nowUtf8, ReadOnlySpan<byte> collectionUtf8, List<OpLogEntry>? entries, out long maxSeq, out long maxHlc, CancellationToken cancellationToken, bool compressPayload = false) =>
+        AppendLocalSingleCore(db, state, nodeId, clock, in op, epoch, nowMs, nowUtf8, collectionUtf8, null, entries, out maxSeq, out maxHlc, cancellationToken, compressPayload);
 
     private static SqliteWriteOutcome AppendLocalSingleCore(
         sqlite3 db, RawHandleState? state, string nodeId, HybridLogicalClock clock, in PendingOp op, CollectionEpoch epoch,
-        long nowMs, ReadOnlySpan<byte> nowUtf8, ReadOnlySpan<byte> collectionUtf8, string? nowText, List<OpLogEntry>? entries, out long maxSeq, out long maxHlc, CancellationToken cancellationToken)
+        long nowMs, ReadOnlySpan<byte> nowUtf8, ReadOnlySpan<byte> collectionUtf8, string? nowText, List<OpLogEntry>? entries, out long maxSeq, out long maxHlc, CancellationToken cancellationToken, bool compressPayload = false)
     {
         maxSeq = 0;
         maxHlc = 0;
         cancellationToken.ThrowIfCancellationRequested();
         return state is { IsExclusiveHot: true } && NativeSqlite.IsAvailable
-            ? AppendLocalSingleExclusive(db, state, nodeId, clock, in op, epoch, nowMs, nowUtf8, collectionUtf8, nowText, entries, out maxSeq, out maxHlc)
-            : AppendLocalSingleGeneral(db, state, nodeId, clock, in op, epoch, nowMs, nowUtf8, collectionUtf8, nowText, entries, out maxSeq, out maxHlc);
+            ? AppendLocalSingleExclusive(db, state, nodeId, clock, in op, epoch, nowMs, nowUtf8, collectionUtf8, nowText, entries, out maxSeq, out maxHlc, compressPayload)
+            : AppendLocalSingleGeneral(db, state, nodeId, clock, in op, epoch, nowMs, nowUtf8, collectionUtf8, nowText, entries, out maxSeq, out maxHlc, compressPayload);
     }
 
     private static unsafe SqliteWriteOutcome AppendLocalSingleExclusive(
         sqlite3 db, RawHandleState state, string nodeId, HybridLogicalClock clock, in PendingOp op, CollectionEpoch epoch,
-        long nowMs, ReadOnlySpan<byte> nowUtf8, ReadOnlySpan<byte> collectionUtf8, string? nowText, List<OpLogEntry>? entries, out long maxSeq, out long maxHlc)
+        long nowMs, ReadOnlySpan<byte> nowUtf8, ReadOnlySpan<byte> collectionUtf8, string? nowText, List<OpLogEntry>? entries, out long maxSeq, out long maxHlc, bool compressPayload = false)
     {
         maxSeq = 0;
         maxHlc = op.Hlc > 0 ? op.Hlc : clock.Next(nowMs);
@@ -288,7 +288,7 @@ internal static class OpLogWriter
             BindKindNative(pOpLog, 4, op.Kind);
             if (!collectionUtf8.IsEmpty) { _ = NativeSqlite.BindUtf8Static(pOpLog, 5, collectionUtf8); } else { _ = NativeSqlite.BindText(pOpLog, 5, op.Collection); }
             if (op.DocId is { } id) { if (hasDocIdUtf8) { _ = NativeSqlite.BindUtf8Static(pOpLog, 6, docIdBuf[..docIdLen]); } else { _ = NativeSqlite.BindText(pOpLog, 6, id); } } else { _ = NativeSqlite.BindNull(pOpLog, 6); }
-            BindPayloadNative(pOpLog, 7, in op);
+            BindPayloadNative(pOpLog, 7, in op, compressPayload);
             _ = NativeSqlite.BindUtf8Static(pOpLog, 8, nowUtf8);
             _ = NativeSqlite.BindInt64(pOpLog, 9, epoch.Hlc);
             BindOriginNative(pOpLog, 10, epoch.OriginNode, nodeId, nodeIdUtf8);
@@ -305,7 +305,7 @@ internal static class OpLogWriter
 
     private static SqliteWriteOutcome AppendLocalSingleGeneral(
         sqlite3 db, RawHandleState? state, string nodeId, HybridLogicalClock clock, in PendingOp op, CollectionEpoch epoch,
-        long nowMs, ReadOnlySpan<byte> nowUtf8, ReadOnlySpan<byte> collectionUtf8, string? nowText, List<OpLogEntry>? entries, out long maxSeq, out long maxHlc)
+        long nowMs, ReadOnlySpan<byte> nowUtf8, ReadOnlySpan<byte> collectionUtf8, string? nowText, List<OpLogEntry>? entries, out long maxSeq, out long maxHlc, bool compressPayload = false)
     {
         maxSeq = 0;
         maxHlc = op.Hlc > 0 ? op.Hlc : clock.Next(nowMs);
@@ -358,7 +358,7 @@ internal static class OpLogWriter
                 BindKind(opLogStmt, pOpLog, 4, op.Kind);
                 if (!collectionUtf8.IsEmpty) { BindUtf8(opLogStmt, pOpLog, 5, collectionUtf8); } else { BindText(opLogStmt, pOpLog, 5, op.Collection); }
                 if (op.DocId is { } id) { BindText(opLogStmt, pOpLog, 6, id); } else { BindNull(opLogStmt, pOpLog, 6); }
-                BindPayload(opLogStmt, pOpLog, 7, in op);
+                BindPayload(opLogStmt, pOpLog, 7, in op, compressPayload);
                 BindUtf8(opLogStmt, pOpLog, 8, nowUtf8);
                 BindInt64(opLogStmt, pOpLog, 9, epoch.Hlc);
                 BindOrigin(opLogStmt, pOpLog, 10, epoch.OriginNode, nodeId, nodeIdUtf8);
@@ -377,24 +377,24 @@ internal static class OpLogWriter
     public static SqliteWriteOutcome AppendLocalBatchRaw(
         sqlite3 db, RawHandleState? state, string nodeId, HybridLogicalClock clock, IReadOnlyList<PendingOp> ops,
         CollectionEpoch singleEpoch, IReadOnlyList<CollectionEpoch>? epochs, string now, TimeProvider timeProvider,
-        List<OpLogEntry>? entries, out long maxSeq, out long maxHlc, CancellationToken cancellationToken)
+        List<OpLogEntry>? entries, out long maxSeq, out long maxHlc, CancellationToken cancellationToken, bool compressPayload = false)
     {
         var nowMs = timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
         Span<byte> nowBuf = stackalloc byte[64];
         ReadOnlySpan<byte> nowUtf8 = Encoding.UTF8.TryGetBytes(now, nowBuf, out var nowLen) ? (ReadOnlySpan<byte>)nowBuf[..nowLen] : Encoding.UTF8.GetBytes(now);
-        return AppendLocalBatchCore(db, state, nodeId, clock, ops, singleEpoch, epochs, nowMs, nowUtf8, ReadOnlySpan<byte>.Empty, now, entries, out maxSeq, out maxHlc, cancellationToken);
+        return AppendLocalBatchCore(db, state, nodeId, clock, ops, singleEpoch, epochs, nowMs, nowUtf8, ReadOnlySpan<byte>.Empty, now, entries, out maxSeq, out maxHlc, cancellationToken, compressPayload);
     }
 
     public static SqliteWriteOutcome AppendLocalBatchRaw(
         sqlite3 db, RawHandleState? state, string nodeId, HybridLogicalClock clock, IReadOnlyList<PendingOp> ops,
         CollectionEpoch singleEpoch, IReadOnlyList<CollectionEpoch>? epochs, long nowMs, ReadOnlySpan<byte> nowUtf8,
-        ReadOnlySpan<byte> singleCollectionUtf8, List<OpLogEntry>? entries, out long maxSeq, out long maxHlc, CancellationToken cancellationToken) =>
-        AppendLocalBatchCore(db, state, nodeId, clock, ops, singleEpoch, epochs, nowMs, nowUtf8, singleCollectionUtf8, null, entries, out maxSeq, out maxHlc, cancellationToken);
+        ReadOnlySpan<byte> singleCollectionUtf8, List<OpLogEntry>? entries, out long maxSeq, out long maxHlc, CancellationToken cancellationToken, bool compressPayload = false) =>
+        AppendLocalBatchCore(db, state, nodeId, clock, ops, singleEpoch, epochs, nowMs, nowUtf8, singleCollectionUtf8, null, entries, out maxSeq, out maxHlc, cancellationToken, compressPayload);
 
     private static SqliteWriteOutcome AppendLocalBatchCore(
         sqlite3 db, RawHandleState? state, string nodeId, HybridLogicalClock clock, IReadOnlyList<PendingOp> ops,
         CollectionEpoch singleEpoch, IReadOnlyList<CollectionEpoch>? epochs, long nowMs, ReadOnlySpan<byte> nowUtf8,
-        ReadOnlySpan<byte> singleCollectionUtf8, string? nowText, List<OpLogEntry>? entries, out long maxSeq, out long maxHlc, CancellationToken cancellationToken)
+        ReadOnlySpan<byte> singleCollectionUtf8, string? nowText, List<OpLogEntry>? entries, out long maxSeq, out long maxHlc, CancellationToken cancellationToken, bool compressPayload = false)
     {
         maxSeq = 0;
         maxHlc = 0;
@@ -403,19 +403,19 @@ internal static class OpLogWriter
         {
             var single = ops[0];
             var ep = epochs is not null ? epochs[0] : singleEpoch;
-            return AppendLocalSingleCore(db, state, nodeId, clock, in single, ep, nowMs, nowUtf8, singleCollectionUtf8, nowText, entries, out maxSeq, out maxHlc, cancellationToken);
+            return AppendLocalSingleCore(db, state, nodeId, clock, in single, ep, nowMs, nowUtf8, singleCollectionUtf8, nowText, entries, out maxSeq, out maxHlc, cancellationToken, compressPayload);
         }
 
         cancellationToken.ThrowIfCancellationRequested();
         return state is { IsExclusiveHot: true } && NativeSqlite.IsAvailable
-            ? AppendLocalBatchExclusiveTwoLoop(db, state, nodeId, clock, ops, singleEpoch, epochs, nowMs, nowUtf8, singleCollectionUtf8, nowText, entries, out maxSeq, out maxHlc, cancellationToken)
-            : AppendLocalBatchGeneral(db, state, nodeId, clock, ops, singleEpoch, epochs, nowMs, nowUtf8, singleCollectionUtf8, nowText, entries, out maxSeq, out maxHlc, cancellationToken);
+            ? AppendLocalBatchExclusiveTwoLoop(db, state, nodeId, clock, ops, singleEpoch, epochs, nowMs, nowUtf8, singleCollectionUtf8, nowText, entries, out maxSeq, out maxHlc, cancellationToken, compressPayload)
+            : AppendLocalBatchGeneral(db, state, nodeId, clock, ops, singleEpoch, epochs, nowMs, nowUtf8, singleCollectionUtf8, nowText, entries, out maxSeq, out maxHlc, cancellationToken, compressPayload);
     }
 
     private static unsafe SqliteWriteOutcome AppendLocalBatchExclusiveTwoLoop(
         sqlite3 db, RawHandleState state, string nodeId, HybridLogicalClock clock, IReadOnlyList<PendingOp> ops,
         CollectionEpoch singleEpoch, IReadOnlyList<CollectionEpoch>? epochs, long nowMs, ReadOnlySpan<byte> nowUtf8,
-        ReadOnlySpan<byte> singleCollectionUtf8, string? nowText, List<OpLogEntry>? entries, out long maxSeq, out long maxHlc, CancellationToken cancellationToken)
+        ReadOnlySpan<byte> singleCollectionUtf8, string? nowText, List<OpLogEntry>? entries, out long maxSeq, out long maxHlc, CancellationToken cancellationToken, bool compressPayload = false)
     {
         maxSeq = 0;
         maxHlc = 0;
@@ -486,7 +486,7 @@ internal static class OpLogWriter
                 fixed (byte* pPayload = op.PayloadUtf8)
                 {
                     _ = (nint)pPayload;
-                    BindPayloadNative(pOpLog, 7, in op);
+                    BindPayloadNative(pOpLog, 7, in op, compressPayload);
                     if (epochs is not null)
                     {
                         var epoch = epochs[i];
@@ -543,7 +543,7 @@ internal static class OpLogWriter
     private static SqliteWriteOutcome AppendLocalBatchGeneral(
         sqlite3 db, RawHandleState? state, string nodeId, HybridLogicalClock clock, IReadOnlyList<PendingOp> ops,
         CollectionEpoch singleEpoch, IReadOnlyList<CollectionEpoch>? epochs, long nowMs, ReadOnlySpan<byte> nowUtf8,
-        ReadOnlySpan<byte> singleCollectionUtf8, string? nowText, List<OpLogEntry>? entries, out long maxSeq, out long maxHlc, CancellationToken cancellationToken)
+        ReadOnlySpan<byte> singleCollectionUtf8, string? nowText, List<OpLogEntry>? entries, out long maxSeq, out long maxHlc, CancellationToken cancellationToken, bool compressPayload = false)
     {
         maxSeq = 0;
         maxHlc = 0;
@@ -617,7 +617,7 @@ internal static class OpLogWriter
                 if (!ReferenceEquals(lastKind, op.Kind) && !string.Equals(lastKind, op.Kind, StringComparison.Ordinal)) { BindKind(opLogStmt, pOpLog, 4, op.Kind); lastKind = op.Kind; }
                 if (!hasSingleCollection && !ReferenceEquals(lastCollection, op.Collection) && !string.Equals(lastCollection, op.Collection, StringComparison.Ordinal)) { BindText(opLogStmt, pOpLog, 5, op.Collection); lastCollection = op.Collection; }
                 if (op.DocId is { } id) { BindText(opLogStmt, pOpLog, 6, id); } else { BindNull(opLogStmt, pOpLog, 6); }
-                BindPayload(opLogStmt, pOpLog, 7, in op);
+                BindPayload(opLogStmt, pOpLog, 7, in op, compressPayload);
                 var epoch = epochs is not null ? epochs[i] : singleEpoch;
                 if (epochs is not null) { BindInt64(opLogStmt, pOpLog, 9, epoch.Hlc); BindOrigin(opLogStmt, pOpLog, 10, epoch.OriginNode, nodeId, nodeIdUtf8); }
                 if (StepDone(db, opLogStmt, pOpLog) is { } opStepErr) { return opStepErr; }
@@ -644,14 +644,14 @@ internal static class OpLogWriter
     }
 
     public static async ValueTask<OpLogAppendOutcome> AppendAsync(
-        SqliteConnection conn, SqliteTransaction tx, OpLogEntry entry, string now, CancellationToken cancellationToken)
+        SqliteConnection conn, SqliteTransaction tx, OpLogEntry entry, string now, CancellationToken cancellationToken, bool compressPayload = false)
     {
         var inserted = await SqliteAdapter.ScalarAsync(
             conn, tx, InsertOpLogSql,
             [
                 ("@opId", entry.OpId), ("@origin", entry.OriginNode), ("@hlc", entry.Hlc),
                 ("@kind", entry.Kind), ("@collection", entry.Collection), ("@docId", entry.DocId),
-                ("@payload", entry.Payload), ("@createdAt", entry.CreatedAt),
+                ("@payload", TryCompressPayloadObject(entry.Kind, entry.Payload, compressPayload)), ("@createdAt", entry.CreatedAt),
                 ("@epochHlc", entry.Epoch?.Hlc), ("@epochOrigin", entry.Epoch?.OriginNode),
             ],
             cancellationToken).ConfigureAwait(false);

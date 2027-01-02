@@ -266,7 +266,7 @@ public sealed partial class FileObjectService : IDisposable
         }
     }
 
-    public async ValueTask<FileUploadOutcome> UploadStreamAsync(
+    public ValueTask<FileUploadOutcome> UploadStreamAsync(
         string projectId,
         FileBucketRecord bucket,
         string key,
@@ -282,6 +282,47 @@ public sealed partial class FileObjectService : IDisposable
         ArgumentNullException.ThrowIfNull(bucket);
         ArgumentNullException.ThrowIfNull(body);
 
+        if (_catalog.CanDeduplicateBlobs
+            && declaredLength is >= 0 and <= MaxWriteThroughCacheBytes
+            && declaredLength <= maxBytes)
+        {
+            return UploadSmallWithDedupAsync(
+                projectId,
+                bucket,
+                key,
+                body,
+                contentType,
+                maxBytes,
+                conditions,
+                replacementBytes,
+                cancellationToken);
+        }
+
+        return UploadStreamingCoreAsync(
+            projectId,
+            bucket,
+            key,
+            body,
+            contentType,
+            declaredLength,
+            maxBytes,
+            conditions,
+            replacementBytes,
+            cancellationToken);
+    }
+
+    private async ValueTask<FileUploadOutcome> UploadStreamingCoreAsync(
+        string projectId,
+        FileBucketRecord bucket,
+        string key,
+        Stream body,
+        string contentType,
+        long? declaredLength,
+        long maxBytes,
+        ObjectWriteConditions conditions,
+        long replacementBytes,
+        CancellationToken cancellationToken)
+    {
         var blobId = Ulid.NewUlid(_timeProvider.GetUtcNow()).ToString();
         var storageKey = $"blobs/{projectId}/{blobId}";
         var putOptions = new ObjectPutOptions(
@@ -324,7 +365,8 @@ public sealed partial class FileObjectService : IDisposable
                     put,
                     conditions,
                     replacementBytes,
-                    capture),
+                    capture,
+                    bufferedBytes: null),
                 StorageError { Code: StorageError.TooLargeCode } => new FileBlobTooLarge(maxBytes),
                 StorageError { Code: StorageError.InvalidKeyCode } err => new FileBlobInvalidKey(err.Detail),
                 StorageError err => LogAndFailWrite(bucket.Name, key, $"{err.Code}: {err.Detail}"),
@@ -452,7 +494,8 @@ public sealed partial class FileObjectService : IDisposable
         ObjectPutResult put,
         ObjectWriteConditions conditions,
         long replacementBytes,
-        UploadCacheCaptureStream? capture)
+        UploadCacheCaptureStream? capture,
+        ReadOnlyMemory<byte>? bufferedBytes)
     {
         var shaBytes = Convert.FromHexString(put.Sha256);
         var etag = $"\"{put.Sha256}\"";
@@ -473,10 +516,14 @@ public sealed partial class FileObjectService : IDisposable
             conditions,
             MinimumReplacedBytes: Math.Min(replacementBytes, put.SizeBytes));
 
-        var committed = await _catalog.CommitObjectAsync(input, isFreshBlob: true, CancellationToken.None);
+        var committed = await _catalog.CommitObjectAsync(
+            input,
+            isFreshBlob: true,
+            CancellationToken.None,
+            deduplicateBlob: _catalog.CanDeduplicateBlobs);
         return committed switch
         {
-            CommitObjectResult res => await FinishCommitAsync(res, capture),
+            CommitObjectResult res => await FinishCommitAsync(res, storageKey, blobId, capture, bufferedBytes),
             FileCatalogConflict conflict => await CleanupAndReturnAsync(storageKey, blobId, conflict),
             FileCatalogPreconditionFailed => await CleanupAndReturnAsync(storageKey, blobId, new FileBlobPreconditionFailed(key)),
             FileCatalogNotFound nf => await CleanupAndReturnAsync(storageKey, blobId, new FileBlobNotFound(nf.Message)),
@@ -486,9 +533,26 @@ public sealed partial class FileObjectService : IDisposable
 
     private async ValueTask<FileUploadOutcome> FinishCommitAsync(
         CommitObjectResult committed,
-        UploadCacheCaptureStream? capture)
+        string uploadedStorageKey,
+        string uploadedBlobId,
+        UploadCacheCaptureStream? capture,
+        ReadOnlyMemory<byte>? bufferedBytes)
     {
-        await WriteThroughCacheIfCapturedAsync(committed.Object, capture);
+        var deduplicated = !string.Equals(committed.Object.StorageKey, uploadedStorageKey, StringComparison.Ordinal);
+        if (deduplicated)
+        {
+            await CleanupOrphanedBlobAsync(uploadedStorageKey, uploadedBlobId);
+        }
+
+        if (bufferedBytes is { } bytes)
+        {
+            await WriteThroughCacheBytesAsync(committed.Object, bytes, deduplicated);
+        }
+        else
+        {
+            await WriteThroughCacheIfCapturedAsync(committed.Object, capture, deduplicated);
+        }
+
         if (committed.ReplacedStorageKey is not null)
         {
             SignalDeleteJobs();

@@ -1,6 +1,7 @@
 using System.Diagnostics.CodeAnalysis;
 using Microsoft.Data.Sqlite;
 using SQLitePCL;
+using TerraScale.Engine.Replication;
 using TerraScale.Engine.Storage;
 
 namespace TerraScale.Engine;
@@ -21,6 +22,17 @@ public sealed partial class DocumentEngine
                 || quiet.LastAccessTimestamp > quietSince)
             {
                 continue;
+            }
+
+            if (StandaloneCheck?.Invoke() == true)
+            {
+                var now = timeProvider.GetUtcNow();
+                var plan = new OpLogCompactionPlan(quiet.RestoreEpoch, [], now, now, 0, 500, 200, TimeSpan.Zero)
+                {
+                    CompactLiveWrites = true,
+                    Standalone = true,
+                };
+                _ = await CompactOpLogAsync(hot.DatabaseKey, plan, cancellationToken).ConfigureAwait(false);
             }
 
             if (!_gates.TryAcquire(hot.DatabaseKey, out var gate))

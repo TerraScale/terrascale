@@ -78,10 +78,10 @@ public sealed class SnapshotNavigation
             connection.Open();
             using var command = connection.CreateCommand();
             command.CommandText = """
-                SELECT rootpage, type = 'table' AND tbl_name GLOB 'col_*' AS branches
+                SELECT rootpage, type = 'table' AND tbl_name GLOB 'col_*' AS branches, tbl_name = '_ts_dicts' AS with_overflow
                 FROM sqlite_schema
                 WHERE rootpage > 0 AND (
-                    tbl_name IN ('_ts_meta', '_ts_collections', '_ts_catalog_version', 'sqlite_stat1')
+                    tbl_name IN ('_ts_meta', '_ts_collections', '_ts_catalog_version', '_ts_dicts', 'sqlite_stat1')
                     OR (tbl_name IN (SELECT 'col_' || name FROM _ts_collections)
                         AND (type = 'table' OR name = 'sqlite_autoindex_' || tbl_name || '_1')))
                 ORDER BY tbl_name GLOB 'col_*', branches DESC, rootpage
@@ -94,16 +94,17 @@ public sealed class SnapshotNavigation
                 var used = 0;
                 var seen = new HashSet<uint>();
                 var leafDepth = int.MaxValue;
-                Visit(1, 0, false);
+                var usablePageBytes = PageBytes;
+                Visit(1, 0, false, false);
                 while (used < MaxBytes && !token.IsCancellationRequested && reader.Read())
                 {
                     leafDepth = int.MaxValue;
-                    Visit((uint)reader.GetInt64(0), 0, reader.GetBoolean(1));
+                    Visit((uint)reader.GetInt64(0), 0, reader.GetBoolean(1), reader.GetBoolean(2));
                 }
 
                 return used > 0 && !token.IsCancellationRequested ? buffer.AsSpan(0, used).ToArray() : null;
 
-                void Visit(uint number, int depth, bool branchesOnly)
+                void Visit(uint number, int depth, bool branchesOnly, bool followOverflow)
                 {
                     if (used >= MaxBytes || depth >= leafDepth || token.IsCancellationRequested)
                     {
@@ -123,6 +124,11 @@ public sealed class SnapshotNavigation
                         throw new InvalidDataException();
                     }
 
+                    if (number == 1)
+                    {
+                        usablePageBytes = PageBytes - page[20];
+                    }
+
                     var header = number == 1 ? page[100..] : page;
                     var kind = header[0];
                     if (branchesOnly && kind == TableLeaf)
@@ -140,6 +146,11 @@ public sealed class SnapshotNavigation
                     used += EntryBytes;
                     if (kind is IndexLeaf or TableLeaf)
                     {
+                        if (followOverflow && kind == IndexLeaf)
+                        {
+                            CaptureIndexOverflow(page, header, isBranch: false);
+                        }
+
                         return;
                     }
 
@@ -147,6 +158,11 @@ public sealed class SnapshotNavigation
                     if (12 + count * 2 > header.Length)
                     {
                         throw new InvalidDataException();
+                    }
+
+                    if (followOverflow && kind == IndexBranch)
+                    {
+                        CaptureIndexOverflow(page, header, isBranch: true);
                     }
 
                     for (var i = 0; i < count && depth + 1 < leafDepth && used < MaxBytes; i++)
@@ -157,10 +173,66 @@ public sealed class SnapshotNavigation
                             throw new InvalidDataException();
                         }
 
-                        Visit(BinaryPrimitives.ReadUInt32BigEndian(page[cell..]), depth + 1, branchesOnly);
+                        Visit(BinaryPrimitives.ReadUInt32BigEndian(page[cell..]), depth + 1, branchesOnly, followOverflow);
                     }
 
-                    Visit(BinaryPrimitives.ReadUInt32BigEndian(header[8..]), depth + 1, branchesOnly);
+                    Visit(BinaryPrimitives.ReadUInt32BigEndian(header[8..]), depth + 1, branchesOnly, followOverflow);
+                }
+
+                void CaptureIndexOverflow(ReadOnlySpan<byte> page, ReadOnlySpan<byte> header, bool isBranch)
+                {
+                    if (usablePageBytes <= 64)
+                    {
+                        return;
+                    }
+
+                    var cellOffsetBase = isBranch ? 12 : 8;
+                    var count = BinaryPrimitives.ReadUInt16BigEndian(header[3..]);
+                    if (cellOffsetBase + count * 2 > header.Length)
+                    {
+                        return;
+                    }
+
+                    var maxLocal = ((usablePageBytes - 12) * 64 / 255) - 23;
+                    var minLocal = ((usablePageBytes - 12) * 32 / 255) - 23;
+                    for (var i = 0; i < count && used < MaxBytes && !token.IsCancellationRequested; i++)
+                    {
+                        var cell = BinaryPrimitives.ReadUInt16BigEndian(header[(cellOffsetBase + i * 2)..]);
+                        var pos = cell + (isBranch ? sizeof(uint) : 0);
+                        if (!TryReadVarint(page, ref pos, out var payloadSize) || payloadSize <= (ulong)maxLocal)
+                        {
+                            continue;
+                        }
+
+                        var surplus = minLocal + (int)((payloadSize - (ulong)minLocal) % (ulong)(usablePageBytes - 4));
+                        var localSize = surplus <= maxLocal ? surplus : minLocal;
+                        var ovPos = pos + localSize;
+                        if (ovPos < 0 || ovPos + sizeof(uint) > page.Length)
+                        {
+                            continue;
+                        }
+
+                        var nextPage = BinaryPrimitives.ReadUInt32BigEndian(page[ovPos..]);
+                        var hops = 0;
+                        while (nextPage != 0 && nextPage <= length / PageBytes && used < MaxBytes && hops++ < 64 && !token.IsCancellationRequested)
+                        {
+                            if (!seen.Add(nextPage))
+                            {
+                                break;
+                            }
+
+                            var ovEntry = buffer.AsSpan(used, EntryBytes);
+                            var ovPage = ovEntry[sizeof(uint)..];
+                            if (RandomAccess.Read(input, ovPage, (nextPage - 1L) * PageBytes) != PageBytes)
+                            {
+                                break;
+                            }
+
+                            BinaryPrimitives.WriteUInt32LittleEndian(ovEntry, nextPage);
+                            used += EntryBytes;
+                            nextPage = BinaryPrimitives.ReadUInt32BigEndian(ovPage);
+                        }
+                    }
                 }
             }
             finally
@@ -172,5 +244,32 @@ public sealed class SnapshotNavigation
         {
             return null;
         }
+    }
+
+    private static bool TryReadVarint(ReadOnlySpan<byte> page, ref int pos, out ulong value)
+    {
+        value = 0;
+        for (var i = 0; i < 8; i++)
+        {
+            if ((uint)pos >= (uint)page.Length)
+            {
+                return false;
+            }
+
+            var b = page[pos++];
+            value = (value << 7) | (ulong)(b & 0x7FU);
+            if ((b & 0x80) == 0)
+            {
+                return true;
+            }
+        }
+
+        if ((uint)pos >= (uint)page.Length)
+        {
+            return false;
+        }
+
+        value = (value << 8) | page[pos++];
+        return true;
     }
 }

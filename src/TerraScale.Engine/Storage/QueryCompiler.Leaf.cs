@@ -14,6 +14,16 @@ internal static partial class QueryCompiler
 
     private readonly union FilterScalarOutcome(FilterScalar, QueryCompileError);
 
+    internal static string WrapFieldExpression(string expr, FieldType? type, CompiledCollection? compiled)
+    {
+        if (expr.StartsWith(JsonExtractPrefix, StringComparison.Ordinal))
+        {
+            return WrapJsonExtract(expr, compiled);
+        }
+
+        return type == FieldType.Json ? WrapJsonColumn(expr, compiled) : expr;
+    }
+
     private static CompileFragmentOutcome CompileLeaf(
         CollectionDefinition schema,
         FilterNode node,
@@ -23,6 +33,7 @@ internal static partial class QueryCompiler
         List<(string Name, object? Value)> parameters,
         Counter counter)
     {
+        expr = WrapFieldExpression(expr, type, counter.Compiled);
         var known = parameters.Count;
         return CompileLeafExpression(node, expr, fieldPath, type, parameters, counter) switch
         {
@@ -46,7 +57,7 @@ internal static partial class QueryCompiler
 
         if (node.Op == FilterOperator.Exists)
         {
-            return CompileExists(node, expr);
+            return CompileExists(node, expr, counter.Compiled);
         }
 
         if (node.Op is FilterOperator.In or FilterOperator.NotIn)
@@ -94,7 +105,7 @@ internal static partial class QueryCompiler
         return new CompiledSql(expectNull ? $"{expr} IS NULL" : $"{expr} IS NOT NULL");
     }
 
-    private static CompileFragmentOutcome CompileExists(FilterNode node, string expr)
+    private static CompileFragmentOutcome CompileExists(FilterNode node, string expr, CompiledCollection? compiled = null)
     {
         var present = node.Value switch
         {
@@ -109,6 +120,7 @@ internal static partial class QueryCompiler
             return new QueryCompileError("Exists operator requires a boolean value.");
         }
 
+        expr = WrapJsonExtract(expr, compiled);
         var target = expr.StartsWith(JsonExtractPrefix, StringComparison.Ordinal)
             ? $"{JsonTypePrefix}{expr[JsonExtractPrefix.Length..]}"
             : expr;
@@ -516,12 +528,14 @@ internal static partial class QueryCompiler
 
         if (expr.StartsWith(JsonExtractPrefix, StringComparison.Ordinal))
         {
+            expr = WrapJsonExtract(expr, counter.Compiled);
             var jsonType = $"{JsonTypePrefix}{expr[JsonExtractPrefix.Length..]}";
             var safe = $"CASE WHEN {jsonType} = 'array' THEN {expr} ELSE '[]' END";
             return new CompiledSql($"({jsonType} = 'array' AND EXISTS (SELECT 1 FROM json_each({safe}) je WHERE {jePredicate}))");
         }
 
-        var colSafe = $"CASE WHEN json_valid({expr}) AND json_type({expr}) = 'array' THEN {expr} ELSE '[]' END";
+        var jsonExpr = WrapJsonColumn(expr, counter.Compiled);
+        var colSafe = $"CASE WHEN json_valid({jsonExpr}) AND json_type({jsonExpr}) = 'array' THEN {jsonExpr} ELSE '[]' END";
         return new CompiledSql($"EXISTS (SELECT 1 FROM json_each({colSafe}) je WHERE {jePredicate})");
     }
 

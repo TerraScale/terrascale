@@ -13,8 +13,19 @@ public readonly union CatalogUploadTargetOutcome(
     FileCatalogNotFound,
     FileCatalogStorageError);
 
+public readonly record struct FileCatalogDedupeMiss;
+
+public readonly union CatalogDedupeCommitOutcome(
+    CommitObjectResult,
+    FileCatalogDedupeMiss,
+    FileCatalogConflict,
+    FileCatalogPreconditionFailed,
+    FileCatalogNotFound,
+    FileCatalogStorageError);
+
 public sealed partial class FileCatalogStore
 {
+    private readonly record struct ReusableBlob(string BlobId, string StorageKey, uint? Crc32C);
     [ThreadStatic]
     private static ArrayBufferWriter<byte>? _payloadBuffer;
 
@@ -25,15 +36,45 @@ public sealed partial class FileCatalogStore
                o.content_type, o.size_bytes, o.sha256, o.etag, o.custom_meta, o.created_at_ms, o.updated_at_ms
         """;
 
-    internal ValueTask<CatalogObjectCommitOutcome> CommitObjectAsync(
+    internal async ValueTask<CatalogObjectCommitOutcome> CommitObjectAsync(
         CommitObjectInput input,
         bool isFreshBlob,
+        CancellationToken cancellationToken,
+        bool deduplicateBlob = false)
+    {
+        var outcome = await CommitObjectCoreAsync(input, isFreshBlob, deduplicateBlob, requireExistingBlob: false, cancellationToken);
+        return outcome switch
+        {
+            CommitObjectResult res => res,
+            FileCatalogDedupeMiss => new FileCatalogStorageError("Unexpected deduplication miss during commit."),
+            FileCatalogConflict conflict => conflict,
+            FileCatalogPreconditionFailed failed => failed,
+            FileCatalogNotFound nf => nf,
+            FileCatalogStorageError err => err,
+        };
+    }
+
+    internal ValueTask<CatalogDedupeCommitOutcome> CommitDeduplicatedObjectAsync(
+        CommitObjectInput input,
+        CancellationToken cancellationToken) =>
+        CommitObjectCoreAsync(input, isFreshBlob: false, deduplicateBlob: true, requireExistingBlob: true, cancellationToken);
+
+    private ValueTask<CatalogDedupeCommitOutcome> CommitObjectCoreAsync(
+        CommitObjectInput input,
+        bool isFreshBlob,
+        bool deduplicateBlob,
+        bool requireExistingBlob,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(input);
         if (LocalWriteRefusal is { } refused)
         {
-            return ValueTask.FromResult<CatalogObjectCommitOutcome>(refused);
+            return ValueTask.FromResult<CatalogDedupeCommitOutcome>(refused);
+        }
+
+        if (requireExistingBlob && !CanDeduplicateBlobs)
+        {
+            return ValueTask.FromResult<CatalogDedupeCommitOutcome>(new FileCatalogDedupeMiss());
         }
 
         var now = _timeProvider.GetUtcNow();
@@ -48,7 +89,7 @@ public sealed partial class FileCatalogStore
         var blobState = input.StoredRemotely ? BlobStateRemote : BlobStateLocal;
         var versionId = Ulid.NewUlid(now).ToString();
 
-        return _db.WriteAsync<CatalogObjectCommitOutcome>(
+        return _db.WriteAsync<CatalogDedupeCommitOutcome>(
             async (conn, tx, ct) =>
             {
                 ClearPendingCacheFileDeletes();
@@ -158,9 +199,37 @@ public sealed partial class FileCatalogStore
                         return new FileCatalogConflict("The object changed during upload. Retry the upload to recalculate available storage.");
                     }
 
+                    var effectiveBlobId = input.BlobId;
+                    var effectiveStorageKey = input.StorageKey;
+                    var effectiveCrc32C = input.Crc32C;
+                    var useFreshBlobPath = isFreshBlob;
+                    if (requireExistingBlob || (deduplicateBlob && isFreshBlob && CanDeduplicateBlobs))
+                    {
+                        var reusable = await FindReusableBlobLockedAsync(
+                            conn,
+                            tx,
+                            resolvedProjectId,
+                            sha256Bytes,
+                            input.SizeBytes,
+                            blobState,
+                            ct);
+                        if (reusable is { } found)
+                        {
+                            effectiveBlobId = found.BlobId;
+                            effectiveStorageKey = found.StorageKey;
+                            effectiveCrc32C = found.Crc32C ?? input.Crc32C;
+                            useFreshBlobPath = false;
+                        }
+                        else if (requireExistingBlob)
+                        {
+                            await tx.RollbackAsync(ct);
+                            return new FileCatalogDedupeMiss();
+                        }
+                    }
+
                     var objectId = existingId ?? Ulid.NewUlid(now).ToString();
                     var createdAtMs = existingId is not null ? existingCreatedAtMs : nowMs;
-                    var sameBlob = existingBlobId is not null && string.Equals(existingBlobId, input.BlobId, StringComparison.Ordinal);
+                    var sameBlob = existingBlobId is not null && string.Equals(existingBlobId, effectiveBlobId, StringComparison.Ordinal);
                     var payloadJson = SerializeObjectPutPayload(
                         objectId,
                         versionId,
@@ -168,7 +237,7 @@ public sealed partial class FileCatalogStore
                         input.SizeBytes,
                         sha256Hex,
                         input.ETag,
-                        input.Crc32C,
+                        effectiveCrc32C,
                         input.StoredRemotely,
                         input.CustomMetaJson,
                         createdAtMs,
@@ -182,15 +251,15 @@ public sealed partial class FileCatalogStore
                     string? replacedStorageKey = null;
                     long opSeq;
 
-                    if (isFreshBlob && existingId is null && !needsTombstoneDelete)
+                    if (useFreshBlobPath && existingId is null && !needsTombstoneDelete)
                     {
                         opSeq = _db.ExecuteFastObjectCommit(
                             conn,
-                            input.BlobId,
+                            effectiveBlobId,
                             resolvedProjectId,
-                            input.StorageKey,
+                            effectiveStorageKey,
                             sha256Bytes,
-                            input.Crc32C,
+                            effectiveCrc32C,
                             input.SizeBytes,
                             blobState,
                             nowMs,
@@ -216,7 +285,7 @@ public sealed partial class FileCatalogStore
                         _ = await UpsertBlobLockedAsync(
                             conn,
                             tx,
-                            new BlobRow(input.BlobId, resolvedProjectId, input.StorageKey, sha256Bytes, input.Crc32C, input.SizeBytes, blobState, nowMs),
+                            new BlobRow(effectiveBlobId, resolvedProjectId, effectiveStorageKey, sha256Bytes, effectiveCrc32C, input.SizeBytes, blobState, nowMs),
                             sameBlob ? 0 : 1,
                             ct);
                         await UpsertObjectLockedAsync(
@@ -227,7 +296,7 @@ public sealed partial class FileCatalogStore
                                 input.Key,
                                 objectId,
                                 versionId,
-                                input.BlobId,
+                                effectiveBlobId,
                                 input.ContentType,
                                 input.SizeBytes,
                                 sha256Bytes,
@@ -261,8 +330,8 @@ public sealed partial class FileCatalogStore
                             resolvedProjectId,
                             input.BucketId,
                             input.Key,
-                            input.BlobId,
-                            input.StorageKey,
+                            effectiveBlobId,
+                            effectiveStorageKey,
                             payloadJson,
                             ct);
                         await tx.CommitAsync(ct);
@@ -276,8 +345,8 @@ public sealed partial class FileCatalogStore
                         resolvedBucketName,
                         input.Key,
                         versionId,
-                        input.BlobId,
-                        input.StorageKey,
+                        effectiveBlobId,
+                        effectiveStorageKey,
                         input.ContentType,
                         input.SizeBytes,
                         sha256Hex,
@@ -304,6 +373,48 @@ public sealed partial class FileCatalogStore
                 : new FileCatalogStorageError($"Failed to commit object '{input.Key}': {ex.Message}"),
             msg => new FileCatalogStorageError(msg),
             cancellationToken);
+    }
+
+    private static async ValueTask<ReusableBlob?> FindReusableBlobLockedAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        string projectId,
+        byte[] sha256Bytes,
+        long sizeBytes,
+        int expectedState,
+        CancellationToken cancellationToken)
+    {
+        await using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText =
+            """
+            SELECT b.blob_id, b.storage_key, b.crc32c
+            FROM blobs b
+            WHERE b.project_id = @projectId
+              AND b.sha256 = @sha256
+              AND b.size_bytes = @sizeBytes
+              AND b.state = @expectedState
+              AND b.ref_count > 0
+              AND NOT EXISTS (
+                  SELECT 1 FROM storage_jobs j
+                  WHERE j.kind = 1 AND (j.payload = b.blob_id OR j.target_key = b.storage_key))
+              AND NOT EXISTS (
+                  SELECT 1 FROM storage_jobs j
+                  WHERE j.kind = 3 AND j.payload = b.blob_id)
+            LIMIT 1;
+            """;
+        cmd.Parameters.AddWithValue("@projectId", projectId);
+        cmd.Parameters.AddWithValue("@sha256", sha256Bytes);
+        cmd.Parameters.AddWithValue("@sizeBytes", sizeBytes);
+        cmd.Parameters.AddWithValue("@expectedState", expectedState);
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
+        {
+            return null;
+        }
+
+        var crc = reader.IsDBNull(2) ? (uint?)null : (uint)reader.GetInt64(2);
+        return new ReusableBlob(reader.GetString(0), reader.GetString(1), crc);
     }
 
     public ValueTask<CatalogUploadTargetOutcome> GetBucketAndObjectAsync(

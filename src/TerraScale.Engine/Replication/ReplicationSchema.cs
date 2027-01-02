@@ -20,7 +20,6 @@ internal static class ReplicationSchema
         CREATE INDEX IF NOT EXISTS idx_ts_oplog_origin_hlc ON _ts_oplog (origin_node, hlc);
         CREATE INDEX IF NOT EXISTS idx_ts_oplog_hlc ON _ts_oplog (hlc);
         CREATE INDEX IF NOT EXISTS idx_ts_oplog_collection_kind ON _ts_oplog (collection, kind) WHERE kind NOT IN ('doc_insert', 'doc_update', 'doc_upsert', 'doc_delete');
-        CREATE INDEX IF NOT EXISTS idx_ts_oplog_collection_seq ON _ts_oplog (collection);
         CREATE INDEX IF NOT EXISTS idx_ts_oplog_doc ON _ts_oplog (collection, doc_id, hlc);
         CREATE INDEX IF NOT EXISTS idx_ts_oplog_superseded ON _ts_oplog (seq) WHERE superseded = 1;
         CREATE INDEX IF NOT EXISTS idx_ts_oplog_collection_ddl ON _ts_oplog (collection, kind, {OpLogApplier.MarkedDdlSql}, hlc, origin_node) WHERE {OpLogApplier.DdlKindsSql};
@@ -46,19 +45,12 @@ internal static class ReplicationSchema
         CREATE TABLE IF NOT EXISTS _ts_meta (
             key TEXT PRIMARY KEY,
             value TEXT NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS _ts_db_tombstones (
-            database_key TEXT PRIMARY KEY,
-            hlc INTEGER NOT NULL,
-            origin_node TEXT NOT NULL,
-            deleted_at TEXT NOT NULL,
-            queued_hlc INTEGER NOT NULL DEFAULT 0
-        );
+        ) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS _ts_peer_cursors (
             peer_node TEXT PRIMARY KEY,
             last_seq INTEGER NOT NULL,
             updated_at TEXT NOT NULL
-        );
+        ) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS _ts_doc_versions (
             collection TEXT NOT NULL,
             doc_id TEXT NOT NULL,
@@ -111,31 +103,12 @@ internal static class ReplicationSchema
             epoch_origin TEXT
         );
         CREATE INDEX IF NOT EXISTS idx_ts_dead_letters_redrive ON _ts_dead_letters (reason_code, hlc, letter_id);
-        CREATE TABLE IF NOT EXISTS _ts_pending_db_deletes (
-            database_key TEXT PRIMARY KEY,
-            op_id TEXT NOT NULL,
-            hlc INTEGER NOT NULL,
-            origin_node TEXT NOT NULL,
-            reason TEXT NOT NULL,
-            attempts INTEGER NOT NULL,
-            first_attempt_at TEXT NOT NULL,
-            last_attempt_at TEXT NOT NULL,
-            next_attempt_at TEXT NOT NULL,
-            seeded INTEGER NOT NULL DEFAULT 0
-        );
-        CREATE INDEX IF NOT EXISTS idx_ts_pending_db_deletes_due ON _ts_pending_db_deletes (next_attempt_at);
-        CREATE TABLE IF NOT EXISTS _ts_replication_backlogs (
-            database_key TEXT PRIMARY KEY,
-            parked INTEGER NOT NULL,
-            dead_letters INTEGER NOT NULL,
-            updated_at TEXT NOT NULL
-        );
         CREATE TABLE IF NOT EXISTS _ts_origin_watermarks (
             origin_node TEXT PRIMARY KEY,
             max_seq INTEGER NOT NULL,
             max_hlc INTEGER NOT NULL,
             updated_at TEXT NOT NULL
-        );
+        ) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS _ts_superseded_bookmarks (
             origin_node TEXT NOT NULL,
             hlc INTEGER NOT NULL,
@@ -189,6 +162,35 @@ internal static class ReplicationSchema
             WHERE excluded.hlc > _ts_index_versions.hlc
                OR (excluded.hlc = _ts_index_versions.hlc AND excluded.origin_node > _ts_index_versions.origin_node);
         END;
+        """;
+
+    public const string PlatformBootstrapSql = """
+        CREATE TABLE IF NOT EXISTS _ts_db_tombstones (
+            database_key TEXT PRIMARY KEY,
+            hlc INTEGER NOT NULL,
+            origin_node TEXT NOT NULL,
+            deleted_at TEXT NOT NULL,
+            queued_hlc INTEGER NOT NULL DEFAULT 0
+        ) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS _ts_pending_db_deletes (
+            database_key TEXT PRIMARY KEY,
+            op_id TEXT NOT NULL,
+            hlc INTEGER NOT NULL,
+            origin_node TEXT NOT NULL,
+            reason TEXT NOT NULL,
+            attempts INTEGER NOT NULL,
+            first_attempt_at TEXT NOT NULL,
+            last_attempt_at TEXT NOT NULL,
+            next_attempt_at TEXT NOT NULL,
+            seeded INTEGER NOT NULL DEFAULT 0
+        ) WITHOUT ROWID;
+        CREATE INDEX IF NOT EXISTS idx_ts_pending_db_deletes_due ON _ts_pending_db_deletes (next_attempt_at);
+        CREATE TABLE IF NOT EXISTS _ts_replication_backlogs (
+            database_key TEXT PRIMARY KEY,
+            parked INTEGER NOT NULL,
+            dead_letters INTEGER NOT NULL,
+            updated_at TEXT NOT NULL
+        ) WITHOUT ROWID;
         """;
 
     public const string UpsertTombstoneSql = """
@@ -313,6 +315,17 @@ internal static class ReplicationSchema
             AND NOT EXISTS (
                 SELECT 1 FROM _ts_dead_letters l
                 WHERE l.collection = o.collection AND l.doc_id = o.doc_id)))
+        """;
+
+    public const string CompactionRemovableWithLiveSql = $"""
+        ({CompactionRemovableSql}
+        OR (@compactLive = 1
+            AND o.kind IN (@insert, @update, @upsert)
+            AND o.created_at < @liveCutoff
+            AND (@standalone = 1 OR NOT EXISTS (
+                SELECT 1 FROM _ts_delete_effects e
+                WHERE e.child_collection = o.collection AND e.child_id = o.doc_id AND e.field = ''
+                  AND o.created_at >= @deletedCutoff))))
         """;
 
     public const string CollectionVersionColumnCountSql = "SELECT COUNT(*) FROM pragma_table_info('_ts_collections') WHERE name = 'hlc';";

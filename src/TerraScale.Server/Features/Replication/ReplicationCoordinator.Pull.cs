@@ -378,6 +378,16 @@ public sealed partial class ReplicationCoordinator
         }
 
         var authoritative = response.Exists == true;
+        if (response.CompactedThrough > since
+            && (since == 0 || (response.Entries.Count == 0 ? response.HighWaterSeq > since : response.Entries[0].Seq > since + 1))
+            && await HasNeverSyncedAsync(databaseKey, cancellationToken))
+        {
+            var imported = await BootstrapFromSnapshotAsync(peer, databaseKey, cancellationToken);
+            return imported >= 0
+                ? new PullStep(imported, Continue: false, CaughtUp: true, response.OriginMaxHlc ?? -1, authoritative)
+                : PullStep.Stopped(since);
+        }
+
         if (response.QueueCompactedThrough > since
             && await CopyQueuesAsync(peer, databaseKey, since, response, cancellationToken) is { } ended)
         {

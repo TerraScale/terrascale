@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Data.Sqlite;
+using SQLitePCL;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Schema;
 using TerraScale.Engine.Storage;
@@ -49,7 +50,7 @@ public sealed partial class DocumentEngine
         var opened = await OpenExistingAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return opened switch
         {
-            SqliteConnection connection => await ReadForkAsync(connection, includeDocuments, acceptSchema, destinationKey, acceptBatch, cancellationToken).ConfigureAwait(false),
+            SqliteConnection connection => await ReadForkAsync(connection, databaseKey, includeDocuments, acceptSchema, destinationKey, acceptBatch, cancellationToken).ConfigureAwait(false),
             DatabaseAbsent => new StorageFailure("The database is unavailable."),
             SqliteBusy busy => StorageFailure.Busy(busy.Detail),
             SqliteStorageFailure failure => new StorageFailure(failure.Detail),
@@ -58,6 +59,7 @@ public sealed partial class DocumentEngine
 
     private async ValueTask<ForkSnapshotOutcome> ReadForkAsync(
         SqliteConnection connection,
+        string databaseKey,
         bool includeDocuments,
         Func<IReadOnlyList<CreateCollectionRequest>, CancellationToken, ValueTask<bool>> acceptSchema,
         string? destinationKey,
@@ -97,6 +99,7 @@ public sealed partial class DocumentEngine
             long count = 0;
             if (includeDocuments)
             {
+                EnsureDictionariesLoadedRaw(db, databaseKey);
                 foreach (var request in ordered)
                 {
                     var schema = schemas[request.Name];
@@ -114,7 +117,7 @@ public sealed partial class DocumentEngine
 
                         var bytes = 0L;
                         var page = await SqliteAdapter.QueryAsync(connection, null, sql, [("@after", after)],
-                            reader => ForkRow(schema, reader, destinationKey is null), row => (bytes += ForkRowBytes(row)) < 2 * 1024 * 1024, cancellationToken).ConfigureAwait(false);
+                            reader => ForkRow(db, schema, reader, destinationKey is null), row => (bytes += ForkRowBytes(row)) < 2 * 1024 * 1024, cancellationToken).ConfigureAwait(false);
                         if (page is not IReadOnlyList<StoredDocument> rows)
                         {
                             return new StorageFailure("A collection could not be read.");
@@ -150,15 +153,24 @@ public sealed partial class DocumentEngine
         }
     }
 
-    private static StoredDocument ForkRow(CollectionDefinition schema, SqliteDataReader reader, bool versionsOnly)
+    private static StoredDocument ForkRow(sqlite3 db, CollectionDefinition schema, SqliteDataReader reader, bool versionsOnly)
     {
         if (!versionsOnly && schema.Mode != CollectionMode.Schemaless)
         {
-            return DocumentCodec.ReadRow(schema, reader);
+            return DocumentCodec.ReadRow(schema, reader, db);
         }
 
+        if (versionsOnly)
+        {
+            return new StoredDocument(reader.GetString(0), QueryCompiler.ParseTimestamp(reader.GetString(1)),
+                QueryCompiler.ParseTimestamp(reader.GetString(2)), RawJsonDocumentData.Empty);
+        }
+
+        var rawBytes = reader.GetFieldValue<byte[]>(3);
+        var decoded = DocumentCodec.DecodeSpanIfEncoded(rawBytes, db, out var owner);
+        var jsonBytes = owner ?? (decoded.Length == rawBytes.Length ? rawBytes : decoded.ToArray());
         return new StoredDocument(reader.GetString(0), QueryCompiler.ParseTimestamp(reader.GetString(1)),
-            QueryCompiler.ParseTimestamp(reader.GetString(2)), versionsOnly ? RawJsonDocumentData.Empty : new RawJsonDocumentData(reader.GetFieldValue<byte[]>(3)));
+            QueryCompiler.ParseTimestamp(reader.GetString(2)), new RawJsonDocumentData(jsonBytes));
     }
 
     private static long ForkRowBytes(StoredDocument row)

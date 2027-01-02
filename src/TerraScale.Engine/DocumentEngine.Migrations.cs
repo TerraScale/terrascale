@@ -20,10 +20,14 @@ public sealed partial class DocumentEngine
         (ReplicationSchema.DeferredNextAttemptColumnCountSql, ReplicationSchema.AddDeferredNextAttemptColumnSql),
         (ReplicationSchema.DeferredWaitKeyColumnCountSql, ReplicationSchema.AddDeferredWaitKeyColumnSql),
         (ReplicationSchema.DeferredRetriesColumnCountSql, ReplicationSchema.AddDeferredRetriesColumnSql),
-        (ReplicationSchema.TombstoneQueuedColumnCountSql, ReplicationSchema.AddTombstoneQueuedColumnSql),
         .. EpochColumns("_ts_oplog"),
         .. EpochColumns("_ts_deferred_ops"),
         .. EpochColumns("_ts_dead_letters"),
+    ];
+
+    private static readonly (string CountSql, string AlterSql)[] PlatformAddedColumns =
+    [
+        (ReplicationSchema.TombstoneQueuedColumnCountSql, ReplicationSchema.AddTombstoneQueuedColumnSql),
     ];
 
     private static (string CountSql, string AlterSql)[] EpochColumns(string table) =>
@@ -32,9 +36,9 @@ public sealed partial class DocumentEngine
         (ReplicationSchema.EpochColumnCountSql(table, "epoch_origin"), ReplicationSchema.AddEpochColumnSql(table, "epoch_origin", "TEXT")),
     ];
 
-    private async ValueTask<StorageFailure?> RunMigrationsAsync(SqliteConnection conn, CancellationToken cancellationToken)
+    private async ValueTask<StorageFailure?> RunMigrationsAsync(SqliteConnection conn, bool isPlatform, CancellationToken cancellationToken)
     {
-        if (await MigrateSchemaAsync(conn, cancellationToken).ConfigureAwait(false) is { } migrationFailure)
+        if (await MigrateSchemaAsync(conn, isPlatform, cancellationToken).ConfigureAwait(false) is { } migrationFailure)
         {
             return migrationFailure;
         }
@@ -42,6 +46,11 @@ public sealed partial class DocumentEngine
         if (await RollbackSafeParkedAttemptsIfNeededAsync(conn, cancellationToken).ConfigureAwait(false) is { } attemptsFailure)
         {
             return attemptsFailure;
+        }
+
+        if (!isPlatform)
+        {
+            return null;
         }
 
         if (await QueueUncoveredRemoteTombstonesAsync(conn, cancellationToken).ConfigureAwait(false) is { } seedFailure)
@@ -62,17 +71,19 @@ public sealed partial class DocumentEngine
         return await LoadBacklogRegistryAsync(conn, cancellationToken).ConfigureAwait(false);
     }
 
-    private static async ValueTask<SqliteStorageFailure?> PrepareSnapshotSchemaAsync(SqliteConnection conn, CancellationToken cancellationToken)
+    private static async ValueTask<SqliteStorageFailure?> PrepareSnapshotSchemaAsync(SqliteConnection conn, CancellationToken cancellationToken, bool isPlatform = false)
     {
-        const string bootstrap = $"{SchemaCompiler.BootstrapSql}\n{SchemaCatalogCache.BootstrapSql}\n{ReplicationSchema.BootstrapSql}";
+        var bootstrap = isPlatform
+            ? $"{SchemaCompiler.BootstrapSql}\n{SchemaCatalogCache.BootstrapSql}\n{ReplicationSchema.BootstrapSql}\n{ReplicationSchema.PlatformBootstrapSql}"
+            : $"{SchemaCompiler.BootstrapSql}\n{SchemaCatalogCache.BootstrapSql}\n{ReplicationSchema.BootstrapSql}";
         var boot = await SqliteAdapter.ExecuteAsync(conn, null, bootstrap, [], cancellationToken).ConfigureAwait(false);
         var failure = MapReplicationWriteFailure(boot)
-            ?? await MigrateSchemaAsync(conn, cancellationToken).ConfigureAwait(false)
+            ?? await MigrateSchemaAsync(conn, isPlatform, cancellationToken).ConfigureAwait(false)
             ?? await RepairSetNullIndexesAsync(conn, cancellationToken).ConfigureAwait(false);
         return failure is { } failed ? new SqliteStorageFailure(failed.Detail) : null;
     }
 
-    private static async ValueTask<StorageFailure?> MigrateSchemaAsync(SqliteConnection conn, CancellationToken cancellationToken)
+    private static async ValueTask<StorageFailure?> MigrateSchemaAsync(SqliteConnection conn, bool isPlatform, CancellationToken cancellationToken)
     {
         var versionRead = await SqliteAdapter.ScalarAsync(conn, transaction: null, "PRAGMA user_version;", [], cancellationToken).ConfigureAwait(false);
         if (MapScalarFailure(versionRead) is { } versionFailure)
@@ -86,7 +97,7 @@ public sealed partial class DocumentEngine
             return null;
         }
 
-        if (schemaVersion < 1 && await MigrateInitialSchemaAsync(conn, cancellationToken).ConfigureAwait(false) is { } initialFailure)
+        if (schemaVersion < 1 && await MigrateInitialSchemaAsync(conn, isPlatform, cancellationToken).ConfigureAwait(false) is { } initialFailure)
         {
             return initialFailure;
         }
@@ -94,13 +105,24 @@ public sealed partial class DocumentEngine
         return await MigrateCollectionIndexesAsync(conn, cancellationToken).ConfigureAwait(false);
     }
 
-    private static async ValueTask<StorageFailure?> MigrateInitialSchemaAsync(SqliteConnection conn, CancellationToken cancellationToken)
+    private static async ValueTask<StorageFailure?> MigrateInitialSchemaAsync(SqliteConnection conn, bool isPlatform, CancellationToken cancellationToken)
     {
         for (var i = 0; i < AddedColumns.Length; i++)
         {
             if (await EnsureColumnAsync(conn, AddedColumns[i].CountSql, AddedColumns[i].AlterSql, cancellationToken).ConfigureAwait(false) is { } columnFailure)
             {
                 return columnFailure;
+            }
+        }
+
+        if (isPlatform)
+        {
+            for (var i = 0; i < PlatformAddedColumns.Length; i++)
+            {
+                if (await EnsureColumnAsync(conn, PlatformAddedColumns[i].CountSql, PlatformAddedColumns[i].AlterSql, cancellationToken).ConfigureAwait(false) is { } columnFailure)
+                {
+                    return columnFailure;
+                }
             }
         }
 

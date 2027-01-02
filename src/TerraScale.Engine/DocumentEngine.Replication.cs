@@ -578,7 +578,7 @@ public sealed partial class DocumentEngine
                 if (keepEntries) { entries = new List<OpLogEntry>(ops.Count); }
                 var db = SqliteRaw.GetHandle(conn);
                 var written = OpLogWriter.AppendLocalBatchRaw(
-                    db, SqliteAdapter.GetPooledHandleState(db), nodeId, Clock, ops, CollectionEpoch.None, opEpochs, now, timeProvider, entries, out maxSeq, out maxHlc, cancellationToken);
+                    db, SqliteAdapter.GetPooledHandleState(db), nodeId, Clock, ops, CollectionEpoch.None, opEpochs, now, timeProvider, entries, out maxSeq, out maxHlc, cancellationToken, CompactStorageEnabled);
                 if (written is not int)
                 {
                     await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
@@ -718,14 +718,14 @@ public sealed partial class DocumentEngine
         {
             return string.Equals(op.Kind, OpLogKinds.CollectionCreate, StringComparison.Ordinal)
                 ? await OpLogWriter.AppendLocalSchemaAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false)
-                : await OpLogWriter.AppendAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false);
+                : await OpLogWriter.AppendAsync(conn, tx, entry, now, cancellationToken, CompactStorageEnabled).ConfigureAwait(false);
         }
 
         var deleted = string.Equals(op.Kind, OpLogKinds.DocumentDelete, StringComparison.Ordinal);
         var version = await OpLogWriter.UpsertDocVersionAsync(conn, tx, op.Collection, docId, entry.Hlc, nodeId, deleted, cancellationToken).ConfigureAwait(false);
         return version switch
         {
-            int => await OpLogWriter.AppendAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false),
+            int => await OpLogWriter.AppendAsync(conn, tx, entry, now, cancellationToken, CompactStorageEnabled).ConfigureAwait(false),
             SqliteUniqueViolation u => u,
             SqliteForeignKeyViolation fk => fk,
             SqliteConstraintViolation c => c,
@@ -736,10 +736,14 @@ public sealed partial class DocumentEngine
 
     private async ValueTask<SqliteOpenOutcome> BootstrapReplicationAsync(SqliteConnection conn, PendingAdmission admission, CancellationToken cancellationToken)
     {
-        var boot = await SqliteAdapter.ExecuteAsync(conn, transaction: null, ReplicationSchema.BootstrapSql, [], cancellationToken).ConfigureAwait(false);
+        var isPlatform = IsPlatformDatabaseKey(admission.DatabaseKey);
+        var schemaSql = isPlatform
+            ? $"{ReplicationSchema.BootstrapSql}\n{ReplicationSchema.PlatformBootstrapSql}"
+            : ReplicationSchema.BootstrapSql;
+        var boot = await SqliteAdapter.ExecuteAsync(conn, transaction: null, schemaSql, [], cancellationToken).ConfigureAwait(false);
         return boot switch
         {
-            int => await MigrateOpLogAsync(conn, admission, cancellationToken).ConfigureAwait(false),
+            int => await MigrateOpLogAsync(conn, admission, isPlatform, cancellationToken).ConfigureAwait(false),
             SqliteUniqueViolation u => await DisposeAndFailAsync(conn, new SqliteStorageFailure(u.Detail)).ConfigureAwait(false),
             SqliteForeignKeyViolation fk => await DisposeAndFailAsync(conn, new SqliteStorageFailure(fk.Detail)).ConfigureAwait(false),
             SqliteConstraintViolation c => await DisposeAndFailAsync(conn, new SqliteStorageFailure(c.Detail)).ConfigureAwait(false),
@@ -748,9 +752,9 @@ public sealed partial class DocumentEngine
         };
     }
 
-    private async ValueTask<SqliteOpenOutcome> MigrateOpLogAsync(SqliteConnection conn, PendingAdmission admission, CancellationToken cancellationToken)
+    private async ValueTask<SqliteOpenOutcome> MigrateOpLogAsync(SqliteConnection conn, PendingAdmission admission, bool isPlatform, CancellationToken cancellationToken)
     {
-        var migrated = await RunMigrationsAsync(conn, cancellationToken).ConfigureAwait(false)
+        var migrated = await RunMigrationsAsync(conn, isPlatform, cancellationToken).ConfigureAwait(false)
             ?? await RepairSetNullIndexesAsync(conn, cancellationToken).ConfigureAwait(false)
             ?? await OwnQueueLinesAsync(conn, cancellationToken).ConfigureAwait(false);
         return migrated is { } failure

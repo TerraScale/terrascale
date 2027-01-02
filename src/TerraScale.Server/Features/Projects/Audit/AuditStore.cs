@@ -29,6 +29,10 @@ public sealed partial class AuditStore(DocumentEngine engine, RequestAuth auth, 
 
     private const string ProjectsCollection = "projects";
     private const string ActionIndex = "audit_project_action_created";
+    private const int PruneQueryLimit = 500;
+    private const int PruneChunkSize = 250;
+    private const int MaxPrunePerPass = 2_000;
+    private static readonly string[] IdOnlySelect = ["id"];
 
     public async ValueTask<AuditStoreInitOutcome> InitializeAsync(CancellationToken cancellationToken)
     {
@@ -477,23 +481,51 @@ public sealed partial class AuditStore(DocumentEngine engine, RequestAuth auth, 
     public async ValueTask<int> PruneOldEntriesAsync(DateTimeOffset cutoff, CancellationToken cancellationToken)
     {
         var filter = new FilterNode(FilterOperator.Lt, "created_at", SystemDocuments.ToElement(SystemDocuments.Timestamp(cutoff)));
-        var res = await engine.QueryAsync(
-            SystemStore.SystemDb,
-            Collection,
-            new QueryRequest(Where: filter, Sort: [new SortSpec("created_at")], Limit: 500, IncludeTotal: false),
-            cancellationToken);
-        if (res is not QueryResponse page)
-        {
-            return 0;
-        }
-
         var removed = 0;
-        for (var i = 0; i < page.Items.Count; i++)
+        while (removed < MaxPrunePerPass)
         {
-            var deleted = await engine.DeleteDocumentAsync(SystemStore.SystemDb, Collection, page.Items[i].Id, cancellationToken);
-            if (deleted is DocumentDeleted)
+            var limit = Math.Min(PruneQueryLimit, MaxPrunePerPass - removed);
+            var res = await engine.QueryAsync(
+                SystemStore.SystemDb,
+                Collection,
+                new QueryRequest(Where: filter, Sort: [new SortSpec("created_at")], Select: IdOnlySelect, Limit: limit, IncludeTotal: false),
+                cancellationToken);
+            if (res is not QueryResponse { Items: { Count: > 0 } items })
             {
-                removed++;
+                break;
+            }
+
+            var batchDeleted = 0;
+            foreach (var chunk in items.Chunk(PruneChunkSize))
+            {
+                var ids = new string[chunk.Length];
+                for (var i = 0; i < chunk.Length; i++)
+                {
+                    ids[i] = chunk[i].Id;
+                }
+
+                var deleted = await engine.DeleteManyAsync(
+                    SystemStore.SystemDb,
+                    Collection,
+                    new BulkDeleteRequest(new FilterNode(FilterOperator.In, "id", JsonSerializer.SerializeToElement(ids, ServerJson.Options))),
+                    cancellationToken);
+                var affected = deleted switch
+                {
+                    BulkWriteResponse response => response.Affected,
+                    BulkWriteLimitExceeded or CollectionNotFound or EngineValidationFailure or UniqueConstraintFailure or ForeignKeyFailure or StorageFailure => -1,
+                };
+                if (affected <= 0)
+                {
+                    return removed + batchDeleted;
+                }
+
+                batchDeleted += affected;
+            }
+
+            removed += batchDeleted;
+            if (items.Count < limit)
+            {
+                break;
             }
         }
 

@@ -14,8 +14,8 @@ public sealed partial class DocumentEngine
               AND o.seq = (SELECT MAX(m.seq) FROM _ts_oplog m)
               AND EXISTS (SELECT 1 FROM _ts_oplog k WHERE k.seq < o.seq)
               AND o.created_at < @cutoff
-              AND o.doc_id IS NOT NULL
-              AND {ReplicationSchema.CompactionRemovableSql});
+              AND ((o.doc_id IS NOT NULL AND {ReplicationSchema.CompactionRemovableWithLiveSql})
+                   OR o.kind = '{OpLogKinds.Queue}'));
         """;
 
     private static readonly string RemoveTailSql = $"""
@@ -26,9 +26,9 @@ public sealed partial class DocumentEngine
               AND EXISTS (SELECT 1 FROM _ts_oplog k WHERE k.seq < o.seq)
               AND NOT EXISTS (SELECT 1 FROM _ts_local_consumers c WHERE c.node_id = @node AND c.seq < o.seq)
               AND o.created_at < @cutoff
-              AND o.doc_id IS NOT NULL
-              AND {ReplicationSchema.CompactionRemovableSql})
-        RETURNING seq;
+              AND ((o.doc_id IS NOT NULL AND {ReplicationSchema.CompactionRemovableWithLiveSql})
+                   OR o.kind = '{OpLogKinds.Queue}'))
+        RETURNING seq, kind;
         """;
 
     private const string MoveLastToTailSql = "UPDATE _ts_oplog SET seq = @tail WHERE seq = (SELECT MAX(m.seq) FROM _ts_oplog m) AND seq < @tail;";
@@ -53,13 +53,14 @@ public sealed partial class DocumentEngine
         SqliteTransaction tx,
         OpLogCompactionPlan plan,
         CompactionState state,
+        DateTimeOffset liveCutoff,
         CancellationToken cancellationToken)
     {
         var found = await SqliteAdapter.QueryAsync(
             conn,
             tx,
             RemovableTailSql,
-            CompactionParameters(state.LastSeq, plan, []),
+            CompactionParameters(state.LastSeq, plan, liveCutoff, []),
             static reader => reader.GetBoolean(0),
             cancellationToken).ConfigureAwait(false);
         return found switch
@@ -74,6 +75,7 @@ public sealed partial class DocumentEngine
         SqliteConnection conn,
         SqliteTransaction tx,
         OpLogCompactionPlan plan,
+        DateTimeOffset liveCutoff,
         long tail,
         CancellationToken cancellationToken)
     {
@@ -88,30 +90,32 @@ public sealed partial class DocumentEngine
             conn,
             tx,
             RemoveTailSql,
-            CompactionParameters(tail, plan, [("@node", nodeId)]),
-            static reader => reader.GetInt64(0),
+            CompactionParameters(tail, plan, liveCutoff, [("@node", nodeId)]),
+            static reader => (Seq: reader.GetInt64(0), Kind: reader.GetString(1)),
             cancellationToken).ConfigureAwait(false);
         var removed = deleted switch
         {
-            IReadOnlyList<long> rows => (Count: rows.Count, Failure: (StorageFailure?)null),
-            SqliteUniqueViolation u => (0, new StorageFailure(u.Detail)),
-            SqliteForeignKeyViolation fk => (0, new StorageFailure(fk.Detail)),
-            SqliteConstraintViolation c => (0, new StorageFailure(c.Detail)),
-            SqliteBusy b => (0, StorageFailure.Busy(b.Detail)),
-            SqliteStorageFailure f => (0, new StorageFailure(f.Detail)),
+            IReadOnlyList<(long Seq, string Kind)> rows => (Rows: rows, Failure: (StorageFailure?)null),
+            SqliteUniqueViolation u => (Rows: (IReadOnlyList<(long Seq, string Kind)>)[], Failure: (StorageFailure?)new StorageFailure(u.Detail)),
+            SqliteForeignKeyViolation fk => (Rows: (IReadOnlyList<(long Seq, string Kind)>)[], Failure: (StorageFailure?)new StorageFailure(fk.Detail)),
+            SqliteConstraintViolation c => (Rows: (IReadOnlyList<(long Seq, string Kind)>)[], Failure: (StorageFailure?)new StorageFailure(c.Detail)),
+            SqliteBusy b => (Rows: (IReadOnlyList<(long Seq, string Kind)>)[], Failure: (StorageFailure?)new StorageFailure(b.Detail)),
+            SqliteStorageFailure f => (Rows: (IReadOnlyList<(long Seq, string Kind)>)[], Failure: (StorageFailure?)new StorageFailure(f.Detail)),
         };
         if (removed.Failure is { } failure)
         {
             return failure;
         }
 
-        if (removed.Count == 0)
+        if (removed.Rows.Count == 0)
         {
             return new CompactionBatch(0, 0, TimeSpan.Zero);
         }
 
+        var wasQueue = string.Equals(removed.Rows[0].Kind, OpLogKinds.Queue, StringComparison.Ordinal);
         var moved = MapReplicationWriteFailure(await SqliteAdapter.ExecuteAsync(conn, tx, MoveLastToTailSql, [("@tail", tail)], cancellationToken).ConfigureAwait(false))
-            ?? MapReplicationWriteFailure(await SqliteAdapter.ExecuteAsync(conn, tx, RaiseCompactedThroughSql, [("@key", CompactedThroughMetaKey), ("@seq", tail)], cancellationToken).ConfigureAwait(false));
+            ?? MapReplicationWriteFailure(await SqliteAdapter.ExecuteAsync(conn, tx, RaiseCompactedThroughSql, [("@key", CompactedThroughMetaKey), ("@seq", tail)], cancellationToken).ConfigureAwait(false))
+            ?? (wasQueue ? MapReplicationWriteFailure(await SqliteAdapter.ExecuteAsync(conn, tx, RaiseCompactedThroughSql, [("@key", QueueCompactedThroughMetaKey), ("@seq", tail)], cancellationToken).ConfigureAwait(false)) : null);
         return moved is { } unmoved ? unmoved : new CompactionBatch(1, tail, TimeSpan.Zero);
     }
 }

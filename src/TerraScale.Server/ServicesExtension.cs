@@ -144,9 +144,13 @@ public static partial class ServicesExtension
             services.AddSingleton(TimeProvider.System);
             services.AddHttpClient();
             var defaultIndexMaxRows = DefaultIndexWorker.ReadMaxRows();
+            var hasPeers = config.PeersFile is not null || config.Regions.Count > 1;
+            var compactStorage = TerraScale.Engine.Storage.StorageFormatOptions.ResolveCompactStorage(hasPeers: hasPeers);
             services.AddSingleton(sp => new DocumentEngine(config.DataDirectory, sp.GetRequiredService<TimeProvider>(), config.Node)
             {
                 DefaultIndexMaxRows = defaultIndexMaxRows,
+                CompactStorageEnabled = compactStorage,
+                StandaloneCheck = !hasPeers ? static () => true : null,
             });
             services.AddHostedService(sp => new TerraScaleStartupService(
                 productionConfig,

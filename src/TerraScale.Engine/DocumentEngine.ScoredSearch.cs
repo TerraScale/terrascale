@@ -1,5 +1,8 @@
+using System.Buffers;
 using System.Text;
 using System.Text.Json;
+using System.Text.Unicode;
+using Microsoft.Data.Sqlite;
 using SQLitePCL;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Schema;
@@ -10,6 +13,16 @@ namespace TerraScale.Engine;
 public sealed partial class DocumentEngine
 {
     private const string ScoreSql = "(m.hits + (-m.r) / (1.0 - m.r))";
+
+    private readonly record struct FtsQuery(string Expression, int Tokens);
+
+    private readonly record struct NeedsFtsMaterialization;
+
+    private readonly union SearchAttemptOutcome(QueryDocumentsOutcome, NeedsFtsMaterialization);
+
+    private readonly record struct FtsMaterialized;
+
+    private readonly union EnsureFtsOutcome(FtsMaterialized, CollectionNotFound, StorageFailure);
 
     private readonly record struct SearchHit(string Id, double Score);
 
@@ -92,16 +105,18 @@ public sealed partial class DocumentEngine
 
     private static async ValueTask<QueryDocumentsOutcome> ExecuteScoredSearchAsync(
         ReadScope scope, SearchRequest request, Dictionary<string, CollectionDefinition> schemas, CollectionDefinition schema,
-        CompiledCollection? compiled, CompiledSchemaCatalog? catalog, IReadOnlyList<VectorSearchHit>? vectorHits, CancellationToken cancellationToken)
+        CompiledCollection? compiled, CompiledSchemaCatalog? catalog, IReadOnlyList<VectorSearchHit>? vectorHits, bool skipTextFts, CancellationToken cancellationToken)
     {
-        var compiledWhere = QueryCompiler.CompileWhere(schema, request.Where, schemas, "t0");
+        var compiledWhere = QueryCompiler.CompileWhere(schema, request.Where, schemas, "t0", compiled: compiled);
         if (compiledWhere is QueryCompileError error) { return new EngineValidationFailure(error.Message); }
         CompiledWhere? where = compiledWhere switch { CompiledWhere value when request.Where is not null => value, CompiledWhere => null, QueryCompileError => null };
         cancellationToken.ThrowIfCancellationRequested();
         var db = SqliteRaw.GetHandle(scope.Conn);
         var state = SqliteAdapter.GetPooledHandleState(db);
         var search = new ScoredSearch(request, schema, compiled, where, SearchWords(request));
-        var paged = vectorHits is null ? RankText(db, state, search) : RankHybrid(db, state, search, vectorHits);
+        var paged = vectorHits is null
+            ? (skipTextFts ? new ScoredPage([], request.IncludeTotal ? 0 : -1) : RankText(db, state, search))
+            : RankHybrid(db, state, search, vectorHits, skipTextFts);
         if (paged is StorageFailure failure) { return failure; }
         var page = paged switch { ScoredPage value => value, StorageFailure => default };
         if (request.IdsOnly)
@@ -208,10 +223,12 @@ public sealed partial class DocumentEngine
             """;
     }
 
-    private static ScoredPageOutcome RankHybrid(sqlite3 db, RawHandleState? state, ScoredSearch search, IReadOnlyList<VectorSearchHit> vectorHits)
+    private static ScoredPageOutcome RankHybrid(sqlite3 db, RawHandleState? state, ScoredSearch search, IReadOnlyList<VectorSearchHit> vectorHits, bool skipTextFts)
     {
         var request = search.Request;
-        var ranked = search.Words.Count == 0 || !(search.Compiled?.HasSearchableFields ?? FtsIndex.HasSearchableFields(search.Schema)) ? new RankedHits([], 0) : ReadTextHits(db, state, search, SearchLimits.HybridDepth, 0);
+        var ranked = skipTextFts || search.Words.Count == 0 || !(search.Compiled?.HasSearchableFields ?? FtsIndex.HasSearchableFields(search.Schema))
+            ? new RankedHits([], 0)
+            : ReadTextHits(db, state, search, SearchLimits.HybridDepth, 0);
         if (ranked is StorageFailure failure) { return failure; }
         var text = ranked switch { RankedHits value => value.Hits, StorageFailure => [] };
         var current = ReadMatchingIds(db, state, search, vectorHits);
@@ -272,5 +289,267 @@ public sealed partial class DocumentEngine
             return ordered;
         }
         finally { lease.Return(healthy); }
+    }
+
+    private async ValueTask<QueryDocumentsOutcome> MaterializeAndSearchAsync(
+        string databaseKey,
+        string collectionName,
+        SearchRequest request,
+        string ftsQuery,
+        bool singleStatement,
+        IReadOnlyList<VectorSearchHit>? vectorHits,
+        CancellationToken cancellationToken)
+    {
+        var materialized = await EnsureFtsTableMaterializedAsync(databaseKey, collectionName, cancellationToken).ConfigureAwait(false);
+        return materialized switch
+        {
+            FtsMaterialized => await SearchSlowAsync(databaseKey, collectionName, request, ftsQuery, singleStatement, vectorHits, cancellationToken, allowMaterialize: false).ConfigureAwait(false),
+            CollectionNotFound missing => missing,
+            StorageFailure failure => failure,
+        };
+    }
+
+    private async ValueTask<EnsureFtsOutcome> EnsureFtsTableMaterializedAsync(
+        string databaseKey,
+        string collectionName,
+        CancellationToken cancellationToken)
+    {
+        await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        _hot.Peek(databaseKey)?.ReleaseLive();
+        var openOutcome = await OpenExistingLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        return openOutcome switch
+        {
+            DatabaseAbsent => new CollectionNotFound(collectionName),
+            SqliteConnection conn => await MaterializeFtsLockedAsync(conn, databaseKey, collectionName, cancellationToken).ConfigureAwait(false),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
+    }
+
+    private async ValueTask<EnsureFtsOutcome> MaterializeFtsLockedAsync(
+        SqliteConnection conn,
+        string databaseKey,
+        string collectionName,
+        CancellationToken cancellationToken)
+    {
+        await using (conn)
+        {
+            var loaded = await LoadSchemasAsync(conn, transaction: null, cancellationToken).ConfigureAwait(false);
+            if (loaded is StorageFailure loadFailure)
+            {
+                return loadFailure;
+            }
+
+            var schemas = loaded switch { Dictionary<string, CollectionDefinition> map => map, StorageFailure => null! };
+            if (!schemas.TryGetValue(collectionName, out var schema))
+            {
+                return new CollectionNotFound(collectionName);
+            }
+
+            if (!CompiledCollection.CanSearchSchema(schema))
+            {
+                return new FtsMaterialized();
+            }
+
+            var existingMode = await FtsIndex.DetectModeAsync(conn, tx: null, collectionName, cancellationToken).ConfigureAwait(false);
+            switch (existingMode)
+            {
+                case FtsTableMode.None:
+                    break;
+                case FtsTableMode:
+                    InvalidateMaterializedCatalog(databaseKey, conn.DataSource);
+                    return new FtsMaterialized();
+                case SqliteBusy b:
+                    return StorageFailure.Busy(b.Detail);
+                case SqliteStorageFailure f:
+                    return new StorageFailure(f.Detail);
+            }
+
+            if (!SqliteAdapter.TryBeginImmediate(conn, out var opened, out var refused))
+            {
+                return refused;
+            }
+
+            await using var tx = opened;
+            var insideMode = await FtsIndex.DetectModeAsync(conn, tx, collectionName, cancellationToken).ConfigureAwait(false);
+            switch (insideMode)
+            {
+                case FtsTableMode.None:
+                    break;
+                case FtsTableMode:
+                    await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+                    InvalidateMaterializedCatalog(databaseKey, conn.DataSource);
+                    return new FtsMaterialized();
+                case SqliteBusy b:
+                    await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+                    return StorageFailure.Busy(b.Detail);
+                case SqliteStorageFailure f:
+                    await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+                    return new StorageFailure(f.Detail);
+            }
+
+            var created = await RunWriteStepsAsync(
+                [
+                    () => SqliteAdapter.ExecuteAsync(conn, tx, SchemaCompiler.BuildCreateFtsSql(collectionName, CompactStorageEnabled), [], cancellationToken),
+                    () => FtsIndex.ReindexAsync(conn, tx, schema, cancellationToken, freshTable: true),
+                ],
+                0).ConfigureAwait(false);
+            if (created is not int)
+            {
+                await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+                return MapMaterializeWriteFailure(created);
+            }
+
+            var committed = await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false);
+            if (committed is not int)
+            {
+                return MapMaterializeWriteFailure(committed);
+            }
+
+            InvalidateMaterializedCatalog(databaseKey, conn.DataSource);
+            return new FtsMaterialized();
+        }
+    }
+
+    private void InvalidateMaterializedCatalog(string databaseKey, string databasePath)
+    {
+        InvalidateCatalog(databaseKey);
+        SchemaCatalogCache.Evict(databasePath);
+        SchemaCatalogCache.Evict(databaseKey);
+    }
+
+    private static StorageFailure MapMaterializeWriteFailure(SqliteWriteOutcome outcome) => outcome switch
+    {
+        int => new StorageFailure("Unexpected write outcome."),
+        SqliteUniqueViolation u => new StorageFailure(u.Detail),
+        SqliteForeignKeyViolation fk => new StorageFailure(fk.Detail),
+        SqliteConstraintViolation c => new StorageFailure(c.Detail),
+        SqliteBusy b => StorageFailure.Busy(b.Detail),
+        SqliteStorageFailure f => new StorageFailure(f.Detail),
+    };
+
+    internal static ProjectedSelectPlan? ResolveProjection(
+        CompiledCollection? compiled, CollectionDefinition schema, IReadOnlyList<string>? select,
+        IReadOnlyList<IncludeSpec>? includes, Dictionary<string, CollectionDefinition>? schemas)
+    {
+        if (select is not { Count: > 0 }) { return null; }
+        var wanted = new HashSet<string>(select, StringComparer.Ordinal);
+        var needsPostFilter = false;
+        if (includes is { Count: > 0 })
+        {
+            if (schemas is null) { return null; }
+            for (var i = 0; i < includes.Count; i++)
+            {
+                if (QueryCompiler.ResolveRelation(schema, includes[i].Relation, schemas) is not ResolvedRelation rel) { return null; }
+                var rootField = rel.LocalField;
+                var dot = rootField.IndexOf('.', StringComparison.Ordinal);
+                if (dot > 0) { rootField = rootField[..dot]; }
+                if (rootField is not ("id" or "createdAt" or "updatedAt") && wanted.Add(rootField)) { needsPostFilter = true; }
+            }
+        }
+        if (schema.Mode == CollectionMode.Schemaless)
+        {
+            wanted.Remove("id"); wanted.Remove("createdAt"); wanted.Remove("updatedAt");
+            return new ProjectedSelectPlan(CollectionMode.Schemaless, [], IncludeExtra: false, ExtraWhitelist: wanted, NeedsPostSelectFilter: needsPostFilter);
+        }
+        var typedFields = new List<FieldDefinition>(Math.Min(schema.Fields.Count, wanted.Count));
+        if (schema.Mode == CollectionMode.Schema)
+        {
+            for (var i = 0; i < schema.Fields.Count; i++) { if (wanted.Contains(schema.Fields[i].Name)) { typedFields.Add(schema.Fields[i]); } }
+            return new ProjectedSelectPlan(CollectionMode.Schema, typedFields, IncludeExtra: false, ExtraWhitelist: null, NeedsPostSelectFilter: needsPostFilter);
+        }
+        HashSet<string>? extraKeys = null;
+        if (compiled is not null)
+        {
+            foreach (var name in wanted)
+            {
+                if (name is "id" or "createdAt" or "updatedAt") { continue; }
+                if (compiled.FieldMap.TryGetValue(name, out var field)) { typedFields.Add(field); }
+                else { (extraKeys ??= new HashSet<string>(StringComparer.Ordinal)).Add(name); }
+            }
+        }
+        else
+        {
+            var matched = new HashSet<string>(StringComparer.Ordinal);
+            for (var i = 0; i < schema.Fields.Count; i++) { var field = schema.Fields[i]; if (wanted.Contains(field.Name)) { typedFields.Add(field); matched.Add(field.Name); } }
+            foreach (var name in wanted) { if (name is "id" or "createdAt" or "updatedAt" || matched.Contains(name)) { continue; } (extraKeys ??= new HashSet<string>(StringComparer.Ordinal)).Add(name); }
+        }
+        return new ProjectedSelectPlan(CollectionMode.Hybrid, typedFields, IncludeExtra: extraKeys is { Count: > 0 }, ExtraWhitelist: extraKeys, NeedsPostSelectFilter: needsPostFilter);
+    }
+
+    private static IReadOnlyList<StoredDocument> ProjectSelect(IReadOnlyList<StoredDocument> items, IReadOnlyList<string>? select, IReadOnlyList<IncludeSpec>? includes)
+    {
+        if (select is not { Count: > 0 }) { return items; }
+        var allowed = new HashSet<string>(select.Count + (includes?.Count ?? 0), StringComparer.Ordinal);
+        for (var i = 0; i < select.Count; i++) { allowed.Add(select[i]); }
+        if (includes is not null) { for (var i = 0; i < includes.Count; i++) { allowed.Add(IncludePropertyName(includes[i])); } }
+        var projected = new StoredDocument[items.Count];
+        for (var i = 0; i < items.Count; i++) { projected[i] = DocumentCodec.ApplySelect(items[i], allowed); }
+        return projected;
+    }
+
+    private static long ToInt64(object? value) => value switch
+    {
+        null => 0L,
+        long l => l,
+        _ => Convert.ToInt64(value, System.Globalization.CultureInfo.InvariantCulture),
+    };
+
+    private static bool TryReadSearchToken(string raw, ref int index, out ReadOnlySpan<char> token)
+    {
+        while (index < raw.Length && !char.IsLetterOrDigit(raw, index)) { index++; }
+        var start = index;
+        while (index < raw.Length && char.IsLetterOrDigit(raw, index))
+        {
+            index += char.IsHighSurrogate(raw[index]) ? 2 : 1;
+        }
+        token = raw.AsSpan(start, index - start);
+        return !token.IsEmpty;
+    }
+
+    private static bool TryBuildSafeFtsQueryUtf8(string raw, Span<byte> dest, out int written, out int tokens)
+    {
+        written = 0;
+        tokens = 0;
+        var i = 0;
+        var pos = 0;
+        var tokenCount = 0;
+        while (TryReadSearchToken(raw, ref i, out var token))
+        {
+            tokenCount++;
+            if (tokenCount > QueryLimits.MaxSearchTokens) { tokens = tokenCount; return true; }
+            if (tokenCount > 1)
+            {
+                if (dest.Length - pos < 6) { return false; }
+                " AND \""u8.CopyTo(dest.Slice(pos));
+                pos += 6;
+            }
+            else
+            {
+                if (dest.Length - pos < 1) { return false; }
+                dest[pos++] = (byte)'"';
+            }
+            var status = Utf8.FromUtf16(token, dest.Slice(pos), out _, out var bytesWritten, replaceInvalidSequences: true);
+            if (status != OperationStatus.Done) { return false; }
+            pos += bytesWritten;
+            if (dest.Length - pos < 2) { return false; }
+            dest[pos++] = (byte)'"';
+            dest[pos++] = (byte)'*';
+        }
+        written = pos;
+        tokens = tokenCount;
+        return true;
+    }
+
+    private static FtsQuery BuildSafeFtsQuery(string raw)
+    {
+        var i = 0;
+        if (!TryReadSearchToken(raw, ref i, out var first)) { return new FtsQuery(string.Empty, 0); }
+        if (!TryReadSearchToken(raw, ref i, out var token)) { return new FtsQuery(string.Concat("\"", first, "\"*"), 1); }
+        var sb = new StringBuilder(raw.Length + 16).Append('"').Append(first).Append("\"*");
+        var tokenCount = 1;
+        do { sb.Append(" AND \"").Append(token).Append("\"*"); tokenCount++; }
+        while (TryReadSearchToken(raw, ref i, out token));
+        return new FtsQuery(sb.ToString(), tokenCount);
     }
 }

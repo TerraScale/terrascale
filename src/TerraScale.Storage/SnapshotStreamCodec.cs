@@ -40,7 +40,7 @@ public readonly union DownloadSnapshotOutcome(DecompressedSnapshotInfo, Snapshot
 public sealed partial class SnapshotStreamCodec
 {
     public const int Level = 1;
-    private const int FullSnapshotLevel = 6;
+    public const int FullSnapshotLevel = 6;
 
     public const int MagicLength = 16;
 

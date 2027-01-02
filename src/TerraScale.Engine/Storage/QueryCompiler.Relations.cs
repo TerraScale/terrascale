@@ -45,12 +45,31 @@ internal static partial class QueryCompiler
             {
                 FieldPathError targetErr => new QueryCompileError($"Relation '{rel.Name}' targetField: {targetErr.Message}"),
                 FieldExpression targetExpr => CompileRelated(
-                    targetSchema, rel.TargetField, SideOf(schema, rel, targetSchema, subAlias, alias, localExpr.Sql, targetExpr.Sql), relationFilter, allCollections, parameters, counter, depth),
+                    schema,
+                    targetSchema,
+                    rel.TargetField,
+                    SideOf(
+                        schema,
+                        rel,
+                        targetSchema,
+                        subAlias,
+                        alias,
+                        WrapFieldExpression(localExpr.Sql, DeclaredType(schema, rel.LocalField), counter.Compiled),
+                        WrapFieldExpression(
+                            targetExpr.Sql,
+                            DeclaredType(targetSchema, rel.TargetField),
+                            string.Equals(rel.TargetCollection, schema.Name, StringComparison.Ordinal) ? counter.Compiled : null)),
+                    relationFilter,
+                    allCollections,
+                    parameters,
+                    counter,
+                    depth),
             },
         };
     }
 
     private static CompileFragmentOutcome CompileRelated(
+        CollectionDefinition source,
         CollectionDefinition target,
         string targetField,
         RelatedSide side,
@@ -70,12 +89,22 @@ internal static partial class QueryCompiler
         var unique = IsUnique(target, targetField);
         var ownIndex = !unique && FilterMayTakeOwnIndex(target, filter, targetField);
         var probe = counter.Probe;
+        var prevCompiled = counter.Compiled;
         counter.HasRelation = true;
         counter.Probe = NamesKey(target, filter) ? null : probe;
+        counter.Compiled = string.Equals(target.Name, source.Name, StringComparison.Ordinal) ? prevCompiled : null;
         counter.RelationDepth++;
-        var compiled = CompileNode(target, filter, allCollections, side.Alias, parameters, counter, depth + 1);
-        counter.RelationDepth--;
-        counter.Probe = probe;
+        CompileFragmentOutcome compiled;
+        try
+        {
+            compiled = CompileNode(target, filter, allCollections, side.Alias, parameters, counter, depth + 1);
+        }
+        finally
+        {
+            counter.RelationDepth--;
+            counter.Probe = probe;
+            counter.Compiled = prevCompiled;
+        }
         return compiled switch
         {
             CompiledSql sql when StartsAtRelated(side, sql.Sql, parameters, counter) => new CompiledSql($"({side.Local} IS NOT NULL AND {side.Local} IN ({RelatedKeys(side, side.Table, sql.Sql)}))"),
@@ -172,7 +201,14 @@ internal static partial class QueryCompiler
             && ((string.Equals(first, key, StringComparison.Ordinal) && exact.Contains(second))
                 || (string.Equals(second, key, StringComparison.Ordinal) && exact.Contains(first))));
 
-    public static bool WalksIndex(CollectionDefinition schema, string? field) => field is null or "createdAt" || HasKeyIndex(schema, field);
+    public static bool WalksIndex(CompiledCollection compiled, string? field) =>
+        WalksIndex(compiled.Schema, field, compiled.HasCreatedAtIndex);
+
+    public static bool WalksIndex(CollectionDefinition schema, string? field) =>
+        WalksIndex(schema, field, HasLeadingIndex(schema, ["createdAt"]));
+
+    public static bool WalksIndex(CollectionDefinition schema, string? field, bool hasCreatedAtIndex) =>
+        field is null || (field == "createdAt" ? hasCreatedAtIndex : HasKeyIndex(schema, field));
 
     private static bool NamesKey(CollectionDefinition schema, FilterNode node) => node.Op switch
     {
@@ -192,7 +228,7 @@ internal static partial class QueryCompiler
     };
 
     private static bool LeadsOtherIndex(CollectionDefinition schema, string field, string key) =>
-        field != "id" && !string.Equals(field, key, StringComparison.Ordinal) && (field == "createdAt" || HasKeyIndex(schema, field));
+        field != "id" && !string.Equals(field, key, StringComparison.Ordinal) && HasKeyIndex(schema, field);
 
     private static void AddExactFields(FilterNode node, HashSet<string> exact)
     {

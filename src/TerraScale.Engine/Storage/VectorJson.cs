@@ -131,8 +131,61 @@ internal static class VectorJson
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool IsWhitespace(byte b) => b is (byte)' ' or (byte)'\t' or (byte)'\n' or (byte)'\r';
 
-    public static bool TryParseUnit(ReadOnlySpan<byte> encoded, Span<double> scratch, out int count) =>
-        TryParse(encoded, scratch, out count, out var sumSq, out var maxAbs) && TryNormalize(scratch[..count], sumSq, maxAbs);
+    public static bool TryParseUnit(ReadOnlySpan<byte> encoded, Span<double> scratch, out double[]? unit)
+    {
+        if (PayloadCodec.IsBinaryVector(encoded))
+        {
+            if (PayloadCodec.TryDecodeVectorDoubles(encoded, out var decoded)
+                && decoded.Length <= scratch.Length
+                && TryNormalizeInPlace(decoded))
+            {
+                unit = decoded;
+                return true;
+            }
+
+            unit = null;
+            return false;
+        }
+
+        if (!TryParse(encoded, scratch, out var count, out var sumSq, out var maxAbs)
+            || !TryNormalize(scratch[..count], sumSq, maxAbs))
+        {
+            unit = null;
+            return false;
+        }
+
+        unit = scratch[..count].ToArray();
+        return true;
+    }
+
+    public static bool TryNormalizeInPlace(Span<double> values)
+    {
+        if (values.IsEmpty)
+        {
+            return false;
+        }
+
+        var sumSq = 0d;
+        var maxAbs = 0d;
+        for (var i = 0; i < values.Length; i++)
+        {
+            var v = values[i];
+            if (!double.IsFinite(v))
+            {
+                return false;
+            }
+
+            var abs = Math.Abs(v);
+            if (abs > maxAbs)
+            {
+                maxAbs = abs;
+            }
+
+            sumSq += v * v;
+        }
+
+        return TryNormalize(values, sumSq, maxAbs);
+    }
 
     private static bool TryParse(ReadOnlySpan<byte> encoded, Span<double> dest, out int count, out double sumSq, out double maxAbs)
     {

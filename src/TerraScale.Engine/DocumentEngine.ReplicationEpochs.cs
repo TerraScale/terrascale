@@ -223,7 +223,7 @@ public sealed partial class DocumentEngine
         if (IsDatabaseOpLogPersistenceEnabled(databaseKey))
         {
             if (HasLocalCommitListeners) { entries = new List<OpLogEntry>(1); }
-            var appended = OpLogWriter.AppendLocalSingleRaw(db, state, nodeId, Clock, in op, epoch, nowMs, nowUtf8, collectionUtf8, entries, out maxSeq, out maxHlc, cancellationToken);
+            var appended = OpLogWriter.AppendLocalSingleRaw(db, state, nodeId, Clock, in op, epoch, nowMs, nowUtf8, collectionUtf8, entries, out maxSeq, out maxHlc, cancellationToken, compressPayload: CompactStorageEnabled);
             if (appended is not int)
             {
                 SqliteRaw.RollbackQuietlyRaw(db, state);
@@ -282,7 +282,7 @@ public sealed partial class DocumentEngine
         if (IsDatabaseOpLogPersistenceEnabled(databaseKey))
         {
             if (HasLocalCommitListeners) { entries = new List<OpLogEntry>(ops.Count); }
-            var appended = OpLogWriter.AppendLocalBatchRaw(db, state, nodeId, Clock, ops, singleEpoch, epochs, nowMs, nowUtf8, singleCollectionUtf8, entries, out maxSeq, out maxHlc, cancellationToken);
+            var appended = OpLogWriter.AppendLocalBatchRaw(db, state, nodeId, Clock, ops, singleEpoch, epochs, nowMs, nowUtf8, singleCollectionUtf8, entries, out maxSeq, out maxHlc, cancellationToken, compressPayload: CompactStorageEnabled);
             if (appended is not int)
             {
                 SqliteRaw.RollbackQuietlyRaw(db, state);

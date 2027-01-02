@@ -29,6 +29,102 @@ internal static partial class SqliteAdapter
     private const string TruncateBusyTimeoutPragma = "PRAGMA busy_timeout = 1000;";
     private const string BoundedTruncateBusyTimeoutPragma = "PRAGMA busy_timeout = 50;";
     private const string RestoreDefaultBusyTimeoutPragma = "PRAGMA busy_timeout = 5000;";
+    public const int DefaultIncrementalVacuumPages = 512;
+
+    public static async ValueTask<long> IncrementalVacuumAsync(
+        SqliteConnection connection,
+        SqliteTransaction? transaction,
+        int pages,
+        CancellationToken cancellationToken)
+    {
+        if (transaction is not null || cancellationToken.IsCancellationRequested)
+        {
+            return 0;
+        }
+
+        try
+        {
+            using var modeCmd = connection.CreateCommand();
+            modeCmd.CommandText = "PRAGMA auto_vacuum;";
+            var modeResult = await modeCmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+            if (modeResult is not long mode || mode != 2L)
+            {
+                return 0;
+            }
+
+            using var beforeCmd = connection.CreateCommand();
+            beforeCmd.CommandText = "PRAGMA freelist_count;";
+            var beforeResult = await beforeCmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+            if (beforeResult is not long before || before <= 0)
+            {
+                return 0;
+            }
+
+            using var vacuumCmd = connection.CreateCommand();
+            vacuumCmd.CommandText = pages > 0
+                ? $"PRAGMA incremental_vacuum({pages});"
+                : "PRAGMA incremental_vacuum;";
+            await vacuumCmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+
+            using var afterCmd = connection.CreateCommand();
+            afterCmd.CommandText = "PRAGMA freelist_count;";
+            var afterResult = await afterCmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+            return afterResult is long after ? Math.Max(0, before - after) : 0;
+        }
+        catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException)
+        {
+            return 0;
+        }
+    }
+
+    public static long IncrementalVacuumRaw(sqlite3 db, int pages = DefaultIncrementalVacuumPages)
+    {
+        if (raw.sqlite3_get_autocommit(db) == 0)
+        {
+            return 0;
+        }
+
+        if (!TryQueryPragmaLongRaw(db, "PRAGMA auto_vacuum;", out var mode) || mode != 2L)
+        {
+            return 0;
+        }
+
+        if (!TryQueryPragmaLongRaw(db, "PRAGMA freelist_count;", out var before) || before <= 0)
+        {
+            return 0;
+        }
+
+        var sql = pages > 0 ? $"PRAGMA incremental_vacuum({pages});" : "PRAGMA incremental_vacuum;";
+        if (raw.sqlite3_exec(db, sql) != raw.SQLITE_OK)
+        {
+            return 0;
+        }
+
+        return TryQueryPragmaLongRaw(db, "PRAGMA freelist_count;", out var after)
+            ? Math.Max(0, before - after)
+            : 0;
+    }
+
+    private static bool TryQueryPragmaLongRaw(sqlite3 db, string sql, out long value)
+    {
+        value = 0;
+        if (raw.sqlite3_prepare_v2(db, sql, out var stmt) != raw.SQLITE_OK)
+        {
+            stmt?.Dispose();
+            return false;
+        }
+
+        using (stmt)
+        {
+            if (raw.sqlite3_step(stmt) != raw.SQLITE_ROW)
+            {
+                return false;
+            }
+
+            value = raw.sqlite3_column_int64(stmt, 0);
+            return true;
+        }
+    }
 
     public static async ValueTask<SqliteIntegrityOutcome> QuickCheckAsync(string path, CancellationToken cancellationToken)
     {

@@ -31,7 +31,7 @@ internal readonly partial struct QueueStore
             var pStmt = lease.StmtPtr;
             BindUtf8Static(stmt, pStmt, 1, queueUtf8);
             if (TryEncodeAscii(id, idBuf, out var idUtf8)) { BindUtf8Static(stmt, pStmt, 2, idUtf8); } else { BindText(stmt, pStmt, 2, id); }
-            BindUtf8(stmt, pStmt, 3, bodyUtf8.IsEmpty ? "null"u8 : bodyUtf8);
+            BindBody(stmt, pStmt, 3, queueUtf8, bodyUtf8.IsEmpty ? "null"u8 : bodyUtf8);
             BindInt64(stmt, pStmt, 4, created);
             BindInt64(stmt, pStmt, 5, due);
             if (lane is not null) { BindText(stmt, pStmt, 6, lane); } else { BindNull(stmt, pStmt, 6); }
@@ -158,8 +158,13 @@ internal readonly partial struct QueueStore
             if (m.Attempts < 0) { return Invalid("Message attempts must be non-negative."); }
             var bodyUtf8 = m.BodyUtf8Span();
             if (bodyUtf8.Length > MaxBodyBytes) { return Invalid("Message body must be at most 256 KiB."); }
-            if (m.Group is { Length: > MaxScopedLength }) { return Invalid("Message group must be at most 257 characters."); }
-            if (!TryReadImportedLabels(m, out var labels)) { return Invalid("Message extra fields tenant, attempt_limit, traceparent or guest_key are invalid."); }
+            if (m.Group is not null && !IsValidScopedValue(m.Group, _compactStorage))
+            {
+                return Invalid(_compactStorage
+                    ? "Message group must be at most 257 characters, or a valid compact tenant-scoped value up to 262 characters."
+                    : "Message group must be at most 257 characters.");
+            }
+            if (!TryReadImportedLabels(m, _compactStorage, out var labels)) { return Invalid("Message extra fields tenant, attempt_limit, traceparent or guest_key are invalid."); }
             if (m.ExtraFields is { Count: > 0 } extraFields
                 && extraFields.TryGetValue("tenant", out var tenantVal)
                 && tenantVal.ValueKind == JsonValueKind.String
@@ -225,7 +230,7 @@ internal readonly partial struct QueueStore
                     var dueMs = m.DueAt.ToUnixTimeMilliseconds();
                     if (m.State == "waiting" && dueMs > _now) { dueMs = _now; }
                     var body = m.Body.ValueKind != JsonValueKind.Undefined ? m.Body : ParseBody(m.BodyUtf8Span());
-                    _ = TryReadImportedLabels(m, out var labels);
+                    _ = TryReadImportedLabels(m, _compactStorage, out var labels);
                     insertChanges.Add(new Change(
                         m.Id,
                         dueMs,
@@ -289,7 +294,12 @@ internal readonly partial struct QueueStore
         {
             var k = batch.DedupKeys[i];
             if (!ValidName(k.Queue)) { return Invalid("Use a queue name of 1–96 letters, digits, underscores, colons or hyphens."); }
-            if (string.IsNullOrEmpty(k.Key) || k.Key.Length > MaxScopedLength) { return Invalid("Deduplication key must be 1–257 characters."); }
+            if (string.IsNullOrEmpty(k.Key) || !IsValidScopedValue(k.Key, _compactStorage))
+            {
+                return Invalid(_compactStorage
+                    ? "Deduplication key must be 1–257 characters, or a valid compact tenant-scoped value up to 262 characters."
+                    : "Deduplication key must be 1–257 characters.");
+            }
             if (!Identifiers.IsValidDocumentId(k.MessageId)) { return Invalid("Invalid message id."); }
             var expiresMs = k.ExpiresAt.ToUnixTimeMilliseconds();
             if (expiresMs <= _now)
@@ -339,17 +349,39 @@ internal readonly partial struct QueueStore
         return new QueueImportResult(queuesCount, messagesImported, messagesSkipped, dedupImported, dedupSkipped);
     }
 
-    private const int MaxScopedLength = 257;
+    private const int MaxLegacyScopedLength = 257;
+    private const int MaxCompactScopedLength = 262;
+    private const int MaxTenantLength = 128;
+    private const int MaxScopePartLength = 128;
+
+    private static bool IsValidScopedValue(string value, bool allowCompact) =>
+        value.Length <= MaxLegacyScopedLength
+        || (allowCompact && value.Length <= MaxCompactScopedLength && IsCompactScopedValue(value));
+
+    private static bool IsCompactScopedValue(string value)
+    {
+        if (value.Length == 0 || value[0] != CompactScopePrefix) { return false; }
+        var colon = value.IndexOf(':', 1);
+        if (colon <= 1
+            || !int.TryParse(value.AsSpan(1, colon - 1), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var tenantLen)
+            || tenantLen is < 1 or > MaxTenantLength)
+        {
+            return false;
+        }
+        var sep = colon + 1 + tenantLen;
+        return sep < value.Length && value[sep] == '|' && (value.Length - sep - 1) <= MaxScopePartLength;
+    }
 
     private readonly record struct ImportedLabels(string? Tenant, int? AttemptLimit, string? Traceparent, string? GuestKey);
 
-    private static bool TryReadImportedLabels(QueueImportMessage message, out ImportedLabels labels)
+    private static bool TryReadImportedLabels(QueueImportMessage message, bool allowCompact, out ImportedLabels labels)
     {
         labels = default;
         if (message.ExtraFields is not { Count: > 0 } fields) { return true; }
-        if (!TryReadLabel(fields, "tenant", 128, out var tenant)
+        if (!TryReadLabel(fields, "tenant", MaxTenantLength, out var tenant)
             || !TryReadLabel(fields, "traceparent", 256, out var traceparent)
-            || !TryReadLabel(fields, "guest_key", MaxScopedLength, out var guestKey))
+            || !TryReadLabel(fields, "guest_key", allowCompact ? MaxCompactScopedLength : MaxLegacyScopedLength, out var guestKey)
+            || (guestKey is not null && !IsValidScopedValue(guestKey, allowCompact)))
         {
             return false;
         }

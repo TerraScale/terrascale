@@ -14,8 +14,6 @@ public sealed partial class DocumentEngine
 
     private static readonly string SearchTokensExceededMessage = $"Search query may contain at most {QueryLimits.MaxSearchTokens} terms.";
 
-    private readonly record struct FtsQuery(string Expression, int Tokens);
-
     private ValueTask<QueryDocumentsOutcome> SearchCoreAsync(
         string databaseKey, string collectionName, SearchRequest request, CancellationToken cancellationToken = default)
     {
@@ -44,8 +42,8 @@ public sealed partial class DocumentEngine
                         if (rawHotFast.Slot.Catalog is { } fastCatalog)
                         {
                             if (!fastCatalog.TryGetCollection(collectionName, out var fastCompiled)) { return ValueTask.FromResult<QueryDocumentsOutcome>(new CollectionNotFound(collectionName)); }
-                            if (ftsLen == 0 || !fastCompiled.HasSearchableFields) { return ValueTask.FromResult<QueryDocumentsOutcome>(new QueryResponse([], request.IncludeTotal ? 0 : -1, request.Limit, request.Offset)); }
-                            if (BeginFastDeadline(rawHotFast.Handle, rawHotFast.State, SqliteAdapter.ReadCommandTimeout, cancellationToken))
+                            if (!fastCompiled.CanSearch || ftsLen == 0) { return ValueTask.FromResult<QueryDocumentsOutcome>(new QueryResponse([], request.IncludeTotal ? 0 : -1, request.Limit, request.Offset)); }
+                            if (fastCompiled.HasFtsTable && BeginFastDeadline(rawHotFast.Handle, rawHotFast.State, SqliteAdapter.ReadCommandTimeout, cancellationToken))
                             {
                                 var ended = false;
                                 try
@@ -74,23 +72,39 @@ public sealed partial class DocumentEngine
             {
                 using (rawHot)
                 {
-                    if (rawHot.Slot.Catalog is { } fastCatalog && BeginFastDeadline(rawHot.Handle, rawHot.State, SqliteAdapter.ReadCommandTimeout, cancellationToken))
+                    if (rawHot.Slot.Catalog is { } fastCatalog)
                     {
-                        var ended = false;
-                        try
+                        if (!fastCatalog.TryGetCollection(collectionName, out var fastCompiled)) { return ValueTask.FromResult<QueryDocumentsOutcome>(new CollectionNotFound(collectionName)); }
+                        if ((fastCompiled.HasFtsTable || !fastCompiled.CanSearch || ftsQuery.Expression.Length == 0)
+                            && BeginFastDeadline(rawHot.Handle, rawHot.State, SqliteAdapter.ReadCommandTimeout, cancellationToken))
                         {
-                            var result = ExecuteSearchHotSync(rawHot.Handle, rawHot.State, fastCatalog, collectionName, request, ftsQuery.Expression);
-                            ended = true;
-                            if (EndFastDeadline(rawHot.State)) { return ValueTask.FromResult<QueryDocumentsOutcome>(StorageFailure.TimedOut(SqliteAdapter.ReadCommandTimeout)); }
-                            if (result is StorageFailure && cancellationToken.IsCancellationRequested) { return ValueTask.FromCanceled<QueryDocumentsOutcome>(cancellationToken); }
-                            return ValueTask.FromResult(result);
+                            var ended = false;
+                            try
+                            {
+                                var result = ExecuteSearchHotSync(rawHot.Handle, rawHot.State, fastCatalog, collectionName, request, ftsQuery.Expression);
+                                ended = true;
+                                if (EndFastDeadline(rawHot.State)) { return ValueTask.FromResult<QueryDocumentsOutcome>(StorageFailure.TimedOut(SqliteAdapter.ReadCommandTimeout)); }
+                                if (result is StorageFailure && cancellationToken.IsCancellationRequested) { return ValueTask.FromCanceled<QueryDocumentsOutcome>(cancellationToken); }
+                                return ValueTask.FromResult(result);
+                            }
+                            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { return ValueTask.FromCanceled<QueryDocumentsOutcome>(cancellationToken); }
+                            finally { if (!ended) { _ = EndFastDeadline(rawHot.State); } }
                         }
-                        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { return ValueTask.FromCanceled<QueryDocumentsOutcome>(cancellationToken); }
-                        finally { if (!ended) { _ = EndFastDeadline(rawHot.State); } }
                     }
                 }
             }
-            if (singleStatement && TryRentHotConnection(databaseKey, out var hot)) { return SearchWithHotAsync(hot, databaseKey, collectionName, request, ftsQuery.Expression, cancellationToken); }
+            if (singleStatement && TryRentHotConnection(databaseKey, out var hot))
+            {
+                if (hot.Slot.Catalog is { } hotCatalog && hotCatalog.TryGetCollection(collectionName, out var hotCompiled)
+                    && hotCompiled.CanSearch && !hotCompiled.HasFtsTable && ftsQuery.Expression.Length > 0)
+                {
+                    hot.Dispose();
+                }
+                else
+                {
+                    return SearchWithHotAsync(hot, databaseKey, collectionName, request, ftsQuery.Expression, cancellationToken);
+                }
+            }
         }
 
         return SearchSlowAsync(databaseKey, collectionName, request, ftsQuery.Expression, singleStatement, vectorHits: null, cancellationToken);
@@ -117,15 +131,16 @@ public sealed partial class DocumentEngine
                     if (rawHot.Slot.Catalog is { } fastCatalog)
                     {
                         if (!fastCatalog.TryGetCollection(collectionName, out var fastCompiled)) { return ValueTask.FromResult<DirectJsonReadOutcome>(new CollectionNotFound(collectionName)); }
-                        if (ftsLen == 0 || !fastCompiled.HasSearchableFields)
+                        if (!fastCompiled.CanSearch || ftsLen == 0)
                         {
-                            if (request.Where is not null && QueryCompiler.CompileWhere(fastCompiled.Schema, request.Where, fastCatalog.Schemas, "t0") is QueryCompileError whereErr)
+                            if (request.Where is not null && QueryCompiler.CompileWhere(fastCompiled.Schema, request.Where, fastCatalog.Schemas, "t0", compiled: fastCompiled) is QueryCompileError whereErr)
                             {
                                 return ValueTask.FromResult<DirectJsonReadOutcome>(new EngineValidationFailure(whereErr.Message));
                             }
                             return ValueTask.FromResult(WriteQueryResponseDirectOutcome(destination, new QueryResponse([], request.IncludeTotal ? 0 : -1, request.Limit, request.Offset)));
                         }
-                        if (fastCompiled.Schema.Mode != CollectionMode.Schemaless
+                        if (fastCompiled.HasFtsTable
+                            && fastCompiled.Schema.Mode != CollectionMode.Schemaless
                             && fastCompiled.Schema.Fields.Count > 0
                             && BeginFastDeadline(rawHot.Handle, rawHot.State, SqliteAdapter.ReadCommandTimeout, cancellationToken))
                         {
@@ -239,7 +254,7 @@ public sealed partial class DocumentEngine
     private static DirectJsonReadOutcome WriteSearchWithWhereFastJsonSync(
         sqlite3 db, RawHandleState? state, CompiledSchemaCatalog catalog, CompiledCollection compiled, string ftsQuery, SearchRequest request, IBufferWriter<byte> destination)
     {
-        var whereOutcome = QueryCompiler.CompileWhere(compiled.Schema, request.Where, catalog.Schemas, "t0");
+        var whereOutcome = QueryCompiler.CompileWhere(compiled.Schema, request.Where, catalog.Schemas, "t0", compiled: compiled);
         if (whereOutcome is QueryCompileError error) { return new EngineValidationFailure(error.Message); }
         var where = whereOutcome switch { CompiledWhere w => w, QueryCompileError => default };
         var plan = new SearchPlan(compiled.Schema, compiled, ftsQuery, where);
@@ -363,19 +378,26 @@ public sealed partial class DocumentEngine
     private async ValueTask<QueryDocumentsOutcome> SearchWithHotAsync(
         HotConnLease hot, string databaseKey, string collectionName, SearchRequest request, string ftsQuery, CancellationToken cancellationToken)
     {
+        SearchAttemptOutcome attempt;
         using (hot)
         {
-            return await WithinDeadlineAsync<QueryDocumentsOutcome>(
+            attempt = await WithinDeadlineAsync<SearchAttemptOutcome>(
                 hot.Connection, SqliteAdapter.ReadCommandTimeout,
-                token => LoadAndSearchAsync(databaseKey, new ReadScope(hot.Connection, null, token), collectionName, request, ftsQuery, vectorHits: null, token),
-                static budget => StorageFailure.TimedOut(budget), cancellationToken).ConfigureAwait(false);
+                token => LoadAndSearchAttemptAsync(databaseKey, new ReadScope(hot.Connection, null, token), collectionName, request, ftsQuery, vectorHits: null, token),
+                static budget => (QueryDocumentsOutcome)StorageFailure.TimedOut(budget), cancellationToken).ConfigureAwait(false);
         }
+
+        return attempt switch
+        {
+            QueryDocumentsOutcome outcome => outcome,
+            NeedsFtsMaterialization => await MaterializeAndSearchAsync(databaseKey, collectionName, request, ftsQuery, singleStatement: true, vectorHits: null, cancellationToken).ConfigureAwait(false),
+        };
     }
 
     private async ValueTask<QueryDocumentsOutcome> SearchSlowAsync(
-        string databaseKey, string collectionName, SearchRequest request, string ftsQuery, bool singleStatement, IReadOnlyList<VectorSearchHit>? vectorHits, CancellationToken cancellationToken)
+        string databaseKey, string collectionName, SearchRequest request, string ftsQuery, bool singleStatement, IReadOnlyList<VectorSearchHit>? vectorHits, CancellationToken cancellationToken, bool allowMaterialize = true)
     {
-        if (!IsPlatformDatabaseKey(databaseKey) && !_hot.IsHot(databaseKey)
+        if (allowMaterialize && !IsPlatformDatabaseKey(databaseKey) && !_hot.IsHot(databaseKey)
             && await TryReadColdAsync(databaseKey, new ColdReadRequest(collectionName, new ColdTextSearch(request, ftsQuery, vectorHits), SmallSnapshotOnly: true), cancellationToken).ConfigureAwait(false)
                 is { } cold && cold is QueryDocumentsOutcome result)
         {
@@ -383,15 +405,21 @@ public sealed partial class DocumentEngine
         }
 
         var openOutcome = await OpenHotExistingAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-        return openOutcome switch
+        SearchAttemptOutcome attempt = openOutcome switch
         {
-            HotConnectionScope connScope when singleStatement => await RunSingleReadAsync<QueryDocumentsOutcome>(
-                connScope, scope => LoadAndSearchAsync(databaseKey, scope, collectionName, request, ftsQuery, vectorHits, scope.Token), static failure => failure, useDeadline: true, cancellationToken).ConfigureAwait(false),
-            HotConnectionScope connScope => await RunReadAsync<QueryDocumentsOutcome>(
-                connScope, scope => LoadAndSearchAsync(databaseKey, scope, collectionName, request, ftsQuery, vectorHits, scope.Token), static failure => failure, cancellationToken).ConfigureAwait(false),
-            DatabaseAbsent => new QueryResponse([], request.IncludeTotal && request.Vector is null ? 0 : -1, request.Limit, request.Offset),
-            SqliteBusy b => StorageFailure.Busy(b.Detail),
-            SqliteStorageFailure f => new StorageFailure(f.Detail),
+            HotConnectionScope connScope when singleStatement => await RunSingleReadAsync<SearchAttemptOutcome>(
+                connScope, scope => LoadAndSearchAttemptAsync(databaseKey, scope, collectionName, request, ftsQuery, vectorHits, scope.Token), static failure => (QueryDocumentsOutcome)failure, useDeadline: true, cancellationToken).ConfigureAwait(false),
+            HotConnectionScope connScope => await RunReadAsync<SearchAttemptOutcome>(
+                connScope, scope => LoadAndSearchAttemptAsync(databaseKey, scope, collectionName, request, ftsQuery, vectorHits, scope.Token), static failure => (QueryDocumentsOutcome)failure, cancellationToken).ConfigureAwait(false),
+            DatabaseAbsent => (QueryDocumentsOutcome)new QueryResponse([], request.IncludeTotal && request.Vector is null ? 0 : -1, request.Limit, request.Offset),
+            SqliteBusy b => (QueryDocumentsOutcome)StorageFailure.Busy(b.Detail),
+            SqliteStorageFailure f => (QueryDocumentsOutcome)new StorageFailure(f.Detail),
+        };
+        return attempt switch
+        {
+            QueryDocumentsOutcome outcome => outcome,
+            NeedsFtsMaterialization when allowMaterialize => await MaterializeAndSearchAsync(databaseKey, collectionName, request, ftsQuery, singleStatement, vectorHits, cancellationToken).ConfigureAwait(false),
+            NeedsFtsMaterialization => new StorageFailure($"Search index for collection '{collectionName}' could not be materialized."),
         };
     }
 
@@ -399,9 +427,9 @@ public sealed partial class DocumentEngine
         sqlite3 db, RawHandleState state, CompiledSchemaCatalog catalog, string collectionName, SearchRequest request, string ftsQuery)
     {
         if (!catalog.TryGetCollection(collectionName, out var compiled)) { return new CollectionNotFound(collectionName); }
-        if (ftsQuery.Length == 0 || !compiled.HasSearchableFields)
+        if (!compiled.CanSearch || ftsQuery.Length == 0)
         {
-            if (request.Where is not null && QueryCompiler.CompileWhere(compiled.Schema, request.Where, catalog.Schemas, "t0") is QueryCompileError whereErr)
+            if (request.Where is not null && QueryCompiler.CompileWhere(compiled.Schema, request.Where, catalog.Schemas, "t0", compiled: compiled) is QueryCompileError whereErr)
             {
                 return new EngineValidationFailure(whereErr.Message);
             }
@@ -413,7 +441,7 @@ public sealed partial class DocumentEngine
         }
 
         var schema = compiled.Schema;
-        var whereOutcome = QueryCompiler.CompileWhere(schema, request.Where, catalog.Schemas, "t0");
+        var whereOutcome = QueryCompiler.CompileWhere(schema, request.Where, catalog.Schemas, "t0", compiled: compiled);
         if (whereOutcome is QueryCompileError error) { return new EngineValidationFailure(error.Message); }
         var where = whereOutcome switch { CompiledWhere w => w, QueryCompileError => default };
         var plan = new SearchPlan(schema, compiled, ftsQuery, request.Where is null ? null : where);
@@ -526,38 +554,85 @@ public sealed partial class DocumentEngine
         return ValidateSelect(request.Select) ?? ValidateIncludes(request.Include) ?? ValidateScoredSearch(request);
     }
 
-    private async ValueTask<QueryDocumentsOutcome> LoadAndSearchAsync(
+    private async ValueTask<SearchAttemptOutcome> LoadAndSearchAttemptAsync(
         string databaseKey, ReadScope scope, string collectionName, SearchRequest request, string ftsQuery, IReadOnlyList<VectorSearchHit>? vectorHits, CancellationToken cancellationToken)
     {
         var loaded = await LoadCatalogAsync(databaseKey, scope.Conn, scope.Tx, cancellationToken).ConfigureAwait(false);
         return loaded switch
         {
-            StorageFailure f => f,
-            CompiledSchemaCatalog catalog => await ExecuteSearchCatalogAsync(scope, collectionName, request, ftsQuery, catalog, vectorHits, cancellationToken).ConfigureAwait(false),
+            StorageFailure f => (QueryDocumentsOutcome)f,
+            CompiledSchemaCatalog catalog when catalog.TryGetCollection(collectionName, out var compiled) =>
+                await ExecuteSearchAttemptAsync(scope, collectionName, request, ftsQuery, catalog.Schemas, compiled, catalog, vectorHits, cancellationToken).ConfigureAwait(false),
+            CompiledSchemaCatalog => (QueryDocumentsOutcome)new CollectionNotFound(collectionName),
         };
     }
 
-    private static ValueTask<QueryDocumentsOutcome> ExecuteSearchCatalogAsync(
-        ReadScope scope, string collectionName, SearchRequest request, string ftsQuery, CompiledSchemaCatalog catalog, IReadOnlyList<VectorSearchHit>? vectorHits, CancellationToken cancellationToken) =>
-        !catalog.TryGetCollection(collectionName, out var compiled)
-            ? ValueTask.FromResult<QueryDocumentsOutcome>(new CollectionNotFound(collectionName))
-            : ExecuteSearchCoreAsync(scope, collectionName, request, ftsQuery, catalog.Schemas, compiled, catalog, vectorHits, cancellationToken);
+    private static async ValueTask<QueryDocumentsOutcome> ExecuteSearchCatalogAsync(
+        ReadScope scope, string collectionName, SearchRequest request, string ftsQuery, CompiledSchemaCatalog catalog, IReadOnlyList<VectorSearchHit>? vectorHits, CancellationToken cancellationToken)
+    {
+        if (!catalog.TryGetCollection(collectionName, out var compiled))
+        {
+            return new CollectionNotFound(collectionName);
+        }
 
-    private static ValueTask<QueryDocumentsOutcome> ExecuteSearchAsync(
-        ReadScope scope, string collectionName, SearchRequest request, string ftsQuery, Dictionary<string, CollectionDefinition> schemas, CancellationToken cancellationToken) =>
-        ExecuteSearchCoreAsync(scope, collectionName, request, ftsQuery, schemas, compiled: null, catalog: null, vectorHits: null, cancellationToken);
+        var attempt = await ExecuteSearchAttemptAsync(scope, collectionName, request, ftsQuery, catalog.Schemas, compiled, catalog, vectorHits, cancellationToken).ConfigureAwait(false);
+        return attempt switch
+        {
+            QueryDocumentsOutcome outcome => outcome,
+            NeedsFtsMaterialization => new StorageFailure("Search index requires materialization."),
+        };
+    }
 
-    private static async ValueTask<QueryDocumentsOutcome> ExecuteSearchCoreAsync(
+    private static async ValueTask<SearchAttemptOutcome> ExecuteSearchAttemptAsync(
         ReadScope scope, string collectionName, SearchRequest request, string ftsQuery,
         Dictionary<string, CollectionDefinition> schemas, CompiledCollection? compiled, CompiledSchemaCatalog? catalog, IReadOnlyList<VectorSearchHit>? vectorHits, CancellationToken cancellationToken)
     {
         CollectionDefinition schema;
         if (compiled is not null) { schema = compiled.Schema; }
-        else if (!schemas.TryGetValue(collectionName, out schema!)) { return new CollectionNotFound(collectionName); }
+        else if (!schemas.TryGetValue(collectionName, out schema!)) { return (QueryDocumentsOutcome)new CollectionNotFound(collectionName); }
 
-        if (request.IsScored) { return await ExecuteScoredSearchAsync(scope, request, schemas, schema, compiled, catalog, vectorHits, cancellationToken).ConfigureAwait(false); }
+        var canSearch = compiled?.CanSearch ?? CompiledCollection.CanSearchSchema(schema);
+        var hasFtsTable = compiled?.HasFtsTable ?? true;
 
-        if (ftsQuery.Length == 0 || !(compiled?.HasSearchableFields ?? FtsIndex.HasSearchableFields(schema))) { return request.Where is not null && QueryCompiler.CompileWhere(schema, request.Where, schemas, "t0") is QueryCompileError whereErr ? new EngineValidationFailure(whereErr.Message) : new QueryResponse([], request.IncludeTotal ? 0 : -1, request.Limit, request.Offset); }
+        if (request.IsScored)
+        {
+            if (request.Where is not null && QueryCompiler.CompileWhere(schema, request.Where, schemas, "t0", compiled: compiled) is QueryCompileError scoredWhereErr)
+            {
+                return (QueryDocumentsOutcome)new EngineValidationFailure(scoredWhereErr.Message);
+            }
+
+            if (!canSearch && vectorHits is null)
+            {
+                return (QueryDocumentsOutcome)new QueryResponse([], request.IncludeTotal ? 0 : -1, request.Limit, request.Offset);
+            }
+
+            if (canSearch && !hasFtsTable && SearchWords(request).Count > 0)
+            {
+                return new NeedsFtsMaterialization();
+            }
+
+            return await ExecuteScoredSearchAsync(scope, request, schemas, schema, compiled, catalog, vectorHits, skipTextFts: !canSearch || !hasFtsTable, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (!canSearch || ftsQuery.Length == 0)
+        {
+            if (request.Where is not null && QueryCompiler.CompileWhere(schema, request.Where, schemas, "t0", compiled: compiled) is QueryCompileError whereErr)
+            {
+                return (QueryDocumentsOutcome)new EngineValidationFailure(whereErr.Message);
+            }
+
+            return (QueryDocumentsOutcome)new QueryResponse([], request.IncludeTotal ? 0 : -1, request.Limit, request.Offset);
+        }
+
+        if (!hasFtsTable)
+        {
+            if (request.Where is not null && QueryCompiler.CompileWhere(schema, request.Where, schemas, "t0", compiled: compiled) is QueryCompileError whereErr)
+            {
+                return (QueryDocumentsOutcome)new EngineValidationFailure(whereErr.Message);
+            }
+
+            return new NeedsFtsMaterialization();
+        }
 
         if (compiled is not null && request.Where is null
             && request.Select is not { Count: > 0 } && request.Include is not { Count: > 0 })
@@ -567,10 +642,10 @@ public sealed partial class DocumentEngine
             return ExecuteSearchNoWhereFastSync(db, SqliteAdapter.GetPooledHandleState(db), compiled, ftsQuery, request.Limit, request.Offset, request.IncludeTotal, manageTx: false);
         }
 
-        var whereOutcome = QueryCompiler.CompileWhere(schema, request.Where, schemas, "t0");
+        var whereOutcome = QueryCompiler.CompileWhere(schema, request.Where, schemas, "t0", compiled: compiled);
         return whereOutcome switch
         {
-            QueryCompileError error => new EngineValidationFailure(error.Message),
+            QueryCompileError error => (QueryDocumentsOutcome)new EngineValidationFailure(error.Message),
             CompiledWhere where => await FetchSearchRowsAsync(scope, new SearchPlan(schema, compiled, ftsQuery, request.Where is null ? null : where), request, schemas, catalog, cancellationToken).ConfigureAwait(false),
         };
     }
@@ -665,129 +740,4 @@ public sealed partial class DocumentEngine
         var items = alreadyProjected ? rows : ProjectSelect(rows, request.Select, request.Include);
         return new QueryResponse(items, total, request.Limit, request.Offset);
     }
-
-    private static bool TryReadSearchToken(string raw, ref int index, out ReadOnlySpan<char> token)
-    {
-        while (index < raw.Length && !char.IsLetterOrDigit(raw, index)) { index++; }
-        var start = index;
-        while (index < raw.Length && char.IsLetterOrDigit(raw, index))
-        {
-            index += char.IsHighSurrogate(raw[index]) ? 2 : 1;
-        }
-        token = raw.AsSpan(start, index - start);
-        return !token.IsEmpty;
-    }
-
-    private static bool TryBuildSafeFtsQueryUtf8(string raw, Span<byte> dest, out int written, out int tokens)
-    {
-        written = 0;
-        tokens = 0;
-        var i = 0;
-        var pos = 0;
-        var tokenCount = 0;
-        while (TryReadSearchToken(raw, ref i, out var token))
-        {
-            tokenCount++;
-            if (tokenCount > QueryLimits.MaxSearchTokens) { tokens = tokenCount; return true; }
-            if (tokenCount > 1)
-            {
-                if (dest.Length - pos < 6) { return false; }
-                " AND \""u8.CopyTo(dest.Slice(pos));
-                pos += 6;
-            }
-            else
-            {
-                if (dest.Length - pos < 1) { return false; }
-                dest[pos++] = (byte)'"';
-            }
-            var status = Utf8.FromUtf16(token, dest.Slice(pos), out _, out var bytesWritten, replaceInvalidSequences: true);
-            if (status != OperationStatus.Done) { return false; }
-            pos += bytesWritten;
-            if (dest.Length - pos < 2) { return false; }
-            dest[pos++] = (byte)'"';
-            dest[pos++] = (byte)'*';
-        }
-        written = pos;
-        tokens = tokenCount;
-        return true;
-    }
-
-    private static FtsQuery BuildSafeFtsQuery(string raw)
-    {
-        var i = 0;
-        if (!TryReadSearchToken(raw, ref i, out var first)) { return new FtsQuery(string.Empty, 0); }
-        if (!TryReadSearchToken(raw, ref i, out var token)) { return new FtsQuery(string.Concat("\"", first, "\"*"), 1); }
-        var sb = new StringBuilder(raw.Length + 16).Append('"').Append(first).Append("\"*");
-        var tokenCount = 1;
-        do { sb.Append(" AND \"").Append(token).Append("\"*"); tokenCount++; }
-        while (TryReadSearchToken(raw, ref i, out token));
-        return new FtsQuery(sb.ToString(), tokenCount);
-    }
-
-    internal static ProjectedSelectPlan? ResolveProjection(
-        CompiledCollection? compiled, CollectionDefinition schema, IReadOnlyList<string>? select,
-        IReadOnlyList<IncludeSpec>? includes, Dictionary<string, CollectionDefinition>? schemas)
-    {
-        if (select is not { Count: > 0 }) { return null; }
-        var wanted = new HashSet<string>(select, StringComparer.Ordinal);
-        var needsPostFilter = false;
-        if (includes is { Count: > 0 })
-        {
-            if (schemas is null) { return null; }
-            for (var i = 0; i < includes.Count; i++)
-            {
-                if (QueryCompiler.ResolveRelation(schema, includes[i].Relation, schemas) is not ResolvedRelation rel) { return null; }
-                var rootField = rel.LocalField;
-                var dot = rootField.IndexOf('.', StringComparison.Ordinal);
-                if (dot > 0) { rootField = rootField[..dot]; }
-                if (rootField is not ("id" or "createdAt" or "updatedAt") && wanted.Add(rootField)) { needsPostFilter = true; }
-            }
-        }
-        if (schema.Mode == CollectionMode.Schemaless)
-        {
-            wanted.Remove("id"); wanted.Remove("createdAt"); wanted.Remove("updatedAt");
-            return new ProjectedSelectPlan(CollectionMode.Schemaless, [], IncludeExtra: false, ExtraWhitelist: wanted, NeedsPostSelectFilter: needsPostFilter);
-        }
-        var typedFields = new List<FieldDefinition>(Math.Min(schema.Fields.Count, wanted.Count));
-        if (schema.Mode == CollectionMode.Schema)
-        {
-            for (var i = 0; i < schema.Fields.Count; i++) { if (wanted.Contains(schema.Fields[i].Name)) { typedFields.Add(schema.Fields[i]); } }
-            return new ProjectedSelectPlan(CollectionMode.Schema, typedFields, IncludeExtra: false, ExtraWhitelist: null, NeedsPostSelectFilter: needsPostFilter);
-        }
-        HashSet<string>? extraKeys = null;
-        if (compiled is not null)
-        {
-            foreach (var name in wanted)
-            {
-                if (name is "id" or "createdAt" or "updatedAt") { continue; }
-                if (compiled.FieldMap.TryGetValue(name, out var field)) { typedFields.Add(field); }
-                else { (extraKeys ??= new HashSet<string>(StringComparer.Ordinal)).Add(name); }
-            }
-        }
-        else
-        {
-            var matched = new HashSet<string>(StringComparer.Ordinal);
-            for (var i = 0; i < schema.Fields.Count; i++) { var field = schema.Fields[i]; if (wanted.Contains(field.Name)) { typedFields.Add(field); matched.Add(field.Name); } }
-            foreach (var name in wanted) { if (name is "id" or "createdAt" or "updatedAt" || matched.Contains(name)) { continue; } (extraKeys ??= new HashSet<string>(StringComparer.Ordinal)).Add(name); }
-        }
-        return new ProjectedSelectPlan(CollectionMode.Hybrid, typedFields, IncludeExtra: extraKeys is { Count: > 0 }, ExtraWhitelist: extraKeys, NeedsPostSelectFilter: needsPostFilter);
-    }
-
-    private static IReadOnlyList<StoredDocument> ProjectSelect(IReadOnlyList<StoredDocument> items, IReadOnlyList<string>? select, IReadOnlyList<IncludeSpec>? includes)
-    {
-        if (select is not { Count: > 0 }) { return items; }
-        var allowed = new HashSet<string>(select.Count + (includes?.Count ?? 0), StringComparer.Ordinal);
-        for (var i = 0; i < select.Count; i++) { allowed.Add(select[i]); }
-        if (includes is not null) { for (var i = 0; i < includes.Count; i++) { allowed.Add(IncludePropertyName(includes[i])); } }
-        var projected = new StoredDocument[items.Count];
-        for (var i = 0; i < items.Count; i++) { projected[i] = DocumentCodec.ApplySelect(items[i], allowed); }
-        return projected;
-    }
-
-    private static long ToInt64(object? value) => value switch
-    {
-        null => 0L,
-        long l => l,
-        _ => Convert.ToInt64(value, System.Globalization.CultureInfo.InvariantCulture),
-    };
 }

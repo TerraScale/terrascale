@@ -114,6 +114,7 @@ public sealed partial class DocumentEngine
 
             try
             {
+                EnsureDictionariesLoadedRaw(db, databaseKey);
                 DatabaseExportOutcome outcome = queuesOnly ? new DatabaseExported(0, null) : await LoadCatalogAsync(databaseKey, conn, transaction: null, cancellationToken).ConfigureAwait(false) switch
                 {
                     StorageFailure f => f,

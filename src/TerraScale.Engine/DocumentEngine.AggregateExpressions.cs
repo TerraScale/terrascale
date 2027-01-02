@@ -15,9 +15,9 @@ public sealed partial class DocumentEngine
 
     private static EngineValidationFailure? AddGroupExpression(
         CollectionDefinition schema, Dictionary<string, CollectionDefinition> schemas, string name, ExprNode expr, int index,
-        List<(string Name, object? Value)> parameters, List<AggregateColumn> columns, List<string> groupParts, List<FieldType?> types)
+        List<(string Name, object? Value)> parameters, List<AggregateColumn> columns, List<string> groupParts, List<FieldType?> types, CompiledCollection? compiledCollection = null)
     {
-        var compiled = QueryCompiler.CompileValue(schema, schemas, expr, "t0", $"@_g{index}_", $"groupBy[{name}].expr");
+        var compiled = QueryCompiler.CompileValue(schema, schemas, expr, "t0", $"@_g{index}_", $"groupBy[{name}].expr", compiledCollection: compiledCollection);
         if (compiled is not CompiledValueExpr value)
         {
             return compiled switch
@@ -35,14 +35,14 @@ public sealed partial class DocumentEngine
 
     private static EngineValidationFailure? AddExpressionMetric(
         CollectionDefinition schema, Dictionary<string, CollectionDefinition> schemas, AggregateMetric metric, ExprNode expr, int index,
-        HashSet<string> seenOutputs, List<(string Name, object? Value)> parameters, List<AggregateColumn> columns, List<FieldType?> types)
+        HashSet<string> seenOutputs, List<(string Name, object? Value)> parameters, List<AggregateColumn> columns, List<FieldType?> types, CompiledCollection? compiledCollection = null)
     {
         if (string.IsNullOrWhiteSpace(metric.As) || !Identifiers.IsValidName(metric.As)) { return new EngineValidationFailure($"Metric {index} requires a valid alias."); }
         if (!Enum.IsDefined(metric.Function)) { return new EngineValidationFailure($"Metric '{metric.As}' has an unsupported function."); }
         if (!seenOutputs.Add(metric.As)) { return new EngineValidationFailure($"Metric alias '{metric.As}' collides with another output column."); }
         if (!string.IsNullOrEmpty(metric.Field)) { return new EngineValidationFailure($"Metric '{metric.As}' takes 'field' or 'expr', not both."); }
 
-        var compiled = QueryCompiler.CompileValue(schema, schemas, expr, "t0", $"@_m{index}_", $"metrics[{metric.As}].expr");
+        var compiled = QueryCompiler.CompileValue(schema, schemas, expr, "t0", $"@_m{index}_", $"metrics[{metric.As}].expr", compiledCollection: compiledCollection);
         if (compiled is not CompiledValueExpr value)
         {
             return compiled switch

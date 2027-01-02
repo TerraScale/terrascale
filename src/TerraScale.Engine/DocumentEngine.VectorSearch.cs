@@ -247,11 +247,12 @@ public sealed partial class DocumentEngine
         string collectionName, VectorSearchRequest request, PreparedVectorQuery prepared, CancellationToken cancellationToken)
     {
         if (!catalog.TryGetCollection(collectionName, out var compiled)) { return new CollectionNotFound(collectionName); }
+        EnsureDictionariesLoadedRaw(db, databaseKey);
         var schema = compiled.Schema;
         return VectorFieldSql(schema, request.Field) switch
         {
             EngineValidationFailure failure => failure,
-            VectorFieldSpec fieldSpec => QueryCompiler.CompileWhere(schema, request.Where, catalog.Schemas, "t0") switch
+            VectorFieldSpec fieldSpec => QueryCompiler.CompileWhere(schema, request.Where, catalog.Schemas, "t0", compiled: compiled) switch
             {
                 QueryCompileError error => new EngineValidationFailure(error.Message),
                 CompiledWhere where => ExecuteCompiledVectorSearch(databaseKey, source, db, state, compiled, fieldSpec, where, request, prepared, cancellationToken),
@@ -480,9 +481,30 @@ public sealed partial class DocumentEngine
         var content = source.Bytes(column);
         if (scan.Field.Path is not { } path)
         {
+            if (PayloadCodec.IsBinaryVector(content))
+            {
+                var ok = PayloadCodec.TryDecodeVectorDoubles(content, out var vec)
+                    && vec.Length <= VectorSearchLimits.MaxDimensions
+                    && VectorJson.TryNormalizeInPlace(vec);
+                return new VectorRow(id, stamp, sequence, isArray: true, content.Length, ok ? vec : null);
+            }
+
+            if (PayloadCodec.IsEncodedBlob(content))
+            {
+                if (TryDecodeVectorBlob(scan.Db, content, out var decoded))
+                {
+                    content = decoded;
+                }
+            }
+
             return VectorJson.StartsArray(content)
                 ? BuildVectorRow(id, stamp, sequence, content, content.Length, scratch)
                 : VectorRow.WithoutArray(id, stamp, sequence);
+        }
+
+        if (PayloadCodec.IsEncodedBlob(content) && TryDecodeVectorBlob(scan.Db, content, out var decodedObj))
+        {
+            content = decodedObj;
         }
 
         if (!VectorJson.TryLocate(content, path, out var isArray, out var array))
@@ -493,6 +515,23 @@ public sealed partial class DocumentEngine
         return isArray
             ? BuildVectorRow(id, stamp, sequence, array, VectorJson.MinifiedLength(array), scratch)
             : VectorRow.WithoutArray(id, stamp, sequence);
+    }
+
+    private static bool TryDecodeVectorBlob(sqlite3 db, ReadOnlySpan<byte> blob, out byte[] decoded)
+    {
+        if (PayloadCodec.TryDecodeToUtf8(blob, out decoded))
+        {
+            return true;
+        }
+
+        if (PayloadCodec.IsDictZstd(blob))
+        {
+            PayloadCodec.LoadDictionariesRaw(db);
+            return PayloadCodec.TryDecodeToUtf8(blob, out decoded);
+        }
+
+        decoded = [];
+        return false;
     }
 
     private static VectorRowOutcome ExtractVectorRow(
@@ -512,7 +551,7 @@ public sealed partial class DocumentEngine
 
     private static VectorRow BuildVectorRow(string id, RowStamp stamp, long sequence, ReadOnlySpan<byte> array, int encodedBytes, double[] scratch) =>
         new(id, stamp, sequence, isArray: true, encodedBytes,
-            VectorJson.TryParseUnit(array, scratch.AsSpan(0, VectorSearchLimits.MaxDimensions), out var count) ? scratch.AsSpan(0, count).ToArray() : null);
+            VectorJson.TryParseUnit(array, scratch.AsSpan(0, VectorSearchLimits.MaxDimensions), out var unit) ? unit : null);
 
     private static VectorFieldOutcome VectorFieldSql(CollectionDefinition schema, string fieldPath)
     {
@@ -528,7 +567,7 @@ public sealed partial class DocumentEngine
             if (field.Type != FieldType.Json) { return new EngineValidationFailure($"Field '{root}' must be a Json field to hold a vector."); }
             var column = $"t0.{Identifiers.Quote(Identifiers.FieldColumn(field.Name))}";
             return rest is null
-                ? new VectorFieldSpec(column, null, column, $"{column} IS NOT NULL AND substr(ltrim({column}, char(32, 9, 10, 13)), 1, 1) = '['")
+                ? new VectorFieldSpec(column, null, column, $"{column} IS NOT NULL AND (typeof({column}) = 'blob' OR json_type(ts_json({column})) = 'array')")
                 : JsonArraySpec(column, rest);
         }
 
@@ -537,12 +576,15 @@ public sealed partial class DocumentEngine
             : JsonArraySpec("t0._extra", fieldPath);
     }
 
-    private static VectorFieldSpec JsonArraySpec(string column, string path) =>
-        new(
+    private static VectorFieldSpec JsonArraySpec(string column, string path)
+    {
+        var decoded = $"ts_json({column})";
+        return new(
             column,
             Array.ConvertAll(path.Split('.'), Encoding.UTF8.GetBytes),
-            $"CASE WHEN json_valid({column}) THEN {column} -> '$.{path}' END",
-            $"{column} IS NOT NULL AND json_valid({column}) AND json_type({column}, '$.{path}') = 'array'");
+            $"CASE WHEN json_valid({decoded}) THEN {decoded} -> '$.{path}' END",
+            $"{column} IS NOT NULL AND json_valid({decoded}) AND json_type({decoded}, '$.{path}') = 'array'");
+    }
 
     private static VectorSearchBudgetExceeded CandidateBudgetExceeded(string field) =>
         new($"More than {VectorSearchLimits.MaxCandidates} documents have an array in '{field}' and match the filter. Narrow the filter with where.");

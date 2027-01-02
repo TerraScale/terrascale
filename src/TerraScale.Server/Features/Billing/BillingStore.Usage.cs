@@ -583,4 +583,103 @@ public sealed partial class BillingStore
             filter => new FilterNode(FilterOperator.And, Children: [filter, Eq("period", period)]),
             new AggregateMetric("total", AggregateFunction.Sum, "requests_count"),
             cancellationToken, groupBy);
+
+    private const int UsagePruneBatchSize = 250;
+    private const int MaxUsagePruneBatches = 8;
+    private const int MaxOpenReviewScan = 100;
+    private static readonly string[] ReviewEventAtSelect = ["event_at"];
+
+    public async ValueTask<int> PruneOldUsageRequestsAsync(DateTimeOffset olderThan, CancellationToken cancellationToken)
+    {
+        var now = timeProvider.GetUtcNow();
+        var previousMonthStart = new DateTimeOffset(now.Year, now.Month, 1, 0, 0, 0, TimeSpan.Zero).AddMonths(-1);
+        var previousPeriod = PeriodFor(previousMonthStart);
+        var cutoffPeriod = PeriodFor(olderThan);
+        var effectiveCutoff = string.CompareOrdinal(cutoffPeriod, previousPeriod) < 0 ? cutoffPeriod : previousPeriod;
+
+        var reviews = await engine.QueryAsync(
+            Db,
+            InvoiceReviewsCol,
+            new QueryRequest(Where: Eq("review_status", "pending"), Select: ReviewEventAtSelect, Limit: MaxOpenReviewScan, IncludeTotal: false),
+            cancellationToken);
+        switch (reviews)
+        {
+            case QueryResponse openReviews:
+                if (openReviews.Items.Count >= MaxOpenReviewScan)
+                {
+                    return 0;
+                }
+
+                for (var i = 0; i < openReviews.Items.Count; i++)
+                {
+                    if (OptionalDate(openReviews.Items[i].Data, "event_at") is not { } eventAt)
+                    {
+                        return 0;
+                    }
+
+                    var reviewPeriod = PeriodFor(eventAt);
+                    if (string.CompareOrdinal(reviewPeriod, effectiveCutoff) < 0)
+                    {
+                        effectiveCutoff = reviewPeriod;
+                    }
+                }
+
+                break;
+            case CollectionNotFound:
+                break;
+            case EngineValidationFailure or StorageFailure:
+                return 0;
+        }
+
+        var filter = new FilterNode(FilterOperator.Lt, "period", BuildElement(writer => writer.WriteStringValue(effectiveCutoff)));
+        var removed = 0;
+        for (var batch = 0; batch < MaxUsagePruneBatches; batch++)
+        {
+            var res = await engine.QueryAsync(
+                Db,
+                UsageRequestsCol,
+                new QueryRequest(Where: filter, Select: IdOnlySelect, Limit: UsagePruneBatchSize, IncludeTotal: false),
+                cancellationToken);
+            var page = res switch
+            {
+                QueryResponse r => r.Items,
+                CollectionNotFound => [],
+                EngineValidationFailure => [],
+                StorageFailure => [],
+            };
+            if (page.Count == 0)
+            {
+                return removed;
+            }
+
+            var ids = new string[page.Count];
+            for (var i = 0; i < page.Count; i++)
+            {
+                ids[i] = page[i].Id;
+            }
+
+            var deleted = await engine.DeleteManyAsync(
+                Db,
+                UsageRequestsCol,
+                new BulkDeleteRequest(new FilterNode(FilterOperator.In, "id", StringArray(ids))),
+                cancellationToken);
+            var affected = deleted switch
+            {
+                BulkWriteResponse response => response.Affected,
+                BulkWriteLimitExceeded or CollectionNotFound or EngineValidationFailure or UniqueConstraintFailure or ForeignKeyFailure or StorageFailure => -1,
+            };
+            if (affected <= 0)
+            {
+                return removed;
+            }
+
+            removed += affected;
+            if (page.Count < UsagePruneBatchSize)
+            {
+                return removed;
+            }
+        }
+
+        return removed;
+    }
 }

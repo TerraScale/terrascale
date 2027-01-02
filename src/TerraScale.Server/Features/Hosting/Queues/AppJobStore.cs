@@ -11,19 +11,32 @@ using TerraScale.Hosting;
 
 namespace TerraScale.Server.Features.Hosting.Queues;
 
-public sealed partial class AppJobStore(DocumentEngine engine, HostingDatabase database, TimeProvider time, AppJobOptions? options = null)
+public sealed partial class AppJobStore(DocumentEngine engine, HostingDatabase database, TimeProvider time, AppJobOptions? options = null, ILogger<AppJobStore>? logger = null)
 {
     public const string Collection = "hosted_app_jobs";
 
     private const int MaxScanRounds = 4;
     private const int MaxCancelAttempts = 4;
     private const int StripeCount = 64;
+    private const int PruneBatchLimit = 1_000;
+    private const int PruneChunkSize = 250;
+
+    private static readonly TimeSpan SucceededRetention = TimeSpan.FromHours(24);
+    private static readonly TimeSpan FailedRetention = TimeSpan.FromDays(7);
+    private static readonly TimeSpan PruneInterval = TimeSpan.FromHours(1);
 
     private static readonly JsonElement PendingStates = JsonSerializer.SerializeToElement(
         new[] { AppJobStates.Scheduled, AppJobStates.Running });
 
+    private static readonly JsonElement SucceededState = JsonSerializer.SerializeToElement(AppJobStates.Succeeded);
+
+    private static readonly JsonElement FailedOrCancelledStates = JsonSerializer.SerializeToElement(
+        new[] { AppJobStates.Failed, AppJobStates.Cancelled });
+
     private readonly AppJobOptions _options = options ?? new AppJobOptions();
     private readonly SemaphoreSlim[] _scheduleStripes = CreateStripes();
+    private long _nextPruneAtMs;
+    private int _pruning;
 
     public static CreateCollectionRequest Definitions(FieldDefinition project) =>
         new(
@@ -50,6 +63,7 @@ public sealed partial class AppJobStore(DocumentEngine engine, HostingDatabase d
                 new IndexDefinition("hosted_app_jobs_project", ["project_id"]),
                 new IndexDefinition("hosted_app_jobs_app_state", ["app_id", "state"]),
                 new IndexDefinition("hosted_app_jobs_state_due", ["state", "due_at"]),
+                new IndexDefinition("hosted_app_jobs_state_finished", ["state", "finished_at"]),
             ]);
 
     public static string DedupeId(AppKey key, string dedupe, string? tenantId = null)

@@ -33,9 +33,15 @@ internal static partial class QueryCompiler
             return original;
         }
 
+        var target = expr.AsSpan(JsonExtractPrefix.Length, separator - JsonExtractPrefix.Length);
+        if (target.StartsWith("ts_json(") && target.Length > 8 && target[^1] == ')')
+        {
+            target = target["ts_json(".Length..^1];
+        }
+
         var sql = new StringBuilder("COALESCE(", original.Length + expr.Length + 64);
         sql.Append(JsonFilter.FunctionName).Append('(')
-            .Append(expr.AsSpan(JsonExtractPrefix.Length, separator - JsonExtractPrefix.Length))
+            .Append(target)
             .Append(", '")
             .Append(expr.AsSpan(separator + JsonPathSeparator.Length, expr.Length - separator - JsonPathSeparator.Length - JsonPathEnd.Length))
             .Append("', ")
@@ -54,7 +60,8 @@ internal static partial class QueryCompiler
     {
         for (var i = 0; i < schema.Indexes.Count; i++)
         {
-            if (schema.Indexes[i].Fields.Contains(fieldPath, StringComparer.Ordinal))
+            var fields = schema.Indexes[i].Fields;
+            if (fields.Count > 0 && string.Equals(fields[0], fieldPath, StringComparison.Ordinal))
             {
                 return true;
             }

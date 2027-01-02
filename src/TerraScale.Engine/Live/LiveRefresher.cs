@@ -174,7 +174,7 @@ internal sealed class LiveRefresher
             }
         }
 
-        return QueryCompiler.CompileWhere(compiled.Schema, query.Where, _catalog.Schemas, rowsKnown: true) switch
+        return QueryCompiler.CompileWhere(compiled.Schema, query.Where, _catalog.Schemas, rowsKnown: true, compiled: compiled) switch
         {
             CompiledWhere where => NoneMatch(compiled, where, changed, cancellationToken),
             QueryCompileError => false,

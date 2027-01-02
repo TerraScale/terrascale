@@ -99,10 +99,11 @@ internal readonly partial struct QueueStore
     private const string ReplayReinsertSql = "INSERT INTO _ts_jobs(queue,id,body,created,due,lane,attempt,lease,dead,last_error,dead_reason,tenant,attempt_limit,traceparent,guest_key,priority) VALUES(?1,?2,?3,?4,?5,?6,0,NULL,0,?7,NULL,?8,?9,?10,?11,?12)";
     private const string DeleteJobSql = "DELETE FROM _ts_jobs WHERE queue=?1 AND id=?2";
     private const string DeleteKeysForQueueSql = "DELETE FROM _ts_job_keys WHERE queue=?1";
+    private const string DeleteKeySql = "DELETE FROM _ts_job_keys WHERE queue=?1 AND token=?2";
     private const string FindKeySql = "SELECT id FROM _ts_job_keys WHERE queue=?1 AND token=?2 AND expires>?3";
     private const string UpsertKeySql = "INSERT OR REPLACE INTO _ts_job_keys(queue,token,id,expires) VALUES(?1,?2,?3,?4)";
     private const string MinKeyExpirySql = "SELECT MIN(expires) FROM _ts_job_keys";
-    private const string PruneKeysSql = "DELETE FROM _ts_job_keys WHERE (queue,token) IN (SELECT queue,token FROM _ts_job_keys WHERE expires<=?1 LIMIT 250)";
+    private const string PruneKeysSql = "DELETE FROM _ts_job_keys WHERE (queue,token) IN (SELECT queue,token FROM _ts_job_keys WHERE expires<=?1 LIMIT 1000)";
 
     private const string StatsAllSql = """
         SELECT q.name,q.attempts,q.visibility,q.enqueued,q.acknowledged,
@@ -169,8 +170,9 @@ internal readonly partial struct QueueStore
     private readonly long _now;
     private readonly bool _exclusive;
     private readonly bool _fastStep;
+    private readonly bool _compactStorage;
 
-    internal QueueStore(SqliteConnection connection, SqliteTransaction transaction, long now)
+    internal QueueStore(SqliteConnection connection, SqliteTransaction transaction, long now, bool compactStorage = false)
     {
         _transaction = transaction;
         _now = now;
@@ -179,9 +181,10 @@ internal readonly partial struct QueueStore
         _handleState = HandleStates.GetOrCreateValue(_db);
         _exclusive = _rawState is { IsExclusiveHot: true };
         _fastStep = _rawState is { IsExclusiveHot: true, HasProgressHandler: false };
+        _compactStorage = compactStorage;
     }
 
-    internal QueueStore(sqlite3 db, RawHandleState? rawState, long now)
+    internal QueueStore(sqlite3 db, RawHandleState? rawState, long now, bool compactStorage = false)
     {
         _transaction = null;
         _now = now;
@@ -190,6 +193,7 @@ internal readonly partial struct QueueStore
         _handleState = HandleStates.GetOrCreateValue(db);
         _exclusive = rawState is { IsExclusiveHot: true };
         _fastStep = rawState is { IsExclusiveHot: true, HasProgressHandler: false };
+        _compactStorage = compactStorage;
     }
 
     internal sealed record Settings(string Name, long Version = 0, int Attempts = 5, int Visibility = 30, long Enqueued = 0, long Acknowledged = 0, bool Deleted = false, QueueOptions? Config = null);
@@ -206,7 +210,7 @@ internal readonly partial struct QueueStore
             !RawBodyUtf8.IsEmpty ? RawBodyUtf8.Span : System.Runtime.InteropServices.JsonMarshal.GetRawUtf8Value(Body);
     }
 
-    private sealed class HandleState
+    private sealed partial class HandleState
     {
         public bool Verified;
         public bool BaseSchemaVerified;
@@ -374,6 +378,7 @@ internal readonly partial struct QueueStore
 
     internal void MarkCommitted()
     {
+        PublishPendingDicts();
         if (_handleState.CreatedInRawTx)
         {
             _handleState.Verified = true;
@@ -384,6 +389,7 @@ internal readonly partial struct QueueStore
 
     internal bool MarkRolledBack()
     {
+        DiscardPendingDicts();
         var lost = SchemaUnsaved;
         _handleState.CreatedInRawTx = false;
         _handleState.CreatedInTx = null;

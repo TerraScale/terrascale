@@ -414,7 +414,7 @@ public static partial class IncrementalSnapshotCodec
                 FileShare.None,
                 StorageStreams.BufferBytes,
                 FileOptions.Asynchronous | FileOptions.SequentialScan);
-            await using (var compressor = new CompressionStream(output, SnapshotStreamCodec.Level, StorageStreams.BufferBytes, leaveOpen: true))
+            await using (var compressor = new CompressionStream(output, SnapshotStreamCodec.FullSnapshotLevel, StorageStreams.BufferBytes, leaveOpen: true))
             {
                 await compressor.WriteAsync(header, cancellationToken).ConfigureAwait(false);
                 await using var input = new FileStream(

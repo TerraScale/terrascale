@@ -61,12 +61,12 @@ internal static partial class DocumentCodec
         ReadRowHeader(stmt, pStmt, out var id, out var createdAt, out var updatedAt);
         if (schema.Mode == CollectionMode.Schemaless)
         {
-            var dataSpan = ColBlob(stmt, pStmt, 3);
-            return new StoredDocument(id, createdAt, updatedAt, IsEmptyJsonObject(dataSpan) ? RawJsonDocumentData.Empty : new RawJsonDocumentData(dataSpan.ToArray()));
+            var dataSpan = DecodeColJson(stmt, pStmt, 3, out var decodedOwner);
+            return new StoredDocument(id, createdAt, updatedAt, IsEmptyJsonObject(dataSpan) ? RawJsonDocumentData.Empty : new RawJsonDocumentData(decodedOwner ?? dataSpan.ToArray()));
         }
         if (schema.Mode == CollectionMode.Hybrid)
         {
-            var extraSpan = ColBlob(stmt, pStmt, 3 + schema.Fields.Count);
+            var extraSpan = DecodeColJson(stmt, pStmt, 3 + schema.Fields.Count, out _);
             if (!IsEmptyJsonObject(extraSpan))
             {
                 var merged = ReadTypedFieldsMaterialized(schema.Fields, stmt, pStmt, colOffset: 3);
@@ -92,7 +92,7 @@ internal static partial class DocumentCodec
         ReadRowHeader(stmt, pStmt, out var id, out var createdAt, out var updatedAt);
         if (plan.Mode == CollectionMode.Schemaless)
         {
-            var dataSpan = ColBlob(stmt, pStmt, 3);
+            var dataSpan = DecodeColJson(stmt, pStmt, 3, out _);
             if (IsEmptyJsonObject(dataSpan) || plan.ExtraWhitelist is null || plan.ExtraWhitelist.Count == 0) { return new StoredDocument(id, createdAt, updatedAt, RawJsonDocumentData.Empty); }
             if (plan.SingleExtra is { } field) { return new StoredDocument(id, createdAt, updatedAt, ReadSelectedProperty(dataSpan, field)); }
             var schemalessData = new Dictionary<string, JsonElement>(plan.ExtraWhitelist.Count, StringComparer.Ordinal);
@@ -100,7 +100,7 @@ internal static partial class DocumentCodec
             return new StoredDocument(id, createdAt, updatedAt, schemalessData);
         }
         var hasExtra = plan.IncludeExtra && plan.ExtraWhitelist is { Count: > 0 };
-        var extraSpan = hasExtra ? ColBlob(stmt, pStmt, 3 + plan.TypedFields.Count) : default;
+        var extraSpan = hasExtra ? DecodeColJson(stmt, pStmt, 3 + plan.TypedFields.Count, out _) : default;
         if (hasExtra && !IsEmptyJsonObject(extraSpan))
         {
             var data = plan.TypedFields.Count == 0 ? new Dictionary<string, JsonElement>(plan.ExtraWhitelist!.Count, StringComparer.Ordinal) : ReadTypedFieldsMaterialized(plan.TypedFields, stmt, pStmt, colOffset: 3);
@@ -194,7 +194,7 @@ internal static partial class DocumentCodec
                 if (totalOrdinal is { } to && docs.Count == 0) { total = ColInt64(stmt, pStmt, to); }
                 if (keyCount > 0 && docs.Count + 1 == captureKeysAtCount) { lastKeys = ReadKeyArrayRaw(stmt, pStmt, keyOrdinal, keyCount, keyColumnOrdinals); }
                 ReadRowHeader(stmt, pStmt, out var id, out var createdAt, out var updatedAt);
-                ReadOnlySpan<byte> extraSpan = includeExtra ? ColBlob(stmt, pStmt, extraOrdinal) : default;
+                ReadOnlySpan<byte> extraSpan = includeExtra ? DecodeColJson(stmt, pStmt, extraOrdinal, out _) : default;
                 IReadOnlyDictionary<string, JsonElement> data;
                 if (includeExtra && !IsEmptyJsonObject(extraSpan))
                 {
@@ -232,7 +232,7 @@ internal static partial class DocumentCodec
                 ReadRowHeader(null!, pStmt, out var id, out var createdAt, out var updatedAt);
                 if (includeExtra)
                 {
-                    var extraSpan = NativeSqlite.ColumnBlobSpan(pStmt, extraOrdinal);
+                    var extraSpan = DecodeColJson(null, pStmt, extraOrdinal, out _);
                     if (!IsEmptyJsonObject(extraSpan))
                     {
                         var dict = ReadTypedFieldsMaterialized(fields, null!, pStmt, colOffset: 3);
@@ -310,7 +310,7 @@ internal static partial class DocumentCodec
                 if (itemCount > 0) { EnsureSpan(destination, ref dst, ref pos, 1); dst[pos++] = (byte)','; }
                 if (includeExtra)
                 {
-                    var extraSpan = NativeSqlite.ColumnBlobSpan(pStmt, extraOrdinal);
+                    var extraSpan = DecodeColJson(null, pStmt, extraOrdinal, out _);
                     if (!IsEmptyJsonObject(extraSpan))
                     {
                         WriteRowHeaderDirectUtf8(NativeSqlite.ColumnBlobSpan(pStmt, 0), NativeSqlite.ColumnBlobSpan(pStmt, 1), NativeSqlite.ColumnBlobSpan(pStmt, 2), false, destination, ref dst, ref pos);
@@ -363,7 +363,7 @@ internal static partial class DocumentCodec
                 WriteRowHeaderDirectUtf8(raw.sqlite3_column_blob(stmt, 0), raw.sqlite3_column_blob(stmt, 1), raw.sqlite3_column_blob(stmt, 2), false, destination, ref dst, ref pos);
                 if (includeExtra)
                 {
-                    var extraSpan = raw.sqlite3_column_blob(stmt, extraOrdinal);
+                    var extraSpan = DecodeColJson(stmt, 0, extraOrdinal, out _);
                     if (!IsEmptyJsonObject(extraSpan))
                     {
                         if (pos > 0) { destination.Advance(pos); pos = 0; }
@@ -477,7 +477,7 @@ internal static partial class DocumentCodec
                     if (!spec.Required && NativeSqlite.ColumnType(pStmt, ord) == raw.SQLITE_NULL) { WriteNullField(buffer, ref dst, ref pos, prefix); break; }
                     WriteBoolField(buffer, ref dst, ref pos, prefix, NativeSqlite.ColumnInt64(pStmt, ord) != 0); break;
                 case FieldType.Json:
-                    var js = NativeSqlite.ColumnBlobSpan(pStmt, ord);
+                    var js = DecodeColJson(null, pStmt, ord, out _);
                     if (js.IsEmpty && !spec.Required && NativeSqlite.ColumnType(pStmt, ord) == raw.SQLITE_NULL) { WriteNullField(buffer, ref dst, ref pos, prefix); }
                     else { FlushPrefix(buffer, ref dst, ref pos, prefix); WriteJsonFieldValue(buffer, js); dst = buffer.GetSpan(4096); }
                     break;
@@ -507,7 +507,7 @@ internal static partial class DocumentCodec
             if (encodedNames is not null) { writer.WritePropertyName(encodedNames[i]); } else { writer.WritePropertyName(field.Name); }
             if (fType is FieldType.Text or FieldType.DateTime or FieldType.Ref or FieldType.Json)
             {
-                var span = ColBlob(stmt, pStmt, ord);
+                var span = fType == FieldType.Json ? DecodeColJson(stmt, pStmt, ord, out _) : ColBlob(stmt, pStmt, ord);
                 if (span.IsEmpty && !field.Required && ColType(stmt, pStmt, ord) == raw.SQLITE_NULL) { writer.WriteNullValue(); }
                 else if (fType == FieldType.Json) { DocumentEngine.WriteRawJsonOrString(writer, span); }
                 else { writer.WriteStringValue(span); }

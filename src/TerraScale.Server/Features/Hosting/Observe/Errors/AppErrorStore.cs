@@ -19,6 +19,9 @@ internal sealed partial class AppErrorStore(
     private long _flushSequence;
     private int _schemaReady;
     private int _disposed;
+    private bool _byteTotalsReady;
+    private long _totalEventBytes;
+    private readonly Dictionary<(string ProjectId, string App), long> _appEventBytes = [];
 
     public string DatabasePath => config.DatabasePath;
 
@@ -40,42 +43,55 @@ internal sealed partial class AppErrorStore(
                 async (conn, ct) =>
                 {
                     await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(ct).ConfigureAwait(false);
-                    var db = conn.Handle!;
-                    var touchedApps = new HashSet<AppKey>();
-                    var touchedIssues = new HashSet<(string ProjectId, string App, string Fingerprint)>();
-
-                    for (var i = 0; i < deltas.Count; i++)
+                    var committed = false;
+                    try
                     {
-                        ct.ThrowIfCancellationRequested();
-                        var delta = deltas[i];
-                        touchedApps.Add(delta.Key);
-                        UpsertIssueCounts(db, delta);
-                        UpsertBuckets(db, delta);
-                        UpsertReleases(db, delta);
-                    }
+                        var db = conn.Handle!;
+                        EnsureByteTotalsLoaded(db);
+                        var touchedApps = new HashSet<AppKey>();
+                        var touchedIssues = new HashSet<(string ProjectId, string App, string Fingerprint)>();
 
-                    for (var i = 0; i < events.Count; i++)
+                        for (var i = 0; i < deltas.Count; i++)
+                        {
+                            ct.ThrowIfCancellationRequested();
+                            var delta = deltas[i];
+                            touchedApps.Add(delta.Key);
+                            UpsertIssueCounts(db, delta);
+                            UpsertBuckets(db, delta);
+                            UpsertReleases(db, delta);
+                        }
+
+                        for (var i = 0; i < events.Count; i++)
+                        {
+                            ct.ThrowIfCancellationRequested();
+                            var ev = events[i];
+                            touchedApps.Add(ev.Key);
+                            touchedIssues.Add((ev.Key.ProjectId, ev.Key.Name, ev.Fingerprint));
+                            InsertEvent(db, ev);
+                        }
+
+                        foreach (var (projectId, app, fp) in touchedIssues)
+                        {
+                            EnforcePerIssueCap(db, projectId, app, fp, config.MaxEventsPerIssue);
+                        }
+
+                        foreach (var appKey in touchedApps)
+                        {
+                            EnforcePerAppCaps(db, appKey, config.MaxEventsPerApp, config.MaxBytesPerApp, config.MaxIssuesPerApp);
+                        }
+
+                        EnforceServerByteCap(db, config.MaxTotalBytes);
+                        await tx.CommitAsync(ct).ConfigureAwait(false);
+                        committed = true;
+                        return new AppErrorFlushed(deltas.Count, events.Count);
+                    }
+                    finally
                     {
-                        ct.ThrowIfCancellationRequested();
-                        var ev = events[i];
-                        touchedApps.Add(ev.Key);
-                        touchedIssues.Add((ev.Key.ProjectId, ev.Key.Name, ev.Fingerprint));
-                        InsertEvent(db, ev);
+                        if (!committed)
+                        {
+                            _byteTotalsReady = false;
+                        }
                     }
-
-                    foreach (var (projectId, app, fp) in touchedIssues)
-                    {
-                        EnforcePerIssueCap(db, projectId, app, fp, config.MaxEventsPerIssue);
-                    }
-
-                    foreach (var appKey in touchedApps)
-                    {
-                        EnforcePerAppCaps(db, appKey, config.MaxEventsPerApp, config.MaxBytesPerApp, config.MaxIssuesPerApp);
-                    }
-
-                    EnforceServerByteCap(db, config.MaxTotalBytes);
-                    await tx.CommitAsync(ct).ConfigureAwait(false);
-                    return new AppErrorFlushed(deltas.Count, events.Count);
                 },
                 static failure => failure,
                 cancellationToken).ConfigureAwait(false);
@@ -249,39 +265,51 @@ internal sealed partial class AppErrorStore(
                 async (conn, ct) =>
                 {
                     await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(ct).ConfigureAwait(false);
-                    await MergeCountsRowsAsync(conn, key, fromFingerprint, intoFingerprint, ct).ConfigureAwait(false);
-                    await MergeBucketTableAsync(conn, "app_error_minutes", key, fromFingerprint, intoFingerprint, ct).ConfigureAwait(false);
-                    await MergeBucketTableAsync(conn, "app_error_hours", key, fromFingerprint, intoFingerprint, ct).ConfigureAwait(false);
-
-                    await using (var evCmd = conn.CreateCommand())
+                    var committed = false;
+                    try
                     {
-                        evCmd.CommandText = "UPDATE app_error_events SET fingerprint = @to WHERE project_id = @p AND app_name = @a AND fingerprint = @from;";
-                        evCmd.Parameters.AddWithValue("@to", intoFingerprint);
-                        evCmd.Parameters.AddWithValue("@p", key.ProjectId);
-                        evCmd.Parameters.AddWithValue("@a", key.Name);
-                        evCmd.Parameters.AddWithValue("@from", fromFingerprint);
-                        await evCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-                    }
+                        await MergeCountsRowsAsync(conn, key, fromFingerprint, intoFingerprint, ct).ConfigureAwait(false);
+                        await MergeBucketTableAsync(conn, "app_error_minutes", key, fromFingerprint, intoFingerprint, ct).ConfigureAwait(false);
+                        await MergeBucketTableAsync(conn, "app_error_hours", key, fromFingerprint, intoFingerprint, ct).ConfigureAwait(false);
 
-                    await using (var aliasCmd = conn.CreateCommand())
+                        await using (var evCmd = conn.CreateCommand())
+                        {
+                            evCmd.CommandText = "UPDATE app_error_events SET fingerprint = @to WHERE project_id = @p AND app_name = @a AND fingerprint = @from;";
+                            evCmd.Parameters.AddWithValue("@to", intoFingerprint);
+                            evCmd.Parameters.AddWithValue("@p", key.ProjectId);
+                            evCmd.Parameters.AddWithValue("@a", key.Name);
+                            evCmd.Parameters.AddWithValue("@from", fromFingerprint);
+                            await evCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                        }
+
+                        await using (var aliasCmd = conn.CreateCommand())
+                        {
+                            aliasCmd.CommandText =
+                                """
+                                INSERT INTO app_error_aliases (project_id, app_name, raw_fp, canonical_fp)
+                                VALUES (@p, @a, @from, @to)
+                                ON CONFLICT(project_id, app_name, raw_fp) DO UPDATE SET canonical_fp = excluded.canonical_fp;
+                                UPDATE app_error_aliases SET canonical_fp = @to WHERE project_id = @p AND app_name = @a AND canonical_fp = @from;
+                                """;
+                            aliasCmd.Parameters.AddWithValue("@p", key.ProjectId);
+                            aliasCmd.Parameters.AddWithValue("@a", key.Name);
+                            aliasCmd.Parameters.AddWithValue("@from", fromFingerprint);
+                            aliasCmd.Parameters.AddWithValue("@to", intoFingerprint);
+                            await aliasCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                        }
+
+                        EnforcePerIssueCap(conn.Handle!, key.ProjectId, key.Name, intoFingerprint, config.MaxEventsPerIssue);
+                        await tx.CommitAsync(ct).ConfigureAwait(false);
+                        committed = true;
+                        return true;
+                    }
+                    finally
                     {
-                        aliasCmd.CommandText =
-                            """
-                            INSERT INTO app_error_aliases (project_id, app_name, raw_fp, canonical_fp)
-                            VALUES (@p, @a, @from, @to)
-                            ON CONFLICT(project_id, app_name, raw_fp) DO UPDATE SET canonical_fp = excluded.canonical_fp;
-                            UPDATE app_error_aliases SET canonical_fp = @to WHERE project_id = @p AND app_name = @a AND canonical_fp = @from;
-                            """;
-                        aliasCmd.Parameters.AddWithValue("@p", key.ProjectId);
-                        aliasCmd.Parameters.AddWithValue("@a", key.Name);
-                        aliasCmd.Parameters.AddWithValue("@from", fromFingerprint);
-                        aliasCmd.Parameters.AddWithValue("@to", intoFingerprint);
-                        await aliasCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                        if (!committed)
+                        {
+                            _byteTotalsReady = false;
+                        }
                     }
-
-                    EnforcePerIssueCap(conn.Handle!, key.ProjectId, key.Name, intoFingerprint, config.MaxEventsPerIssue);
-                    await tx.CommitAsync(ct).ConfigureAwait(false);
-                    return true;
                 },
                 static _ => false,
                 cancellationToken).ConfigureAwait(false);
@@ -311,12 +339,18 @@ internal sealed partial class AppErrorStore(
                 async (conn, ct) =>
                 {
                     await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(ct).ConfigureAwait(false);
+                    var issueBytes = _byteTotalsReady ? SumIssueBytes(conn.Handle!, key, fingerprint) : 0L;
                     var deletedEvents = await ExecDeleteAsync(conn, "DELETE FROM app_error_events WHERE project_id = @p AND app_name = @a AND fingerprint = @f;", key.ProjectId, key.Name, fingerprint, ct).ConfigureAwait(false);
                     await ExecDeleteAsync(conn, "DELETE FROM app_error_counts WHERE project_id = @p AND app_name = @a AND fingerprint = @f;", key.ProjectId, key.Name, fingerprint, ct).ConfigureAwait(false);
                     await ExecDeleteAsync(conn, "DELETE FROM app_error_minutes WHERE project_id = @p AND app_name = @a AND fingerprint = @f;", key.ProjectId, key.Name, fingerprint, ct).ConfigureAwait(false);
                     await ExecDeleteAsync(conn, "DELETE FROM app_error_hours WHERE project_id = @p AND app_name = @a AND fingerprint = @f;", key.ProjectId, key.Name, fingerprint, ct).ConfigureAwait(false);
                     await ExecDeleteAsync(conn, "DELETE FROM app_error_aliases WHERE project_id = @p AND app_name = @a AND (raw_fp = @f OR canonical_fp = @f);", key.ProjectId, key.Name, fingerprint, ct).ConfigureAwait(false);
                     await tx.CommitAsync(ct).ConfigureAwait(false);
+                    if (deletedEvents > 0 && issueBytes > 0)
+                    {
+                        AdjustEventBytes(key.ProjectId, key.Name, -issueBytes);
+                    }
+
                     return deletedEvents;
                 },
                 static _ => 0,
@@ -345,6 +379,7 @@ internal sealed partial class AppErrorStore(
                     await ExecDeleteAppAsync(conn, "DELETE FROM app_error_releases WHERE project_id = @p AND app_name = @a;", key, ct).ConfigureAwait(false);
                     await ExecDeleteAppAsync(conn, "DELETE FROM app_error_aliases WHERE project_id = @p AND app_name = @a;", key, ct).ConfigureAwait(false);
                     await tx.CommitAsync(ct).ConfigureAwait(false);
+                    RemoveAppEventBytes(key.ProjectId, key.Name);
                     return deleted;
                 },
                 static _ => 0,
@@ -373,6 +408,7 @@ internal sealed partial class AppErrorStore(
                     await ExecDeleteProjectAsync(conn, "DELETE FROM app_error_releases WHERE project_id = @p;", projectId, ct).ConfigureAwait(false);
                     await ExecDeleteProjectAsync(conn, "DELETE FROM app_error_aliases WHERE project_id = @p;", projectId, ct).ConfigureAwait(false);
                     await tx.CommitAsync(ct).ConfigureAwait(false);
+                    RemoveProjectEventBytes(projectId);
                     return deleted;
                 },
                 static _ => 0,
@@ -398,7 +434,7 @@ internal sealed partial class AppErrorStore(
                 async (conn, ct) =>
                 {
                     var removed = 0;
-                    removed += await PruneBySqlAsync(conn, $"DELETE FROM app_error_events WHERE event_id IN (SELECT event_id FROM app_error_events WHERE occurred_at_ms < @c LIMIT {PruneBatchRows});", retentionCutoffMs, ct).ConfigureAwait(false);
+                    removed += PruneEventsBatch(conn.Handle!, retentionCutoffMs, PruneBatchRows);
                     removed += await PruneBySqlAsync(conn, $"DELETE FROM app_error_minutes WHERE (bucket_epoch, project_id, app_name, fingerprint) IN (SELECT bucket_epoch, project_id, app_name, fingerprint FROM app_error_minutes WHERE bucket_epoch < @c LIMIT {PruneBatchRows});", minuteCutoffSec, ct).ConfigureAwait(false);
                     removed += await PruneBySqlAsync(conn, $"DELETE FROM app_error_hours WHERE (bucket_epoch, project_id, app_name, fingerprint) IN (SELECT bucket_epoch, project_id, app_name, fingerprint FROM app_error_hours WHERE bucket_epoch < @c LIMIT {PruneBatchRows});", retentionCutoffSec, ct).ConfigureAwait(false);
                     removed += await PruneBySqlAsync(conn, $"DELETE FROM app_error_counts WHERE (project_id, app_name, fingerprint) IN (SELECT project_id, app_name, fingerprint FROM app_error_counts WHERE last_seen_ms < @c LIMIT {PruneBatchRows});", retentionCutoffMs, ct).ConfigureAwait(false);
@@ -596,6 +632,9 @@ internal sealed partial class AppErrorStore(
 
     private async ValueTask ResetConnectionAsync()
     {
+        _byteTotalsReady = false;
+        _totalEventBytes = 0;
+        _appEventBytes.Clear();
         if (_connection is { } conn)
         {
             _connection = null;

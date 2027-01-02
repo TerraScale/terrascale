@@ -375,7 +375,7 @@ internal sealed class CacheTeeStream : Stream
                 return;
             }
 
-            _tempStream.Flush(flushToDisk: true);
+            _tempStream.Flush();
             _tempStream.Dispose();
             _tempStream = null;
             Directory.CreateDirectory(Path.GetDirectoryName(_finalPath) ?? ".");
@@ -424,7 +424,7 @@ internal sealed class CacheTeeStream : Stream
                 return;
             }
 
-            _tempStream.Flush(flushToDisk: true);
+            await _tempStream.FlushAsync(CancellationToken.None).ConfigureAwait(false);
             await _tempStream.DisposeAsync().ConfigureAwait(false);
             _tempStream = null;
             Directory.CreateDirectory(Path.GetDirectoryName(_finalPath) ?? ".");

@@ -323,7 +323,7 @@ internal readonly partial struct QueueStore
     private QueueMessageInfo ReadMessageInfo(sqlite3_stmt stmt, nint pStmt, int maxAttempts)
     {
         var id = ColString(stmt, pStmt, 1);
-        var body = ParseBody(ColTextSpan(stmt, pStmt, 2));
+        var body = ParseBody(ReadBodySpan(stmt, pStmt, 2));
         var group = ColType(stmt, pStmt, 3) == raw.SQLITE_NULL ? null : ColString(stmt, pStmt, 3);
         var attempt = (int)ColInt64(stmt, pStmt, 4);
         var created = ColInt64(stmt, pStmt, 5);

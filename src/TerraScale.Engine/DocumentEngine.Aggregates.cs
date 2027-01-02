@@ -88,7 +88,7 @@ public sealed partial class DocumentEngine
         {
             return ExecuteSimpleCountScalar(db, state, simplePlan.Sql, filterCount, v0, v1, v2, v3, cancellationToken);
         }
-        var whereOutcome = QueryCompiler.CompileWhere(compiled.Schema, where, catalog.Schemas, "t0", probe: new RelatedProbe(db, state, compiled.Schema, readsAll: true));
+        var whereOutcome = QueryCompiler.CompileWhere(compiled.Schema, where, catalog.Schemas, "t0", probe: new RelatedProbe(db, state, compiled.Schema, readsAll: true), compiled: compiled);
         if (whereOutcome is QueryCompileError whereErr) { return new EngineValidationFailure(whereErr.Message); }
         var compiledWhere = whereOutcome switch { CompiledWhere w => w, QueryCompileError => default };
         var sql = $"SELECT COUNT(*) FROM {compiled.QuotedTable} t0 WHERE {compiledWhere.Sql};";
@@ -183,7 +183,7 @@ public sealed partial class DocumentEngine
                         {
                             var direct = fastCompiled.TryMatchSimpleAggregate(request, out var aggPlan, out var filterCount, out var v0, out var v1, out var v2, out var v3)
                                 ? WriteSimpleAggregateJsonSync(rawHot.Handle, rawHot.State, aggPlan, filterCount, v0, v1, v2, v3, destination, cancellationToken)
-                                : WriteAggregateComplexDirectSync(rawHot.Handle, rawHot.State, fastCompiled.Schema, request, fastCatalog.Schemas, destination, cancellationToken);
+                                : WriteAggregateComplexDirectSync(rawHot.Handle, rawHot.State, fastCompiled.Schema, request, fastCatalog.Schemas, destination, cancellationToken, fastCompiled);
                             ended = true;
                             if (EndFastDeadline(rawHot.State)) { return ValueTask.FromResult<DirectJsonReadOutcome>(StorageFailure.TimedOut(SqliteAdapter.ReadCommandTimeout)); }
                             if (direct is StorageFailure && cancellationToken.IsCancellationRequested) { return ValueTask.FromCanceled<DirectJsonReadOutcome>(cancellationToken); }
@@ -308,7 +308,7 @@ public sealed partial class DocumentEngine
         }
 
         var schema = compiled?.Schema ?? schemas[collectionName];
-        if (PrepareAggregateSql(schema, request, schemas, out var compiledWhere, out var columns, out var sql, out var paging, new RelatedProbe(db, state, schema, readsAll: true)) is { } validationError)
+        if (PrepareAggregateSql(schema, request, schemas, out var compiledWhere, out var columns, out var sql, out var paging, new RelatedProbe(db, state, schema, readsAll: true), compiled) is { } validationError)
         {
             return validationError;
         }
@@ -320,7 +320,7 @@ public sealed partial class DocumentEngine
 
     private static EngineValidationFailure? PrepareAggregateSql(
         CollectionDefinition schema, AggregateRequest request, Dictionary<string, CollectionDefinition> schemas,
-        out CompiledWhere compiledWhere, out List<AggregateColumn> columns, out string sql, out AggregatePaging? paging, RelatedProbe? probe = null)
+        out CompiledWhere compiledWhere, out List<AggregateColumn> columns, out string sql, out AggregatePaging? paging, RelatedProbe? probe = null, CompiledCollection? compiled = null)
     {
         compiledWhere = default; columns = null!; sql = string.Empty; paging = null;
         var metrics = request.Metrics is { Count: > 0 } m ? m : [new AggregateMetric("count", AggregateFunction.Count)];
@@ -341,15 +341,17 @@ public sealed partial class DocumentEngine
             if (!seenOutputs.Add(field)) { return new EngineValidationFailure($"GroupBy field '{field}' is duplicated."); }
             if (GroupByEntries.ExpressionAt(groupBy, i) is { } groupExpr)
             {
-                if (AddGroupExpression(schema, schemas, field, groupExpr, i, exprParams, columns, groupParts, types) is { } groupFailed) { return groupFailed; }
+                if (AddGroupExpression(schema, schemas, field, groupExpr, i, exprParams, columns, groupParts, types, compiled) is { } groupFailed) { return groupFailed; }
                 continue;
             }
             switch (SchemaCompiler.ResolveFieldExpression(schema, field, "t0"))
             {
                 case FieldExpression expr:
-                    columns.Add(new AggregateColumn(field, expr.Sql, QueryCompiler.DeclaredType(schema, field) == FieldType.Bool, IsMetric: false));
-                    groupParts.Add(expr.Sql);
-                    types.Add(QueryCompiler.DeclaredType(schema, field));
+                    var fieldType = QueryCompiler.DeclaredType(schema, field);
+                    var wrappedExpr = QueryCompiler.WrapFieldExpression(expr.Sql, fieldType, compiled);
+                    columns.Add(new AggregateColumn(field, wrappedExpr, fieldType == FieldType.Bool, IsMetric: false));
+                    groupParts.Add(wrappedExpr);
+                    types.Add(fieldType);
                     break;
                 case FieldPathError err:
                     return new EngineValidationFailure($"GroupBy {err.Message}");
@@ -360,14 +362,14 @@ public sealed partial class DocumentEngine
         {
             if (metrics[i] is { Expr: { } metricExpr } exprMetric)
             {
-                if (AddExpressionMetric(schema, schemas, exprMetric, metricExpr, i, seenOutputs, exprParams, columns, types) is { } exprFailed) { return exprFailed; }
+                if (AddExpressionMetric(schema, schemas, exprMetric, metricExpr, i, seenOutputs, exprParams, columns, types, compiled) is { } exprFailed) { return exprFailed; }
                 continue;
             }
-            if (AddMetric(schema, metrics[i], i, seenOutputs, columns) is { } failed) { return failed; }
+            if (AddMetric(schema, metrics[i], i, seenOutputs, columns, compiled) is { } failed) { return failed; }
             types.Add(MetricOutputType(schema, metrics[i]));
         }
 
-        var whereOutcome = QueryCompiler.CompileWhere(schema, request.Where, schemas, "t0", probe: probe);
+        var whereOutcome = QueryCompiler.CompileWhere(schema, request.Where, schemas, "t0", probe: probe, compiled: compiled);
         if (whereOutcome is QueryCompileError whereErr) { return new EngineValidationFailure(whereErr.Message); }
         compiledWhere = whereOutcome switch { CompiledWhere w => w, QueryCompileError => default };
         if (exprParams.Count > 0) { compiledWhere = new CompiledWhere(compiledWhere.Sql, [.. compiledWhere.Parameters, .. exprParams]); }
@@ -393,7 +395,7 @@ public sealed partial class DocumentEngine
     }
 
     private static EngineValidationFailure? AddMetric(
-        CollectionDefinition schema, AggregateMetric? metric, int index, HashSet<string> seenOutputs, List<AggregateColumn> columns)
+        CollectionDefinition schema, AggregateMetric? metric, int index, HashSet<string> seenOutputs, List<AggregateColumn> columns, CompiledCollection? compiled = null)
     {
         if (metric is null || string.IsNullOrWhiteSpace(metric.As)) { return new EngineValidationFailure($"Metric {index} requires an alias."); }
         if (!Identifiers.IsValidName(metric.As)) { return new EngineValidationFailure($"Metric alias '{metric.As}' is invalid."); }
@@ -418,7 +420,7 @@ public sealed partial class DocumentEngine
         switch (resolved)
         {
             case FieldExpression expr:
-                columns.Add(new AggregateColumn(metric.As, $"{function}({expr.Sql})", IsBool: false, IsMetric: true));
+                columns.Add(new AggregateColumn(metric.As, $"{function}({QueryCompiler.WrapFieldExpression(expr.Sql, QueryCompiler.DeclaredType(schema, metric.Field), compiled)})", IsBool: false, IsMetric: true));
                 return null;
             case FieldPathError err:
                 return new EngineValidationFailure($"Metric '{metric.As}': {err.Message}");
@@ -455,10 +457,10 @@ public sealed partial class DocumentEngine
 
     private static DirectJsonReadOutcome WriteAggregateComplexDirectSync(
         sqlite3 db, RawHandleState? state, CollectionDefinition schema, AggregateRequest request,
-        Dictionary<string, CollectionDefinition> schemas, IBufferWriter<byte> destination, CancellationToken cancellationToken)
+        Dictionary<string, CollectionDefinition> schemas, IBufferWriter<byte> destination, CancellationToken cancellationToken, CompiledCollection? compiled = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (PrepareAggregateSql(schema, request, schemas, out var compiledWhere, out var columns, out var sql, out _, new RelatedProbe(db, state, schema, readsAll: true)) is { } validationError) { return validationError; }
+        if (PrepareAggregateSql(schema, request, schemas, out var compiledWhere, out var columns, out var sql, out _, new RelatedProbe(db, state, schema, readsAll: true), compiled) is { } validationError) { return validationError; }
         var keyPrefixes = new byte[columns.Count][];
         var isBool = new bool[columns.Count];
         for (var i = 0; i < columns.Count; i++)
@@ -510,7 +512,10 @@ public sealed partial class DocumentEngine
             if (rowCount > 0) { EnsureAggSpan(destination, ref dst, ref pos, 2); dst[pos++] = (byte)','; }
             else { EnsureAggSpan(destination, ref dst, ref pos, 1); }
             dst[pos++] = (byte)'{';
-            if (!TryWriteAggregateRowDirect(stmt, pStmt, keyPrefixes, isBool, destination, ref dst, ref pos)) { return AggregateOverflow(); }
+            if (!TryWriteAggregateRowDirect(db, stmt, pStmt, keyPrefixes, isBool, destination, ref dst, ref pos, out var decodeFailed))
+            {
+                return decodeFailed ? new StorageFailure("Failed to decode compact aggregate column payload.") : AggregateOverflow();
+            }
             EnsureAggSpan(destination, ref dst, ref pos, 1);
             dst[pos++] = (byte)'}';
             rowCount++;
@@ -605,7 +610,10 @@ public sealed partial class DocumentEngine
                 var sliceStart = buffer.WrittenCount + pos;
                 EnsureAggSpan(buffer, ref dst, ref pos, 1);
                 dst[pos++] = (byte)'{';
-                if (!TryWriteAggregateRowDirect(stmt, pStmt, keyPrefixes, isBool, buffer, ref dst, ref pos)) { return AggregateOverflow(); }
+                if (!TryWriteAggregateRowDirect(db, stmt, pStmt, keyPrefixes, isBool, buffer, ref dst, ref pos, out var decodeFailed))
+                {
+                    return decodeFailed ? new StorageFailure("Failed to decode compact aggregate column payload.") : AggregateOverflow();
+                }
                 EnsureAggSpan(buffer, ref dst, ref pos, 1);
                 dst[pos++] = (byte)'}';
                 slices.Add((sliceStart, (buffer.WrittenCount + pos) - sliceStart));
@@ -637,8 +645,9 @@ public sealed partial class DocumentEngine
     }
 
     private static bool TryWriteAggregateRowDirect(
-        sqlite3_stmt stmt, nint pStmt, byte[][] keyPrefixes, bool[] isBool, IBufferWriter<byte> destination, ref Span<byte> dst, ref int pos)
+        sqlite3 db, sqlite3_stmt stmt, nint pStmt, byte[][] keyPrefixes, bool[] isBool, IBufferWriter<byte> destination, ref Span<byte> dst, ref int pos, out bool decodeFailed)
     {
+        decodeFailed = false;
         for (var i = 0; i < keyPrefixes.Length; i++)
         {
             var prefix = keyPrefixes[i];
@@ -673,7 +682,24 @@ public sealed partial class DocumentEngine
             else
             {
                 var span = pStmt != 0 ? NativeSqlite.ColumnBlobSpan(pStmt, i) : raw.sqlite3_column_blob(stmt, i);
-                WriteAggUtf8String(destination, ref dst, ref pos, prefix, span);
+                if (colType == raw.SQLITE_BLOB && PayloadCodec.IsEncodedBlob(span))
+                {
+                    if (!PayloadCodec.TryDecodeToUtf8(span, out var decoded)
+                        && !(PayloadCodec.TryReadDictId(span, out var dictId)
+                            && ((pStmt != 0 && NativeFunctions.TryLoadDictionaryFromStmt(pStmt, dictId))
+                                || PayloadCodec.TryLoadDictionaryRaw(db, dictId))
+                            && PayloadCodec.TryDecodeToUtf8(span, out decoded)))
+                    {
+                        decodeFailed = true;
+                        return false;
+                    }
+
+                    WriteAggUtf8String(destination, ref dst, ref pos, prefix, decoded);
+                }
+                else
+                {
+                    WriteAggUtf8String(destination, ref dst, ref pos, prefix, span);
+                }
             }
         }
         return true;

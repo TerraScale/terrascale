@@ -346,7 +346,9 @@ internal static partial class OpLogApplier
                     SqliteWriteOutcome metadataOutcome;
                     if (hasSearchable)
                     {
-                        var ftsOutcome = await FtsIndex.SyncAsync(conn, tx, schema.Name, prepared.Id, prepared.SearchText, freshInsert: false, cancellationToken).ConfigureAwait(false);
+                        var ftsOutcome = compiled is { IsContentlessFts: true }
+                            ? await SyncContentlessFtsAsync(conn, tx, compiled, prepared.Id, prepared.SearchText, cancellationToken).ConfigureAwait(false)
+                            : await FtsIndex.SyncAsync(conn, tx, schema.Name, prepared.Id, prepared.SearchText, freshInsert: false, cancellationToken).ConfigureAwait(false);
                         metadataOutcome = ftsOutcome is int
                             ? await OpLogWriter.UpsertDocVersionAsync(conn, tx, entry.Collection, prepared.Id, entry.Hlc, entry.OriginNode, deleted: false, cancellationToken).ConfigureAwait(false)
                             : ftsOutcome;
@@ -364,6 +366,32 @@ internal static partial class OpLogApplier
                             : FinishWithReleasedAsync(conn, tx, schemas, schema, entry, prepared.Id, previousRow, displaced, replayDepth, now, cancellationToken)).ConfigureAwait(false);
                 }).ConfigureAwait(false);
         }
+    }
+
+    private static async ValueTask<SqliteWriteOutcome> SyncContentlessFtsAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        CompiledCollection compiled,
+        string id,
+        string searchText,
+        CancellationToken cancellationToken)
+    {
+        var rowidOutcome = await FtsIndex.LookupRowidAsync(conn, tx, compiled.Schema.Name, id, cancellationToken).ConfigureAwait(false);
+        if (rowidOutcome is SqliteBusy busy) { return busy; }
+        if (rowidOutcome is SqliteStorageFailure failure) { return failure; }
+        if (rowidOutcome is not IReadOnlyList<long> { Count: > 0 } found || found[0] <= 0) { return 0; }
+        var rowid = found[0];
+
+        var deleted = await FtsIndex.DeleteRowidAsync(conn, tx, compiled.Schema.Name, rowid, cancellationToken).ConfigureAwait(false);
+        if (deleted is not int || searchText.Length == 0) { return deleted; }
+
+        var fts = Identifiers.Quote(Identifiers.FtsTable(compiled.Schema.Name));
+        return await SqliteAdapter.ExecuteAsync(
+            conn,
+            tx,
+            $"INSERT INTO {fts} (rowid, content) VALUES (@rowid, @content);",
+            [("@rowid", rowid), ("@content", searchText)],
+            cancellationToken).ConfigureAwait(false);
     }
 
     private static async ValueTask<ApplyRemoteOpOutcome> DisplaceIncomingAsync(

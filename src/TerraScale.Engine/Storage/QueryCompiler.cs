@@ -114,7 +114,8 @@ internal static partial class QueryCompiler
         string alias = "t0",
         bool rowsKnown = false,
         string parameterPrefix = "@p",
-        RelatedProbe? probe = null)
+        RelatedProbe? probe = null,
+        CompiledCollection? compiled = null)
     {
         if (filter is null)
         {
@@ -122,11 +123,11 @@ internal static partial class QueryCompiler
         }
 
         var oneRow = NamesOneRow(schema, filter);
-        var counter = new Counter(parameterPrefix) { RowsKnown = rowsKnown, OneRow = oneRow };
-        var compiled = CompileWhole(schema, filter, allCollections, alias, counter);
-        return compiled is CompiledWhere plain && probe is not null && counter.HasRelation && !oneRow && !probe.ReadsOwnIndex(plain.Sql)
-            ? CompileWhole(schema, filter, allCollections, alias, new Counter(parameterPrefix) { RowsKnown = rowsKnown, Probe = probe })
-            : compiled;
+        var counter = new Counter(parameterPrefix) { RowsKnown = rowsKnown, OneRow = oneRow, Compiled = compiled };
+        var result = CompileWhole(schema, filter, allCollections, alias, counter);
+        return result is CompiledWhere plain && probe is not null && counter.HasRelation && !oneRow && !probe.ReadsOwnIndex(plain.Sql)
+            ? CompileWhole(schema, filter, allCollections, alias, new Counter(parameterPrefix) { RowsKnown = rowsKnown, Probe = probe, Compiled = compiled })
+            : result;
     }
 
     private static CompileWhereOutcome CompileWhole(
@@ -253,7 +254,7 @@ internal static partial class QueryCompiler
         var resolved = SchemaCompiler.ResolveFieldExpression(schema, fieldPath, alias);
         return resolved switch
         {
-            FieldExpression field => CompileLeaf(schema, node, field.Sql, fieldPath, DeclaredType(schema, fieldPath), parameters, counter),
+            FieldExpression field => CompileLeaf(schema, node, WrapJsonExtract(field.Sql, counter.Compiled), fieldPath, DeclaredType(schema, fieldPath), parameters, counter),
             FieldPathError err => new QueryCompileError($"Filter {err.Message}"),
         };
     }
@@ -331,6 +332,8 @@ internal static partial class QueryCompiler
         public bool OneRow { get; init; }
 
         public RelatedProbe? Probe { get; set; }
+
+        public CompiledCollection? Compiled { get; set; }
 
         public bool HasRelation { get; set; }
 
@@ -598,4 +601,63 @@ internal static partial class QueryCompiler
         element.ValueKind != JsonValueKind.Number
         || element.TryGetInt64(out _)
         || element.TryGetDouble(out var real) && double.IsFinite(real);
+
+    internal static string WrapJsonExtract(string expr, CompiledCollection? compiled)
+    {
+        if (!expr.StartsWith(JsonExtractPrefix, StringComparison.Ordinal))
+        {
+            return expr;
+        }
+
+        var comma = expr.IndexOf(',', JsonExtractPrefix.Length);
+        if (comma <= JsonExtractPrefix.Length)
+        {
+            return expr;
+        }
+
+        var rawTarget = expr.AsSpan(JsonExtractPrefix.Length, comma - JsonExtractPrefix.Length).Trim();
+        var alreadyWrapped = rawTarget.StartsWith("ts_json(") && rawTarget.Length > 8 && rawTarget[^1] == ')';
+        var innerTarget = alreadyWrapped ? rawTarget["ts_json(".Length..^1].Trim() : rawTarget;
+        var sqlCol = ExtractSqlColumnName(innerTarget);
+        var keepLegacy = compiled is not null && sqlCol.Length > 0 && compiled.HasLegacyExpressionIndexOnColumn(sqlCol);
+
+        if (keepLegacy)
+        {
+            return alreadyWrapped
+                ? $"json_extract({innerTarget}{expr.AsSpan(comma)}"
+                : expr;
+        }
+
+        return alreadyWrapped
+            ? expr
+            : $"json_extract(ts_json({innerTarget}){expr.AsSpan(comma)}";
+    }
+
+    internal static string WrapJsonColumn(string colExpr, CompiledCollection? compiled)
+    {
+        var trimmed = colExpr.AsSpan().Trim();
+        var alreadyWrapped = trimmed.StartsWith("ts_json(") && trimmed.Length > 8 && trimmed[^1] == ')';
+        var innerTarget = alreadyWrapped ? trimmed["ts_json(".Length..^1].Trim() : trimmed;
+        var sqlCol = ExtractSqlColumnName(innerTarget);
+        var keepLegacy = compiled is not null && sqlCol.Length > 0 && compiled.HasLegacyExpressionIndexOnColumn(sqlCol);
+
+        if (keepLegacy)
+        {
+            return alreadyWrapped ? innerTarget.ToString() : colExpr;
+        }
+
+        return alreadyWrapped ? colExpr : $"ts_json({colExpr})";
+    }
+
+    private static string ExtractSqlColumnName(ReadOnlySpan<char> target)
+    {
+        var dot = target.LastIndexOf('.');
+        var col = dot >= 0 ? target[(dot + 1)..] : target;
+        if (col.Length >= 2 && col[0] == '"' && col[^1] == '"')
+        {
+            col = col[1..^1];
+        }
+
+        return col.ToString();
+    }
 }

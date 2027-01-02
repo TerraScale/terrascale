@@ -6,6 +6,7 @@ namespace TerraScale.Server.Features.Replication;
 public sealed partial class OpLogCompactionWorker(
     DocumentEngine engine,
     ReplicationCoordinator coordinator,
+    ReplicationConfig replicationConfig,
     PeerDiscovery discovery,
     OpLogCompactionConfig config,
     OpLogCompactionReport report,
@@ -13,6 +14,10 @@ public sealed partial class OpLogCompactionWorker(
     TimeProvider timeProvider,
     ILogger<OpLogCompactionWorker> logger) : BackgroundService
 {
+    private readonly bool _isConfiguredStandalone = config.Enabled
+        && replicationConfig.PeersFilePath is null
+        && replicationConfig.PeersEnvRaw is null
+        && !discovery.IsConfigured;
     private static readonly TimeSpan WarnInterval = TimeSpan.FromHours(1);
 
     private static readonly TimeSpan InfoInterval = TimeSpan.FromMinutes(1);
@@ -39,9 +44,12 @@ public sealed partial class OpLogCompactionWorker(
     {
         if (!config.Enabled)
         {
+            engine.StandaloneCheck = static () => false;
             LogDisabled(logger, OpLogCompactionConfig.EnabledVariable);
             return Task.CompletedTask;
         }
+
+        engine.StandaloneCheck = () => _isConfiguredStandalone;
 
         _lastInfoAt = timeProvider.GetUtcNow();
         if (coordinator.OpLogHolds.LoadDetail is { } detail)
@@ -210,9 +218,13 @@ public sealed partial class OpLogCompactionWorker(
         var advances = HoldAdvancesOf(databaseKey);
         var resolution = coordinator.OpLogHolds.Resolve(databaseKey, names, scan.RestoreEpoch, config.PeerHoldBound);
         var scanned = now - scan.LastFullScan >= config.FullRescanEvery ? 0 : scan.ScannedThrough;
-        var plan = new OpLogCompactionPlan(scan.RestoreEpoch, resolution.Holds, now - config.Retention, now - config.DeletedRetention, scanned, config.BatchSize, config.MaxBatches, config.BatchPause)
+        var standalone = _isConfiguredStandalone && peers.Count == 0;
+        var maxBatches = standalone ? Math.Max(config.MaxBatches, 200) : config.MaxBatches;
+        var plan = new OpLogCompactionPlan(scan.RestoreEpoch, resolution.Holds, now - config.Retention, now - config.DeletedRetention, scanned, config.BatchSize, maxBatches, config.BatchPause)
         {
             SettledHorizon = ResolveSettledHorizon(names, resolution),
+            CompactLiveWrites = standalone,
+            Standalone = standalone,
         };
         var outcome = await engine.CompactOpLogAsync(databaseKey, plan, cancellationToken);
         await PruneStalePeerCursorsAsync(databaseKey, now, cancellationToken);
@@ -460,7 +472,8 @@ public sealed partial class OpLogCompactionWorker(
 
     private void OnGrown(string databaseKey)
     {
-        var due = timeProvider.GetUtcNow() + config.Interval;
+        var delay = _isConfiguredStandalone && discovery.GetPeers().Count == 0 && config.Interval > TimeSpan.FromSeconds(2) ? TimeSpan.FromSeconds(2) : config.Interval;
+        var due = timeProvider.GetUtcNow() + delay;
         lock (_lock)
         {
             _due.TryAdd(databaseKey, due);

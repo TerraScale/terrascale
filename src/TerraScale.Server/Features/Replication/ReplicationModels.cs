@@ -107,6 +107,8 @@ public sealed record ReplicationPullResponse(
 
     public long? SystemSeq { get; init; }
 
+    public long CompactedThrough { get; init; }
+
     public long QueueCompactedThrough { get; init; }
 }
 

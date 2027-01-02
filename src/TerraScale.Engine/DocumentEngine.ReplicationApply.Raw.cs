@@ -229,7 +229,7 @@ public sealed partial class DocumentEngine
                 }
 
                 if (RawUpsertDocVersion(db, state, entry.Collection, docId, entry.Hlc, entry.OriginNode) is { } dErr) { return MapRawStepOutcome(dErr); }
-                if (RawInsertOpLog(db, state, entry, docId, out var localSeq) is { } oErr) { return MapRawStepOutcome(oErr); }
+                if (RawInsertOpLog(db, state, entry, docId, CompactStorageEnabled, out var localSeq) is { } oErr) { return MapRawStepOutcome(oErr); }
 
                 watermarks.Record(entry.OriginNode, localSeq, entry.Hlc);
                 staged.Add((entry, localSeq, false));
@@ -560,6 +560,27 @@ public sealed partial class DocumentEngine
     {
         var hasUtf8 = prepared.SearchTextUtf8Length > 0 && prepared.SearchTextUtf8 is not null;
         var text = hasUtf8 ? string.Empty : prepared.SearchText;
+        if (compiled.IsContentlessFts)
+        {
+            var contentlessDelSql = compiled.FtsDeletePositionalSql;
+            if (SqliteRaw.BorrowExclusiveStatement(db, state, contentlessDelSql, out var cDelStmt, out var pcDel, skipClearBindings: true) is { } cDelPrepErr) { return cDelPrepErr; }
+            RawBindInt64(cDelStmt, pcDel, 1, rowid);
+            if (RawStepDoneExclusive(db, state, contentlessDelSql, cDelStmt, pcDel) is { } cDelErr) { return cDelErr; }
+            if (!hasUtf8 && text.Length == 0) { return null; }
+
+            var insertSql = compiled.FtsInsertPositionalSql;
+            if (SqliteRaw.BorrowExclusiveStatement(db, state, insertSql, out var cInsStmt, out var pcIns, skipClearBindings: true) is { } cInsPrepErr) { return cInsPrepErr; }
+            RawBindInt64(cInsStmt, pcIns, 1, rowid);
+            if (hasUtf8)
+            {
+                var span = prepared.SearchTextUtf8.AsSpan(0, prepared.SearchTextUtf8Length);
+                if (pcIns != 0) { _ = NativeSqlite.BindUtf8(pcIns, 2, span); }
+                else { SqliteRaw.BindUtf8(cInsStmt, 2, span); }
+            }
+            else { RawBindText(cInsStmt, pcIns, 2, text); }
+            return RawStepDoneExclusive(db, state, insertSql, cInsStmt, pcIns);
+        }
+
         if (!hasUtf8 && text.Length == 0)
         {
             var delSql = compiled.FtsDeletePositionalSql;
@@ -597,7 +618,7 @@ public sealed partial class DocumentEngine
         return null;
     }
 
-    private static SqliteWriteOutcome? RawInsertOpLog(sqlite3 db, RawHandleState state, OpLogEntry entry, string docId, out long localSeq)
+    private static SqliteWriteOutcome? RawInsertOpLog(sqlite3 db, RawHandleState state, OpLogEntry entry, string docId, bool compressPayload, out long localSeq)
     {
         localSeq = 0;
         var pOpLog = SqliteRaw.BorrowOpLogPtr(db, state, OpLogStmtSlot.InsertOpLog, RawInsertOpLogSql, out var opStmt, out var prepErr);
@@ -608,7 +629,16 @@ public sealed partial class DocumentEngine
         RawBindText(opStmt!, pOpLog, 4, entry.Kind);
         RawBindText(opStmt!, pOpLog, 5, entry.Collection);
         RawBindText(opStmt!, pOpLog, 6, docId);
-        RawBindText(opStmt!, pOpLog, 7, entry.Payload);
+        var payloadObj = OpLogWriter.TryCompressPayloadObject(entry.Kind, entry.Payload, compressPayload);
+        if (payloadObj is byte[] blob)
+        {
+            if (pOpLog != 0) { _ = NativeSqlite.BindBlob(pOpLog, 7, blob); }
+            else { raw.sqlite3_bind_blob(opStmt!, 7, blob); }
+        }
+        else
+        {
+            RawBindText(opStmt!, pOpLog, 7, entry.Payload);
+        }
         RawBindText(opStmt!, pOpLog, 8, entry.CreatedAt);
         if (entry.Epoch is { } ep) { RawBindInt64(opStmt!, pOpLog, 9, ep.Hlc); RawBindText(opStmt!, pOpLog, 10, ep.OriginNode); }
         else { RawBindNull(opStmt!, pOpLog, 9); RawBindNull(opStmt!, pOpLog, 10); }

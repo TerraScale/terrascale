@@ -254,6 +254,7 @@ public sealed partial class FileCatalogDb : IDisposable, IAsyncDisposable
         CREATE INDEX IF NOT EXISTS idx_file_oplog_older_format ON file_oplog(seq) WHERE catalog_format = 0;
         CREATE INDEX IF NOT EXISTS idx_objects_unversioned ON objects(bucket_id) WHERE hlc = 0 OR origin_node = '' OR gen_hlc = 0 OR gen_origin = '';
         CREATE INDEX IF NOT EXISTS idx_bucket_tombstones_name ON bucket_tombstones(project_id, bucket_name) WHERE bucket_name <> '';
+        CREATE INDEX IF NOT EXISTS idx_blobs_project_sha256 ON blobs (project_id, sha256) WHERE ref_count > 0;
 
         DROP TRIGGER IF EXISTS trg_buckets_ad;
         CREATE TRIGGER trg_buckets_ad AFTER DELETE ON buckets

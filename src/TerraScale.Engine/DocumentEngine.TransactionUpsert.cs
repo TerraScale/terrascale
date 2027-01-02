@@ -45,7 +45,7 @@ public sealed partial class DocumentEngine
 
     private TransactionOutcome? ExecuteTransactionUpsertRaw(
         sqlite3 db, RawHandleState state, string databaseKey, CompiledCollection compiled, TransactionOperation op,
-        TransactionResults results, List<PendingOp> pendingOps, DateTimeOffset utcNow, ReadOnlySpan<byte> nowUtf8, CancellationToken cancellationToken)
+        TransactionResults results, List<PendingOp> pendingOps, DateTimeOffset utcNow, ReadOnlySpan<byte> nowUtf8, ref List<(string Collection, ulong DictId)>? stagedDicts, CancellationToken cancellationToken)
     {
         var payload = op.Data!.Value;
         if (CheckPayloadText(payload) is { } badText) { return badText; }
@@ -57,11 +57,11 @@ public sealed partial class DocumentEngine
 
         if (!exists)
         {
-            var inserted = ExecuteInsertPreparedRaw(db, state, compiled, prepared, utcNow, nowUtf8, out var snapshot, out var bytes, cancellationToken);
+            var inserted = ExecuteInsertPreparedRaw(db, state, compiled, prepared, utcNow, nowUtf8, out var snapshot, out var bytes, cancellationToken, ref stagedDicts, databaseKey: databaseKey, canStageDict: true);
             return RecordWriteFromSnapshot(results, pendingOps, OpLogKinds.DocumentUpsert, op, inserted, snapshot, bytes, nowUtf8, Clock.Next());
         }
 
-        var updated = ExecuteUpsertOverwriteRaw(db, state, compiled, prepared, nowUtf8, cancellationToken);
+        var updated = ExecuteUpsertOverwriteRaw(db, state, compiled, prepared, nowUtf8, cancellationToken, databaseKey);
         if (updated is StoredDocument doc) { ObserveWriteTimestamp(databaseKey, doc.UpdatedAt); }
         return RecordWrite(results, pendingOps, OpLogKinds.DocumentUpsert, op, updated, Clock.Next());
     }

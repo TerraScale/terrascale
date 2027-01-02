@@ -212,25 +212,44 @@ public sealed partial class BackupService
         if (_tiering is not { IsEnabled: true } || latest.Label != "scheduled"
             || latest.StorageBackend != _storage.Backend || latest.CreatedByNode != _tiering.NodeId
             || latest.RawSha256 is not { Length: 64 } hash || latest.CompressedBytes <= 0
-            || now - latest.CreatedAt >= _config.ScheduleInterval * 3
             || (_config.RetentionDays > 0 && now - latest.CreatedAt >= TimeSpan.FromDays(_config.RetentionDays))
             || _engine.DatabaseExists(latest.DatabaseKey))
         {
             return false;
         }
 
-        var state = await _tiering.GetStateAsync(latest.DatabaseKey, cancellationToken);
-        var identical = state switch
+        var cold = await _tiering.GetStateAsync(latest.DatabaseKey, cancellationToken) switch
         {
-            DatabaseStorageState { Tier: StorageTier.Cold, Legacy: false } cold =>
-                cold.NodeId == _tiering.NodeId && cold.RawSha256 == hash && cold.RawBytes == latest.RawBytes
-                && cold.LastSeq == latest.LastSeq && cold.MaxHlc == latest.MaxHlc,
-            DatabaseStorageState => false,
-            TierStateMissing => false,
-            TierStorageFailure => false,
+            DatabaseStorageState { Tier: StorageTier.Cold, Legacy: false } found => found,
+            DatabaseStorageState => null,
+            TierStateMissing => null,
+            TierStorageFailure => null,
         };
+        if (cold is null
+            || cold.NodeId != _tiering.NodeId
+            || cold.S3Key is not { Length: > 0 }
+            || cold.RawBytes <= 0
+            || cold.RawSha256 is not { Length: 64 }
+            || cold.LastSeq != latest.LastSeq
+            || cold.MaxHlc != latest.MaxHlc)
+        {
+            return false;
+        }
 
-        if (!identical)
+        var sameVersion = (cold.LastSeq > 0 && cold.MaxHlc > 0)
+            || (cold.RawSha256 == hash && cold.RawBytes == latest.RawBytes);
+        if (!sameVersion)
+        {
+            return false;
+        }
+
+        var epochMatches = await _store.GetRestoreEpochAsync(latest.DatabaseKey, cancellationToken) switch
+        {
+            RestoreEpochInfo epoch => epoch.Epoch == cold.RestoreEpoch
+                && (epoch.RestoredAt is null || epoch.RestoredAt <= latest.CreatedAt),
+            BackupStorageFailure => false,
+        };
+        if (!epochMatches)
         {
             return false;
         }
@@ -513,8 +532,13 @@ public sealed partial class BackupService
                     && SystemDocuments.ReadString(document, "name") is { Length: > 0 } name
                     && !PlatformIdentity.IsProtectedDatabase(projectId, name))
                 {
+                    if (SystemStore.ToDatabaseInfo(document).Fork?.PreviewOwner is not null)
+                    {
+                        continue;
+                    }
+
                     if (!name.StartsWith("fork_", StringComparison.Ordinal)
-                        || _system is not null && await _system.GetDatabaseByNameAsync(projectId, name, cancellationToken) is DatabaseInfo db && DatabaseReadiness.IsReady(db))
+                        || _system is not null && await _system.GetDatabaseByNameAsync(projectId, name, cancellationToken) is DatabaseInfo db && db.Fork?.PreviewOwner is null && DatabaseReadiness.IsReady(db))
                     {
                         yield return new ScheduledBackupTarget(projectId, name, ReadTargetRegions(document));
                     }

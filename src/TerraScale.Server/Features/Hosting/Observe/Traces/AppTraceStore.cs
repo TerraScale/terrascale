@@ -2,6 +2,8 @@ using System.Collections.Concurrent;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using SQLitePCL;
+using TerraScale.Engine;
+using TerraScale.Engine.Storage;
 using TerraScale.Hosting;
 using TerraScale.Server.Infrastructure;
 
@@ -10,11 +12,13 @@ namespace TerraScale.Server.Features.Hosting.Observe.Traces;
 internal sealed partial class AppTraceStore(
     AppTraceConfig config,
     AppTraceRecorder recorder,
-    TimeProvider timeProvider) : IAsyncDisposable
+    TimeProvider timeProvider,
+    DocumentEngine? engine = null) : IAsyncDisposable
 {
     public const int PruneBatchRows = 2_000;
     public const int MaxPruneBatches = 200;
     public const int MaxReaders = 4;
+    private const int MinTraceCompressBytes = 128;
 
     private const string InsertSql =
         """
@@ -434,7 +438,7 @@ internal sealed partial class AppTraceStore(
                 {
                     spans = spansBlob.IsEmpty
                         ? []
-                        : JsonSerializer.Deserialize<List<StoredTraceSpan>>(spansBlob, ServerJson.Options) ?? [];
+                        : JsonSerializer.Deserialize<List<StoredTraceSpan>>(PayloadCodec.DecodeUtf8OrRaw(spansBlob), ServerJson.Options) ?? [];
                 }
                 catch (JsonException)
                 {
@@ -479,6 +483,9 @@ internal sealed partial class AppTraceStore(
         List<StoredTraceSegment> batch,
         CancellationToken cancellationToken)
     {
+        var compactStorage = engine?.CompactStorageEnabled ?? StorageFormatOptions.ResolveCompactStorage(
+            hasPeers: !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("TS_PEERS_FILE"))
+                || !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("TS_PEERS")));
         var outcome = await ExecuteAsync<AppTraceFlushOutcome>(
             async (conn, ct) =>
             {
@@ -489,8 +496,11 @@ internal sealed partial class AppTraceStore(
                 {
                     ct.ThrowIfCancellationRequested();
                     var seg = batch[i];
-                    var spansBytes = JsonSerializer.SerializeToUtf8Bytes(seg.Spans, ServerJson.Options);
-                    var approxBytes = Math.Max(seg.ApproxBytes, 256 + spansBytes.Length);
+                    var rawSpansBytes = JsonSerializer.SerializeToUtf8Bytes(seg.Spans, ServerJson.Options);
+                    var spansBytes = compactStorage && PayloadCodec.TryCompressStandalone(rawSpansBytes, out var compressed, MinTraceCompressBytes)
+                        ? compressed
+                        : rawSpansBytes;
+                    var approxBytes = 256 + spansBytes.Length;
                     BindSegment(db, insert, seg, spansBytes, approxBytes);
                     var rc = raw.sqlite3_step(insert);
                     if (rc != raw.SQLITE_DONE)

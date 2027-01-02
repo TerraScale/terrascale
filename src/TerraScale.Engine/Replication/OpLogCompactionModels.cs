@@ -13,6 +13,10 @@ public sealed record OpLogCompactionPlan(
     TimeSpan BatchPause)
 {
     public long SettledHorizon { get; init; }
+
+    public bool CompactLiveWrites { get; init; } = true;
+
+    public bool Standalone { get; init; }
 }
 
 public readonly record struct OpLogConsumerHold(string Consumer, long Seq, DateTimeOffset UpdatedAt);

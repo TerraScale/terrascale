@@ -19,6 +19,7 @@ internal sealed unsafe class SnapshotFile(long length, SnapshotNavigation? navig
     [ThreadStatic] private static SnapshotFile? _opening;
 
     private readonly List<SnapshotSegment> _segments = [];
+    private bool _dictionariesLoaded;
     internal long? Missing { get; private set; }
 
     internal bool TryAdd(long requested, SnapshotSegment segment)
@@ -54,6 +55,14 @@ internal sealed unsafe class SnapshotFile(long length, SnapshotNavigation? navig
         try
         {
             connection.Open();
+            if (!_dictionariesLoaded && connection.Handle is { } db)
+            {
+                PayloadCodec.LoadDictionariesRaw(db);
+                if (Missing is null)
+                {
+                    _dictionariesLoaded = true;
+                }
+            }
         }
         finally
         {

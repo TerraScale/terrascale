@@ -170,7 +170,7 @@ public sealed partial class DocumentEngine
         if (slot.Catalog is not { } catalog) { outcome = default; return false; }
         if (!catalog.TryGetCollection(collectionName, out var compiled)) { outcome = new CollectionNotFound(collectionName); return true; }
 
-        var compiledWhere = QueryCompiler.CompileWhere(compiled.Schema, where, catalog.Schemas, "t0");
+        var compiledWhere = QueryCompiler.CompileWhere(compiled.Schema, where, catalog.Schemas, "t0", compiled: compiled);
         if (compiledWhere is QueryCompileError whereError) { outcome = new EngineValidationFailure(whereError.Message); return true; }
         var clause = compiledWhere switch { CompiledWhere w => w, QueryCompileError => new CompiledWhere("1 = 0", []) };
 
@@ -279,7 +279,7 @@ public sealed partial class DocumentEngine
             if (loaded is StorageFailure loadFailure) { return loadFailure; }
             if (loaded is not CompiledSchemaCatalog catalog || !catalog.TryGetCollection(collectionName, out var compiled)) { return new CollectionNotFound(collectionName); }
 
-            var compiledWhere = QueryCompiler.CompileWhere(compiled.Schema, where, catalog.Schemas, "t0");
+            var compiledWhere = QueryCompiler.CompileWhere(compiled.Schema, where, catalog.Schemas, "t0", compiled: compiled);
             if (compiledWhere is QueryCompileError whereError) { return new EngineValidationFailure(whereError.Message); }
             var clause = compiledWhere switch { CompiledWhere w => w, QueryCompileError => new CompiledWhere("1 = 0", []) };
 
@@ -368,6 +368,7 @@ public sealed partial class DocumentEngine
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        EnsureDictionariesLoadedRaw(db, databaseKey);
 
         var schema = compiled.Schema;
         var fields = schema.Fields;
@@ -377,7 +378,7 @@ public sealed partial class DocumentEngine
         if (!compiled.HasRealFields
             && fieldCount <= CompiledCollection.MaxSqlJsonObjectFields
             && !compiledPatch.TouchesExtras
-            && (!compiledPatch.TouchesSearchable || !compiled.HasSearchableFields))
+            && (!compiledPatch.TouchesSearchable || !compiled.HasFtsTable || !compiled.HasSearchableFields))
         {
             return RunBulkTypedUpdateFastJson(db, state, databaseKey, compiled, clause, compiledPatch, out utcNow, cancellationToken);
         }
@@ -402,7 +403,7 @@ public sealed partial class DocumentEngine
         var rowids = new List<long>(64);
         var pending = new List<PendingOp>(64);
         var extraJsons = compiledPatch.TouchesExtras ? new List<string>(64) : null;
-        var ftsChanges = compiledPatch.TouchesSearchable && compiled.HasSearchableFields ? new List<BulkFtsChange>(64) : null;
+        var ftsChanges = compiledPatch.TouchesSearchable && compiled.HasFtsTable && compiled.HasSearchableFields ? new List<BulkFtsChange>(64) : null;
         var buffer = EngineJson.AcquireBuffer();
         var selectSql = $"SELECT {compiled.SelectColumnsT0}, t0.rowid, {QueryCompiler.NextUpdatedAtSql("@_now")} FROM {compiled.QuotedTable} t0 WHERE ({clause.Sql}) ORDER BY t0.id ASC LIMIT @bulkLimit;";
         if (SqliteRaw.Prepare(db, selectSql, out var selectStmt) is { } selectPrepErr)
@@ -433,7 +434,7 @@ public sealed partial class DocumentEngine
                 var createdAtSpan = raw.sqlite3_column_blob(selectStmt, 1);
                 var rowid = raw.sqlite3_column_int64(selectStmt, rowidOrdinal);
 
-                var extraSpan = isHybrid ? raw.sqlite3_column_blob(selectStmt, extraOrdinal) : default;
+                var extraSpan = isHybrid ? DocumentCodec.DecodeColJson(selectStmt, 0, extraOrdinal, out _) : default;
                 var hasExistingExtras = isHybrid && !DocumentCodec.IsEmptyJsonObject(extraSpan);
                 Dictionary<string, JsonElement>? existingExtras = null;
                 Dictionary<string, JsonElement>? updatedExtras = null;
@@ -520,8 +521,9 @@ public sealed partial class DocumentEngine
 
                 if (ftsChanges is not null)
                 {
-                    var oldText = ComputeRawSearchText(fields, selectStmt, compiled.Schema.SearchUndeclared == false ? null : existingExtras, patchedByIndex: null);
-                    var newText = ComputeRawSearchText(fields, selectStmt, compiled.Schema.SearchUndeclared == false ? null : compiledPatch.TouchesExtras ? updatedExtras : existingExtras, patchedByIndex);
+                    var indexExtra = compiled.IndexExtraForSearch && compiled.Schema.SearchUndeclared != false;
+                    var oldText = ComputeRawSearchText(fields, selectStmt, existingExtras, patchedByIndex: null, indexExtra);
+                    var newText = ComputeRawSearchText(fields, selectStmt, compiledPatch.TouchesExtras ? updatedExtras : existingExtras, patchedByIndex, indexExtra);
                     if (!string.Equals(oldText, newText, StringComparison.Ordinal))
                     {
                         ftsChanges.Add(new BulkFtsChange(rowid, id, newText));
@@ -548,12 +550,12 @@ public sealed partial class DocumentEngine
 
         if (!compiledPatch.TouchesExtras)
         {
-            if (ExecuteBulkUpdateSetBased(db, compiled, compiledPatch, now, rowids, cancellationToken) is { } failed)
+            if (ExecuteBulkUpdateSetBased(db, databaseKey, compiled, compiledPatch, now, rowids, cancellationToken) is { } failed)
             {
                 return new BulkApplied(MapBulkWriteError(failed), []);
             }
         }
-        else if (ExecuteBulkUpdatePerRow(db, compiled, compiledPatch, now, written, extraJsons!, cancellationToken) is { } failed)
+        else if (ExecuteBulkUpdatePerRow(db, databaseKey, compiled, compiledPatch, now, written, extraJsons!, cancellationToken) is { } failed)
         {
             return new BulkApplied(failed, []);
         }
@@ -568,9 +570,11 @@ public sealed partial class DocumentEngine
         return new BulkApplied(new BulkWriteResponse(written.Count, written.Count, written), pending);
     }
 
-    private static SqliteWriteOutcome? ExecuteBulkUpdateSetBased(
-        sqlite3 db, CompiledCollection compiled, CompiledBulkPatch compiledPatch, string now, List<long> rowids, CancellationToken cancellationToken)
+    private SqliteWriteOutcome? ExecuteBulkUpdateSetBased(
+        sqlite3 db, string databaseKey, CompiledCollection compiled, CompiledBulkPatch compiledPatch, string now, List<long> rowids, CancellationToken cancellationToken)
     {
+        var compact = CompactStorageEnabled;
+        var dictId = compact ? GetCollectionDictIdRaw(db, databaseKey, compiled) : 0UL;
         var typedCols = compiledPatch.TypedColumns;
         var setBuilder = new StringBuilder("_updated_at = ").Append(QueryCompiler.NextUpdatedAtSql("?1"));
         for (var c = 0; c < typedCols.Count; c++) { setBuilder.Append(", ").Append(typedCols[c].QuotedColumn).Append(" = ?").Append(c + 2); }
@@ -590,7 +594,7 @@ public sealed partial class DocumentEngine
             try
             {
                 raw.sqlite3_bind_text(stmt, 1, now);
-                for (var c = 0; c < typedCols.Count; c++) { SqliteRaw.BindValue(stmt, c + 2, typedCols[c].SqlValue); }
+                for (var c = 0; c < typedCols.Count; c++) { BindPatchedColumnValue(stmt, c + 2, compiled, typedCols[c], compact, dictId); }
                 for (var i = 0; i < count; i++) { raw.sqlite3_bind_int64(stmt, idParamStart + i, rowids[offset + i]); }
                 if (SqliteRaw.StepDone(db, stmt) is { } stepErr) { return stepErr; }
             }
@@ -599,9 +603,12 @@ public sealed partial class DocumentEngine
         return null;
     }
 
-    private static BulkWriteOutcome? ExecuteBulkUpdatePerRow(
-        sqlite3 db, CompiledCollection compiled, CompiledBulkPatch compiledPatch, string now, List<string> ids, List<string> extraJsons, CancellationToken cancellationToken)
+    private BulkWriteOutcome? ExecuteBulkUpdatePerRow(
+        sqlite3 db, string databaseKey, CompiledCollection compiled, CompiledBulkPatch compiledPatch, string now, List<string> ids, List<string> extraJsons, CancellationToken cancellationToken)
     {
+        var compact = CompactStorageEnabled;
+        var dictId = compact ? GetCollectionDictIdRaw(db, databaseKey, compiled) : 0UL;
+        var allowCompactExtra = compact && !compiled.HasLegacyExpressionIndexOnColumn("_extra");
         var typedCols = compiledPatch.TypedColumns;
         var setSql = new StringBuilder("_updated_at = ").Append(QueryCompiler.NextUpdatedAtSql("?2"));
         var paramIdx = 3;
@@ -613,12 +620,12 @@ public sealed partial class DocumentEngine
         try
         {
             raw.sqlite3_bind_text(stmt, 2, now);
-            for (var c = 0; c < typedCols.Count; c++) { SqliteRaw.BindValue(stmt, c + 3, typedCols[c].SqlValue); }
+            for (var c = 0; c < typedCols.Count; c++) { BindPatchedColumnValue(stmt, c + 3, compiled, typedCols[c], compact, dictId); }
             for (var i = 0; i < ids.Count; i++)
             {
                 if ((i & 31) == 0 && i > 0) { cancellationToken.ThrowIfCancellationRequested(); }
                 raw.sqlite3_bind_text(stmt, 1, ids[i]);
-                raw.sqlite3_bind_text(stmt, extraParamIdx, extraJsons[i]);
+                CompactWriteHelpers.BindCompactJsonString(stmt, extraParamIdx, extraJsons[i], allowCompactExtra, dictId);
                 if (SqliteRaw.StepDone(db, stmt) is { } stepErr) { return MapBulkWriteError(stepErr); }
                 raw.sqlite3_reset(stmt);
             }
@@ -638,6 +645,7 @@ public sealed partial class DocumentEngine
         JsonElement patch,
         CancellationToken cancellationToken)
     {
+        EnsureDictionariesLoadedRaw(SqliteRaw.GetHandle(conn), databaseKey);
         List<(string Name, object? Value)> selectParams = [.. clause.Parameters, ("@bulkLimit", MaxBulkDocuments + 1)];
         var selected = await SqliteAdapter.QueryAsync(
             conn,

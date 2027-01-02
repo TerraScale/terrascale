@@ -102,7 +102,7 @@ internal static partial class DocumentCodec
         var mode = compiled.Schema.Mode;
         if (projection is null && mode == CollectionMode.Schemaless)
         {
-            var data = NativeSqlite.ColumnBlobSpan(pStmt, 3);
+            var data = DecodeColJson(null, pStmt, 3, out _);
             if (data.IsEmpty) { data = "{}"u8; }
             var output = destination.GetSpan(128 + id.Length + data.Length);
             var written = 0;
@@ -127,7 +127,7 @@ internal static partial class DocumentCodec
         WriteTypedFieldsDirectBodyNative(specs, pStmt, 3, destination, ref dst, ref pos);
         if (projection?.ExtraFields is { } fields)
         {
-            var data = NativeSqlite.ColumnBlobSpan(pStmt, 3 + specs.Length);
+            var data = DecodeColJson(null, pStmt, 3 + specs.Length, out _);
             var reader = new Utf8JsonReader(data);
             var pending = IsEmptyJsonObject(data) ? 0 : (1 << fields.Length) - 1;
             var comma = specs.Length != 0;

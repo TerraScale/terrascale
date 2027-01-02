@@ -147,14 +147,16 @@ public sealed partial class WebhookDispatcher : BackgroundService
     }
 
     private static readonly TimeSpan AbandonedPruneMargin = TimeSpan.FromDays(1);
+    private static readonly TimeSpan StuckDeliveryRetention = TimeSpan.FromDays(7);
 
     public async ValueTask<WebhookPruneOutcome> PruneExpiredDeliveriesAsync(CancellationToken cancellationToken)
     {
         var cutoff = _time.GetUtcNow() - _config.DeliveryRetention;
+        var staleCutoff = cutoff - StuckDeliveryRetention;
         var total = 0;
         for (var batch = 0; batch < MaxPruneBatchesPerPass; batch++)
         {
-            var pruned = await _store.PruneDeliveriesAsync(NodeId, cutoff, cutoff - AbandonedPruneMargin, PruneBatch, cancellationToken);
+            var pruned = await _store.PruneDeliveriesAsync(NodeId, cutoff, cutoff - AbandonedPruneMargin, PruneBatch, cancellationToken, staleCutoff);
             var removed = pruned switch
             {
                 int count => count,

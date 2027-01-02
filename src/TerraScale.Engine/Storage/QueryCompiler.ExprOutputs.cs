@@ -31,10 +31,11 @@ internal static partial class QueryCompiler
         ExprNode expr,
         SortSpec sort,
         string alias,
-        int index)
+        int index,
+        CompiledCollection? compiledCollection = null)
     {
         var parameters = new List<(string Name, object? Value)>();
-        var scope = new ExprScope(schema, allCollections, alias, parameters, new Counter($"@_s{index}_"));
+        var scope = new ExprScope(schema, allCollections, alias, parameters, new Counter($"@_s{index}_") { Compiled = compiledCollection });
         var compiled = CompileExpr(expr, $"sort[{index}].expr", scope, 0);
         if (compiled is not CompiledExpr value)
         {
@@ -51,7 +52,8 @@ internal static partial class QueryCompiler
         CollectionDefinition schema,
         IReadOnlyDictionary<string, CollectionDefinition> allCollections,
         IReadOnlyList<ComputedField> computed,
-        string alias)
+        string alias,
+        CompiledCollection? compiledCollection = null)
     {
         if (computed.Count > QueryLimits.MaxComputedFields)
         {
@@ -59,7 +61,7 @@ internal static partial class QueryCompiler
         }
 
         var parameters = new List<(string Name, object? Value)>();
-        var counter = new Counter("@_x");
+        var counter = new Counter("@_x") { Compiled = compiledCollection };
         var scope = new ExprScope(schema, allCollections, alias, parameters, counter);
         var names = new string[computed.Count];
         var kinds = new ComputedKind[computed.Count];
@@ -184,10 +186,11 @@ internal static partial class QueryCompiler
         ExprNode expr,
         string alias,
         string parameterPrefix,
-        string path)
+        string path,
+        CompiledCollection? compiledCollection = null)
     {
         var parameters = new List<(string Name, object? Value)>();
-        var scope = new ExprScope(schema, allCollections, alias, parameters, new Counter(parameterPrefix));
+        var scope = new ExprScope(schema, allCollections, alias, parameters, new Counter(parameterPrefix) { Compiled = compiledCollection });
         var compiled = CompileExpr(expr, path, scope, 0);
         if (compiled is not CompiledExpr value)
         {

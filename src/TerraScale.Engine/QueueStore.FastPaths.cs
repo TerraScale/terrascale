@@ -193,7 +193,7 @@ internal readonly partial struct QueueStore
                 list.Add(new ReceiveCandidate(
                     ColInt64(stmt, pStmt, 0),
                     ColString(stmt, pStmt, 1),
-                    ColTextSpan(stmt, pStmt, 2).ToArray(),
+                    DecodeBodyBytes(stmt, pStmt, 2),
                     ColType(stmt, pStmt, 3) == raw.SQLITE_NULL ? null : ColString(stmt, pStmt, 3),
                     (int)ColInt64(stmt, pStmt, 4),
                     ColInt64(stmt, pStmt, 5),
@@ -465,6 +465,7 @@ internal readonly partial struct QueueStore
     {
         string rQueue, rId;
         byte[] rBody;
+        var rBodyIsBlob = false;
         long rCreated;
         string? rLane, rError, traceparent = null, key = null;
         var priority = 0L;
@@ -500,7 +501,8 @@ internal readonly partial struct QueueStore
                 found = true;
                 rQueue = ColString(stmt, pStmt, 0);
                 rId = ColString(stmt, pStmt, 1);
-                rBody = ColTextSpan(stmt, pStmt, 2).ToArray();
+                rBodyIsBlob = ColType(stmt, pStmt, 2) == raw.SQLITE_BLOB;
+                rBody = (rBodyIsBlob ? (pStmt != 0 ? NativeSqlite.ColumnBlobSpan(pStmt, 2) : raw.sqlite3_column_blob(stmt, 2)) : ColTextSpan(stmt, pStmt, 2)).ToArray();
                 rCreated = ColInt64(stmt, pStmt, 3);
                 rLane = ColType(stmt, pStmt, 4) == raw.SQLITE_NULL ? null : ColString(stmt, pStmt, 4);
                 rError = ColType(stmt, pStmt, 5) == raw.SQLITE_NULL ? null : ColString(stmt, pStmt, 5);
@@ -529,7 +531,7 @@ internal readonly partial struct QueueStore
             var pStmt = insLease.StmtPtr;
             BindText(stmt, pStmt, 1, rQueue);
             BindText(stmt, pStmt, 2, rId);
-            BindUtf8(stmt, pStmt, 3, rBody);
+            if (rBodyIsBlob) { BindBlob(stmt, pStmt, 3, rBody); } else { BindUtf8(stmt, pStmt, 3, rBody); }
             BindInt64(stmt, pStmt, 4, rCreated);
             BindInt64(stmt, pStmt, 5, due);
             if (rLane is not null) { BindText(stmt, pStmt, 6, rLane); } else { BindNull(stmt, pStmt, 6); }

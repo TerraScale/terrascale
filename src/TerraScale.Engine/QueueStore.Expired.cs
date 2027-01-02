@@ -57,4 +57,54 @@ internal readonly partial struct QueueStore
         pending?.Add(new PendingOp(OpLogKinds.Queue, "ts_queues", null, string.Empty, 0, SerializeRemoveBatchDeltaFast(in meta, queueUtf8, _now, removed)));
         dropped.Clear();
     }
+
+    internal (int KeysDeleted, int TombstonesDeleted) PruneMaintenance(int maxBatches = 10)
+    {
+        if (!HasSchemaReadOnly()) { return (0, 0); }
+        var keysDeleted = 0;
+        var batches = Math.Clamp(maxBatches, 1, 100);
+        for (var i = 0; i < batches; i++)
+        {
+            var deleted = ExecutePruneBatch(PruneKeysSql, _now);
+            keysDeleted += deleted;
+            if (deleted < 1000) { break; }
+        }
+
+        var nextMin = ReadMinKeyExpiry();
+        if (nextMin is null) { _handleState.NextPruneCheckMs = _now + PruneCheckIntervalMs; }
+        else if (nextMin.Value <= _now) { _handleState.NextPruneCheckMs = _now; }
+        else
+        {
+            var cap = _now + PruneCheckIntervalMs;
+            _handleState.NextPruneCheckMs = nextMin.Value < cap ? nextMin.Value : cap;
+        }
+
+        var tombstonesDeleted = 0;
+        if (CheckSchemaQuery("SELECT 1 FROM sqlite_schema WHERE name='_ts_job_tombstones' AND type='table'"))
+        {
+            var cutoff = _now - TombstoneRetentionMs;
+            for (var i = 0; i < batches; i++)
+            {
+                var deleted = ExecutePruneBatch(PruneTombstonesSql, cutoff);
+                tombstonesDeleted += deleted;
+                if (deleted < 1000) { break; }
+            }
+        }
+
+        return (keysDeleted, tombstonesDeleted);
+    }
+
+    private int ExecutePruneBatch(string sql, long cutoff)
+    {
+        Borrow(sql, out var lease);
+        var healthy = false;
+        var wasReset = false;
+        try
+        {
+            BindInt64(lease.Stmt!, lease.StmtPtr, 1, cutoff);
+            StepDoneAndReset(lease.Stmt!, lease.StmtPtr, ref healthy, ref wasReset);
+            return raw.sqlite3_changes(_db);
+        }
+        finally { lease.Return(healthy, alreadyReset: wasReset); }
+    }
 }

@@ -10,7 +10,15 @@ public readonly record struct HeldPosition(DatabaseSummaryOutcome Summary, bool 
 
 public sealed partial class DocumentEngine
 {
-    private const string OpeningChangesNothingSql = """
+    private const string CustomerOpeningChangesNothingSql = """
+        SELECT (SELECT user_version FROM pragma_user_version) = @version
+            AND (SELECT COUNT(DISTINCT name) FROM sqlite_schema WHERE name IN (SELECT value FROM json_each(@objects))) = json_array_length(@objects)
+            AND EXISTS (SELECT 1 FROM _ts_catalog_version WHERE id = 1)
+            AND EXISTS (SELECT 1 FROM _ts_meta WHERE key = @repaired AND value = '1')
+            AND NOT EXISTS (SELECT 1 FROM _ts_deferred_ops WHERE attempts >= 0);
+        """;
+
+    private const string PlatformOpeningChangesNothingSql = """
         SELECT (SELECT user_version FROM pragma_user_version) = @version
             AND (SELECT COUNT(DISTINCT name) FROM sqlite_schema WHERE name IN (SELECT value FROM json_each(@objects))) = json_array_length(@objects)
             AND EXISTS (SELECT 1 FROM _ts_catalog_version WHERE id = 1)
@@ -21,7 +29,9 @@ public sealed partial class DocumentEngine
             AND NOT EXISTS (SELECT 1 FROM _ts_replication_backlogs NOT INDEXED);
         """;
 
-    private static readonly Lazy<string> BootstrapObjects = new(ListBootstrapObjects);
+    private static readonly Lazy<string> CustomerBootstrapObjects = new(() => ListBootstrapObjects(isPlatform: false));
+
+    private static readonly Lazy<string> PlatformBootstrapObjects = new(() => ListBootstrapObjects(isPlatform: true));
 
     public async ValueTask<HeldPosition> ReadHeldPositionAsync(string databaseKey, CancellationToken cancellationToken = default)
     {
@@ -68,7 +78,7 @@ public sealed partial class DocumentEngine
             }
 
             SqliteAdapter.SkipCheckpointOnClose(handle);
-            if (!await OpeningChangesNothingAsync(conn, cancellationToken).ConfigureAwait(false))
+            if (!await OpeningChangesNothingAsync(conn, databaseKey, cancellationToken).ConfigureAwait(false))
             {
                 return null;
             }
@@ -82,7 +92,7 @@ public sealed partial class DocumentEngine
         }
     }
 
-    private async ValueTask<bool> OpeningChangesNothingAsync(SqliteConnection conn, CancellationToken cancellationToken)
+    private async ValueTask<bool> OpeningChangesNothingAsync(SqliteConnection conn, string databaseKey, CancellationToken cancellationToken)
     {
         var journal = await SqliteAdapter.ScalarAsync(conn, transaction: null, "PRAGMA journal_mode;", [], cancellationToken).ConfigureAwait(false);
         if (journal is not SqliteScalarValue { Value: "wal" })
@@ -90,21 +100,24 @@ public sealed partial class DocumentEngine
             return false;
         }
 
+        var isPlatform = IsPlatformDatabaseKey(databaseKey);
         var unchanged = await SqliteAdapter.ScalarAsync(
             conn,
             transaction: null,
-            OpeningChangesNothingSql,
-            [("@version", CurrentSchemaVersion), ("@objects", BootstrapObjects.Value), ("@repaired", SetNullRepairedMetaKey), ("@self", nodeId)],
+            isPlatform ? PlatformOpeningChangesNothingSql : CustomerOpeningChangesNothingSql,
+            [("@version", CurrentSchemaVersion), ("@objects", isPlatform ? PlatformBootstrapObjects.Value : CustomerBootstrapObjects.Value), ("@repaired", SetNullRepairedMetaKey), ("@self", nodeId)],
             cancellationToken).ConfigureAwait(false);
         return unchanged is SqliteScalarValue { Value: 1L };
     }
 
-    private static string ListBootstrapObjects()
+    private static string ListBootstrapObjects(bool isPlatform)
     {
         using var conn = new SqliteConnection("Data Source=:memory:;Pooling=False");
         conn.Open();
         using var create = conn.CreateCommand();
-        create.CommandText = $"{DatabaseBootstrapSql}\n{ReplicationSchema.BootstrapSql}";
+        create.CommandText = isPlatform
+            ? $"{DatabaseBootstrapSql}\n{ReplicationSchema.BootstrapSql}\n{ReplicationSchema.PlatformBootstrapSql}"
+            : $"{DatabaseBootstrapSql}\n{ReplicationSchema.BootstrapSql}";
         create.ExecuteNonQuery();
         using var list = conn.CreateCommand();
         list.CommandText = "SELECT DISTINCT name FROM sqlite_schema WHERE name NOT LIKE 'sqlite\\_%' ESCAPE '\\';";

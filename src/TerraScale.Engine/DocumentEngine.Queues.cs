@@ -83,7 +83,7 @@ public sealed partial class DocumentEngine
                 if (!TryBeginDeferredRaw(rawLease.Handle, rawLease.State, out var txFail)) { outcome = txFail; return true; }
                 txStarted = true;
             }
-            var store = new QueueStore(rawLease.Handle, rawLease.State, timeProvider.GetUtcNow().ToUnixTimeMilliseconds());
+            var store = new QueueStore(rawLease.Handle, rawLease.State, timeProvider.GetUtcNow().ToUnixTimeMilliseconds(), CompactStorageEnabled);
             outcome = store.RunReadOnly(command);
             return true;
         }
@@ -169,7 +169,7 @@ public sealed partial class DocumentEngine
 
             var utcNow = timeProvider.GetUtcNow();
             var nowMs = utcNow.ToUnixTimeMilliseconds();
-            var store = new QueueStore(db, state, nowMs);
+            var store = new QueueStore(db, state, nowMs, CompactStorageEnabled);
             var recordOps = opLogEnabled || HasLocalCommitListeners;
             var pending = recordOps ? RentQueuePendingOps() : null;
             var committed = false;
@@ -270,7 +270,7 @@ public sealed partial class DocumentEngine
             if (result is StorageFailure or QueueFailure || !mutated)
             {
                 await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
-                KeepQueueSchema(conn, new QueueStore(conn, tx, 0), databaseKey);
+                KeepQueueSchema(conn, new QueueStore(conn, tx, 0, CompactStorageEnabled), databaseKey);
                 return result;
             }
             if (!recordOps || pending!.Count == 0)
@@ -329,7 +329,7 @@ public sealed partial class DocumentEngine
 
     private QueueOutcome ExecuteQueue(SqliteConnection conn, SqliteTransaction tx, QueueCommand command, List<PendingOp>? pending, out bool mutated)
     {
-        var store = new QueueStore(conn, tx, timeProvider.GetUtcNow().ToUnixTimeMilliseconds());
+        var store = new QueueStore(conn, tx, timeProvider.GetUtcNow().ToUnixTimeMilliseconds(), CompactStorageEnabled);
         return ExecuteQueueStore(in store, command, pending, out mutated);
     }
 
@@ -349,7 +349,7 @@ public sealed partial class DocumentEngine
                 {
                     if (!TryBeginDeferredRaw(rawLease.Handle, rawLease.State, out var txFail)) { return txFail; }
                     txStarted = true;
-                    var store = new QueueStore(rawLease.Handle, rawLease.State, timeProvider.GetUtcNow().ToUnixTimeMilliseconds());
+                    var store = new QueueStore(rawLease.Handle, rawLease.State, timeProvider.GetUtcNow().ToUnixTimeMilliseconds(), CompactStorageEnabled);
                     return store.ReadNewestDeadLetters(queue, limit);
                 }
                 catch (SqliteException ex)
@@ -387,7 +387,7 @@ public sealed partial class DocumentEngine
             try
             {
                 var db = SqliteRaw.GetHandle(scope.Connection);
-                var store = new QueueStore(db, SqliteAdapter.GetPooledHandleState(db), timeProvider.GetUtcNow().ToUnixTimeMilliseconds());
+                var store = new QueueStore(db, SqliteAdapter.GetPooledHandleState(db), timeProvider.GetUtcNow().ToUnixTimeMilliseconds(), CompactStorageEnabled);
                 return store.ReadNewestDeadLetters(queue, limit);
             }
             catch (SqliteException ex)
@@ -395,6 +395,60 @@ public sealed partial class DocumentEngine
                 cancellationToken.ThrowIfCancellationRequested();
                 var primary = ex.SqliteErrorCode & 0xFF;
                 return primary is raw.SQLITE_BUSY or raw.SQLITE_LOCKED ? StorageFailure.Busy(ex.Message) : new StorageFailure(ex.Message);
+            }
+        }
+    }
+
+    public async ValueTask<(int KeysDeleted, int TombstonesDeleted)> PruneQueueMaintenanceAsync(
+        string databaseKey,
+        int maxBatches = 10,
+        CancellationToken cancellationToken = default)
+    {
+        if (IsPlatformDatabaseKey(databaseKey) || cancellationToken.IsCancellationRequested)
+        {
+            return (0, 0);
+        }
+
+        await using var gate = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        if (!DatabaseExists(databaseKey) || _pendingRemoteDeletes.ContainsKey(databaseKey))
+        {
+            return (0, 0);
+        }
+
+        var opened = await OpenHotLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        if (opened is not HotConnectionScope scope)
+        {
+            return (0, 0);
+        }
+
+        using (scope)
+        {
+            var conn = scope.Connection;
+            if (!SqliteAdapter.TryBeginImmediate(conn, out var tx, out _))
+            {
+                return (0, 0);
+            }
+
+            await using (tx)
+            {
+                try
+                {
+                    var store = new QueueStore(conn, tx, timeProvider.GetUtcNow().ToUnixTimeMilliseconds(), CompactStorageEnabled);
+                    var result = store.PruneMaintenance(maxBatches);
+                    if (result.KeysDeleted == 0 && result.TombstonesDeleted == 0)
+                    {
+                        await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+                        return result;
+                    }
+
+                    var committed = await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false);
+                    return committed is int ? result : (0, 0);
+                }
+                catch (SqliteException)
+                {
+                    await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+                    return (0, 0);
+                }
             }
         }
     }

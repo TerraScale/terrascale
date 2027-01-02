@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
+using SQLitePCL;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Schema;
 
@@ -40,12 +41,15 @@ internal static partial class DocumentCodec
         return specs;
     }
 
-    public static StoredDocument ReadRow(CollectionDefinition schema, SqliteDataReader reader)
+    public static StoredDocument ReadRow(CollectionDefinition schema, SqliteDataReader reader) =>
+        ReadRow(schema, reader, null);
+
+    public static StoredDocument ReadRow(CollectionDefinition schema, SqliteDataReader reader, sqlite3? db)
     {
         var id = reader.GetString(0);
         var createdAt = QueryCompiler.ParseTimestamp(reader.GetString(1));
         var updatedAt = QueryCompiler.ParseTimestamp(reader.GetString(2));
-        return ReadRowAfterTimestamps(schema, reader, id, createdAt, updatedAt);
+        return ReadRowAfterTimestamps(schema, reader, id, createdAt, updatedAt, db);
     }
 
     public static StoredDocument ReadRowAfterTimestamps(
@@ -53,29 +57,40 @@ internal static partial class DocumentCodec
         SqliteDataReader reader,
         string id,
         DateTimeOffset createdAt,
-        DateTimeOffset updatedAt)
+        DateTimeOffset updatedAt) =>
+        ReadRowAfterTimestamps(schema, reader, id, createdAt, updatedAt, null);
+
+    public static StoredDocument ReadRowAfterTimestamps(
+        CollectionDefinition schema,
+        SqliteDataReader reader,
+        string id,
+        DateTimeOffset createdAt,
+        DateTimeOffset updatedAt,
+        sqlite3? db)
     {
         if (schema.Mode == CollectionMode.Schemaless)
         {
             var rawBytes = reader.GetFieldValue<byte[]>(3);
-            if (IsEmptyJsonObject(rawBytes))
+            var decodedBytes = DecodeSpanIfEncoded(rawBytes, db, out _);
+            if (IsEmptyJsonObject(decodedBytes))
             {
                 return new StoredDocument(id, createdAt, updatedAt, new Dictionary<string, JsonElement>(0, StringComparer.Ordinal));
             }
 
             var schemalessData = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
-            MergeJsonObjectUtf8(rawBytes, schemalessData, overwrite: true);
+            MergeJsonObjectUtf8(decodedBytes, schemalessData, overwrite: true);
             return new StoredDocument(id, createdAt, updatedAt, schemalessData);
         }
 
-        var data = ReadTypedFields(schema.Fields, reader, colOffset: 3);
+        var data = ReadTypedFields(schema.Fields, reader, colOffset: 3, db);
 
         if (schema.Mode == CollectionMode.Hybrid)
         {
             var extraBytes = reader.GetFieldValue<byte[]>(3 + schema.Fields.Count);
-            if (!IsEmptyJsonObject(extraBytes))
+            var decodedExtra = DecodeSpanIfEncoded(extraBytes, db, out _);
+            if (!IsEmptyJsonObject(decodedExtra))
             {
-                MergeJsonObjectUtf8(extraBytes, data, overwrite: false);
+                MergeJsonObjectUtf8(decodedExtra, data, overwrite: false);
             }
         }
 
@@ -85,7 +100,8 @@ internal static partial class DocumentCodec
     private static Dictionary<string, JsonElement> ReadTypedFields(
         IReadOnlyList<FieldDefinition> fields,
         SqliteDataReader reader,
-        int colOffset)
+        int colOffset,
+        sqlite3? db)
     {
         var count = fields.Count;
         var data = new Dictionary<string, JsonElement>(count, StringComparer.Ordinal);
@@ -119,7 +135,15 @@ internal static partial class DocumentCodec
 
                 if (field.Type == FieldType.Json)
                 {
-                    data[field.Name] = ParseOrString(reader.GetString(ordinal));
+                    var rawVal = reader.GetValue(ordinal);
+                    if (rawVal is byte[] blob)
+                    {
+                        data[field.Name] = ParseOrStringUtf8(DecodeSpanIfEncoded(blob, db, out _));
+                    }
+                    else
+                    {
+                        data[field.Name] = ParseOrString(rawVal as string ?? string.Empty);
+                    }
                     continue;
                 }
 

@@ -99,7 +99,7 @@ public sealed record SnapshotRanges(int FrameBytes, int Levels, SnapshotBlock Ro
 
 public sealed partial class SnapshotStreamCodec
 {
-    private const int SeekableLevel = 3;
+    private const int SeekableLevel = FullSnapshotLevel;
     private static readonly BoundedPool<Compressor> SeekableCompressors = new(MaxPooledCompressors, CreateSeekableCompressor);
 
     private static Compressor CreateSeekableCompressor()

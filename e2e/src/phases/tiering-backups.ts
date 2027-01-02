@@ -23,8 +23,19 @@ export async function tieringBackupsPhase(ctx: Context, step: Step): Promise<voi
     base = `/projects/${a.id}/databases/tierdb`;
     expectJson(await http.post(`/projects/${a.id}/databases`, { name: "tierdb" }, { token }), 201, "POST tierdb");
     expectJson(await http.post(`${base}/collections`, { name: "ledger", mode: "Schemaless" }, { token }), 201, "POST ledger");
+    const blockNoise = (seed: number, byteLength: number): string => {
+      const bytes = new Uint8Array(byteLength);
+      let state = (seed + 1) * 2654435761 >>> 0;
+      for (let i = 0; i < byteLength; i++) {
+        state ^= state << 13;
+        state ^= state >>> 17;
+        state ^= state << 5;
+        bytes[i] = state & 0xff;
+      }
+      return Buffer.from(bytes).toString("base64");
+    };
     const entries = Array.from({ length: 15 }, (_, n) => ({
-      id: `led_${String(n).padStart(2, "0")}`, memo: `repeating tiering payload ${n} `.repeat(520), n, embedding: [n, 1],
+      id: `led_${String(n).padStart(2, "0")}`, memo: `repeating tiering payload ${n} `.repeat(200) + blockNoise(n, 42 * 1024), n, embedding: [n, 1],
     }));
     expectJson(await http.post(`${base}/collections/ledger/bulk/insert`, { documents: entries }, { token }), 201, "insert ledger");
     expectJson(await http.post(`${base}/collections`, {

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
+using TerraScale.Engine.Storage;
 using TerraScale.Hosting;
 using TerraScale.Server.Infrastructure;
 
@@ -216,7 +217,7 @@ internal sealed partial class AppErrorStore
             await using var reader = await ecmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
             while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
             {
-                var payload = JsonSerializer.Deserialize<StoredEventPayload>(reader.GetString(16), ServerJson.Options);
+                var payload = JsonSerializer.Deserialize<StoredEventPayload>(PayloadCodec.DecodeStringOrRaw(reader.GetValue(16)), ServerJson.Options);
                 events.Add(new AppErrorEventDetail(
                     EventId: reader.GetString(0),
                     IssueId: fingerprint,

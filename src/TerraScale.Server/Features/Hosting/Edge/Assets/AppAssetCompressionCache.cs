@@ -103,7 +103,7 @@ internal sealed class AppAssetCompressionCache : IDisposable
             return false;
         }
 
-        var cacheKey = CacheKey(key, sha256, encoding);
+        var cacheKey = CacheKey(sha256, encoding);
         lock (_lock)
         {
             if (!_entries.TryGetValue(cacheKey, out var node))
@@ -157,7 +157,7 @@ internal sealed class AppAssetCompressionCache : IDisposable
             return null;
         }
 
-        var cacheKey = CacheKey(key, sha256, encoding);
+        var cacheKey = CacheKey(sha256, encoding);
         var slot = AcquireGate(cacheKey);
         try
         {
@@ -399,8 +399,8 @@ internal sealed class AppAssetCompressionCache : IDisposable
         }
     }
 
-    private static string CacheKey(AppKey key, string sha256, AppAssetEncoding encoding) =>
-        $"{key.Id}_{sha256}_{(encoding == AppAssetEncoding.Brotli ? "br" : "gz")}";
+    private static string CacheKey(string sha256, AppAssetEncoding encoding) =>
+        $"{sha256}_{(encoding == AppAssetEncoding.Brotli ? "br" : "gz")}";
 
     private static void DeleteAll(List<string> paths)
     {

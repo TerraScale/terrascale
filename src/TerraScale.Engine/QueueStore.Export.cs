@@ -252,7 +252,7 @@ internal readonly partial struct QueueStore
                     if (!lastQueueMatched) { continue; }
                 }
                 var idSpan = ColTextSpan(stmt, pStmt, 1);
-                var bodySpan = ColTextSpan(stmt, pStmt, 2);
+                var bodySpan = ReadBodySpan(stmt, pStmt, 2);
                 var created = ColInt64(stmt, pStmt, 3);
                 var due = ColInt64(stmt, pStmt, 4);
                 var hasLane = ColType(stmt, pStmt, 5) != raw.SQLITE_NULL;

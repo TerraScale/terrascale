@@ -197,7 +197,7 @@ public sealed partial class AnalyticsStore(
                 {
                     await using var command = conn.CreateCommand();
                     command.CommandText = vacuum
-                        ? "PRAGMA incremental_vacuum(2000); PRAGMA wal_checkpoint(PASSIVE);"
+                        ? "PRAGMA incremental_vacuum(512); PRAGMA wal_checkpoint(PASSIVE);"
                         : "PRAGMA wal_checkpoint(PASSIVE);";
                     await command.ExecuteNonQueryAsync(ct);
                     return true;

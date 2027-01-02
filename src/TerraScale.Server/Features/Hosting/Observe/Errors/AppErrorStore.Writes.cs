@@ -1,6 +1,8 @@
+using System.Text;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using SQLitePCL;
+using TerraScale.Engine.Storage;
 using TerraScale.Hosting;
 using TerraScale.Server.Infrastructure;
 
@@ -8,6 +10,137 @@ namespace TerraScale.Server.Features.Hosting.Observe.Errors;
 
 internal sealed partial class AppErrorStore
 {
+    private const int MinPayloadCompressBytes = 128;
+    private readonly bool _compactStorageEnabled = StorageFormatOptions.ResolveCompactStorage(
+        hasPeers: !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("TS_PEERS_FILE"))
+            || !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("TS_PEERS")));
+
+    private void EnsureByteTotalsLoaded(sqlite3 db)
+    {
+        if (_byteTotalsReady)
+        {
+            return;
+        }
+
+        _appEventBytes.Clear();
+        long total = 0;
+        using var stmt = Prepare(db, "SELECT project_id, app_name, COALESCE(SUM(size_bytes), 0) FROM app_error_events GROUP BY project_id, app_name;");
+        while (raw.sqlite3_step(stmt) == raw.SQLITE_ROW)
+        {
+            var proj = raw.sqlite3_column_text(stmt, 0).utf8_to_string();
+            var app = raw.sqlite3_column_text(stmt, 1).utf8_to_string();
+            var bytes = raw.sqlite3_column_int64(stmt, 2);
+            if (bytes > 0)
+            {
+                _appEventBytes[(proj, app)] = bytes;
+                total += bytes;
+            }
+        }
+
+        _totalEventBytes = total;
+        _byteTotalsReady = true;
+    }
+
+    private void AdjustEventBytes(string projectId, string appName, long delta)
+    {
+        if (!_byteTotalsReady || delta == 0)
+        {
+            return;
+        }
+
+        _totalEventBytes = Math.Max(0L, _totalEventBytes + delta);
+        var key = (projectId, appName);
+        var next = _appEventBytes.GetValueOrDefault(key) + delta;
+        if (next > 0)
+        {
+            _appEventBytes[key] = next;
+        }
+        else
+        {
+            _appEventBytes.Remove(key);
+        }
+    }
+
+    private void RemoveAppEventBytes(string projectId, string appName)
+    {
+        if (!_byteTotalsReady)
+        {
+            return;
+        }
+
+        if (_appEventBytes.Remove((projectId, appName), out var removed))
+        {
+            _totalEventBytes = Math.Max(0L, _totalEventBytes - removed);
+        }
+    }
+
+    private void RemoveProjectEventBytes(string projectId)
+    {
+        if (!_byteTotalsReady)
+        {
+            return;
+        }
+
+        List<(string ProjectId, string App)>? toRemove = null;
+        foreach (var key in _appEventBytes.Keys)
+        {
+            if (string.Equals(key.ProjectId, projectId, StringComparison.Ordinal))
+            {
+                (toRemove ??= []).Add(key);
+            }
+        }
+
+        if (toRemove is null)
+        {
+            return;
+        }
+
+        for (var i = 0; i < toRemove.Count; i++)
+        {
+            if (_appEventBytes.Remove(toRemove[i], out var removed))
+            {
+                _totalEventBytes = Math.Max(0L, _totalEventBytes - removed);
+            }
+        }
+    }
+
+    private static long SumIssueBytes(sqlite3 db, AppKey key, string fingerprint)
+    {
+        using var stmt = Prepare(db, "SELECT COALESCE(SUM(size_bytes), 0) FROM app_error_events WHERE project_id = ? AND app_name = ? AND fingerprint = ?;");
+        Check(raw.sqlite3_bind_text(stmt, 1, key.ProjectId), db);
+        Check(raw.sqlite3_bind_text(stmt, 2, key.Name), db);
+        Check(raw.sqlite3_bind_text(stmt, 3, fingerprint), db);
+        return raw.sqlite3_step(stmt) == raw.SQLITE_ROW ? raw.sqlite3_column_int64(stmt, 0) : 0L;
+    }
+
+    private int PruneEventsBatch(sqlite3 db, long cutoffMs, int limit)
+    {
+        var ids = new List<string>();
+        var freed = new List<(string ProjectId, string App, long Bytes)>();
+        using (var sel = Prepare(db, "SELECT event_id, project_id, app_name, size_bytes FROM app_error_events WHERE occurred_at_ms < ? LIMIT ?;"))
+        {
+            Check(raw.sqlite3_bind_int64(sel, 1, cutoffMs), db);
+            Check(raw.sqlite3_bind_int(sel, 2, limit), db);
+            while (raw.sqlite3_step(sel) == raw.SQLITE_ROW)
+            {
+                ids.Add(raw.sqlite3_column_text(sel, 0).utf8_to_string());
+                freed.Add((raw.sqlite3_column_text(sel, 1).utf8_to_string(), raw.sqlite3_column_text(sel, 2).utf8_to_string(), raw.sqlite3_column_int64(sel, 3)));
+            }
+        }
+
+        if (ids.Count == 0)
+        {
+            return 0;
+        }
+
+        DeleteEventIds(db, ids);
+        for (var i = 0; i < freed.Count; i++)
+        {
+            AdjustEventBytes(freed[i].ProjectId, freed[i].App, -freed[i].Bytes);
+        }
+
+        return ids.Count;
+    }
     private static void UpsertIssueCounts(sqlite3 db, in AppErrorIssueDelta delta)
     {
         byte[] mergedUsers;
@@ -139,8 +272,32 @@ internal sealed partial class AppErrorStore
         }
     }
 
-    private static void InsertEvent(sqlite3 db, StoredErrorEvent ev)
+    private void InsertEvent(sqlite3 db, StoredErrorEvent ev)
     {
+        if (_byteTotalsReady)
+        {
+            using var prev = Prepare(db, "SELECT project_id, app_name, size_bytes FROM app_error_events WHERE event_id = ?;");
+            Check(raw.sqlite3_bind_text(prev, 1, ev.EventId), db);
+            if (raw.sqlite3_step(prev) == raw.SQLITE_ROW)
+            {
+                var prevProj = raw.sqlite3_column_text(prev, 0).utf8_to_string();
+                var prevApp = raw.sqlite3_column_text(prev, 1).utf8_to_string();
+                var prevBytes = raw.sqlite3_column_int64(prev, 2);
+                AdjustEventBytes(prevProj, prevApp, -prevBytes);
+            }
+        }
+
+        var rawPayload = Encoding.UTF8.GetBytes(ev.PayloadJson);
+        var useCompressed = false;
+        byte[] compressedPayload = [];
+        if (_compactStorageEnabled && PayloadCodec.TryCompressStandalone(rawPayload, out var compressed, MinPayloadCompressBytes))
+        {
+            useCompressed = true;
+            compressedPayload = compressed;
+        }
+        var storedPayloadLen = useCompressed ? compressedPayload.Length : rawPayload.Length;
+        var storedSizeBytes = Math.Max(0, ev.SizeBytes - rawPayload.Length) + storedPayloadLen;
+
         const string sql =
             """
             INSERT OR REPLACE INTO app_error_events (
@@ -177,72 +334,89 @@ internal sealed partial class AppErrorStore
         BindNullableText(stmt, 17, ev.UserHash, db);
         BindNullableText(stmt, 18, ev.RequestId, db);
         BindNullableText(stmt, 19, ev.TraceId, db);
-        Check(raw.sqlite3_bind_text(stmt, 20, ev.PayloadJson), db);
-        Check(raw.sqlite3_bind_int(stmt, 21, ev.SizeBytes), db);
+        Check(useCompressed ? raw.sqlite3_bind_blob(stmt, 20, compressedPayload) : raw.sqlite3_bind_text(stmt, 20, ev.PayloadJson), db);
+        Check(raw.sqlite3_bind_int(stmt, 21, storedSizeBytes), db);
         StepDone(stmt, db);
+        AdjustEventBytes(ev.Key.ProjectId, ev.Key.Name, storedSizeBytes);
     }
 
-    private static void EnforcePerIssueCap(sqlite3 db, string projectId, string appName, string fingerprint, int maxPerIssue)
+    private void EnforcePerIssueCap(sqlite3 db, string projectId, string appName, string fingerprint, int maxPerIssue)
     {
-        using var stmt = Prepare(db,
+        var toDelete = new List<string>();
+        long freed = 0;
+        using (var sel = Prepare(db,
             """
-            DELETE FROM app_error_events
-            WHERE event_id IN (
-                SELECT event_id FROM app_error_events
-                WHERE project_id = ? AND app_name = ? AND fingerprint = ?
-                ORDER BY occurred_at_ms DESC
-                LIMIT -1 OFFSET ?
-            );
-            """);
-        Check(raw.sqlite3_bind_text(stmt, 1, projectId), db);
-        Check(raw.sqlite3_bind_text(stmt, 2, appName), db);
-        Check(raw.sqlite3_bind_text(stmt, 3, fingerprint), db);
-        Check(raw.sqlite3_bind_int(stmt, 4, maxPerIssue), db);
-        StepDone(stmt, db);
-    }
-
-    private static void EnforcePerAppCaps(sqlite3 db, AppKey key, int maxEventsPerApp, long maxBytesPerApp, int maxIssuesPerApp)
-    {
-        using (var evCap = Prepare(db,
-            """
-            DELETE FROM app_error_events
-            WHERE event_id IN (
-                SELECT event_id FROM app_error_events
-                WHERE project_id = ? AND app_name = ?
-                ORDER BY occurred_at_ms DESC
-                LIMIT -1 OFFSET ?
-            );
+            SELECT event_id, size_bytes FROM app_error_events
+            WHERE project_id = ? AND app_name = ? AND fingerprint = ?
+            ORDER BY occurred_at_ms DESC
+            LIMIT -1 OFFSET ?;
             """))
         {
-            Check(raw.sqlite3_bind_text(evCap, 1, key.ProjectId), db);
-            Check(raw.sqlite3_bind_text(evCap, 2, key.Name), db);
-            Check(raw.sqlite3_bind_int(evCap, 3, maxEventsPerApp), db);
-            StepDone(evCap, db);
+            Check(raw.sqlite3_bind_text(sel, 1, projectId), db);
+            Check(raw.sqlite3_bind_text(sel, 2, appName), db);
+            Check(raw.sqlite3_bind_text(sel, 3, fingerprint), db);
+            Check(raw.sqlite3_bind_int(sel, 4, maxPerIssue), db);
+            while (raw.sqlite3_step(sel) == raw.SQLITE_ROW)
+            {
+                toDelete.Add(raw.sqlite3_column_text(sel, 0).utf8_to_string());
+                freed += raw.sqlite3_column_int64(sel, 1);
+            }
         }
 
-        using (var bytesStmt = Prepare(db, "SELECT COALESCE(SUM(size_bytes), 0) FROM app_error_events WHERE project_id = ? AND app_name = ?;"))
+        if (toDelete.Count > 0)
         {
-            Check(raw.sqlite3_bind_text(bytesStmt, 1, key.ProjectId), db);
-            Check(raw.sqlite3_bind_text(bytesStmt, 2, key.Name), db);
-            if (raw.sqlite3_step(bytesStmt) == raw.SQLITE_ROW)
-            {
-                var totalBytes = raw.sqlite3_column_int64(bytesStmt, 0);
-                if (totalBytes > maxBytesPerApp)
-                {
-                    var excess = totalBytes - maxBytesPerApp;
-                    var toDelete = new List<string>();
-                    using var old = Prepare(db, "SELECT event_id, size_bytes FROM app_error_events WHERE project_id = ? AND app_name = ? ORDER BY occurred_at_ms ASC LIMIT 1000;");
-                    Check(raw.sqlite3_bind_text(old, 1, key.ProjectId), db);
-                    Check(raw.sqlite3_bind_text(old, 2, key.Name), db);
-                    long freed = 0;
-                    while (freed < excess && raw.sqlite3_step(old) == raw.SQLITE_ROW)
-                    {
-                        toDelete.Add(raw.sqlite3_column_text(old, 0).utf8_to_string());
-                        freed += raw.sqlite3_column_int64(old, 1);
-                    }
+            DeleteEventIds(db, toDelete);
+            AdjustEventBytes(projectId, appName, -freed);
+        }
+    }
 
-                    DeleteEventIds(db, toDelete);
-                }
+    private void EnforcePerAppCaps(sqlite3 db, AppKey key, int maxEventsPerApp, long maxBytesPerApp, int maxIssuesPerApp)
+    {
+        var overCount = new List<string>();
+        long countFreed = 0;
+        using (var evSel = Prepare(db,
+            """
+            SELECT event_id, size_bytes FROM app_error_events
+            WHERE project_id = ? AND app_name = ?
+            ORDER BY occurred_at_ms DESC
+            LIMIT -1 OFFSET ?;
+            """))
+        {
+            Check(raw.sqlite3_bind_text(evSel, 1, key.ProjectId), db);
+            Check(raw.sqlite3_bind_text(evSel, 2, key.Name), db);
+            Check(raw.sqlite3_bind_int(evSel, 3, maxEventsPerApp), db);
+            while (raw.sqlite3_step(evSel) == raw.SQLITE_ROW)
+            {
+                overCount.Add(raw.sqlite3_column_text(evSel, 0).utf8_to_string());
+                countFreed += raw.sqlite3_column_int64(evSel, 1);
+            }
+        }
+
+        if (overCount.Count > 0)
+        {
+            DeleteEventIds(db, overCount);
+            AdjustEventBytes(key.ProjectId, key.Name, -countFreed);
+        }
+
+        var totalBytes = _appEventBytes.GetValueOrDefault((key.ProjectId, key.Name));
+        if (totalBytes > maxBytesPerApp)
+        {
+            var excess = totalBytes - maxBytesPerApp;
+            var toDelete = new List<string>();
+            using var old = Prepare(db, "SELECT event_id, size_bytes FROM app_error_events WHERE project_id = ? AND app_name = ? ORDER BY occurred_at_ms ASC LIMIT 1000;");
+            Check(raw.sqlite3_bind_text(old, 1, key.ProjectId), db);
+            Check(raw.sqlite3_bind_text(old, 2, key.Name), db);
+            long freed = 0;
+            while (freed < excess && raw.sqlite3_step(old) == raw.SQLITE_ROW)
+            {
+                toDelete.Add(raw.sqlite3_column_text(old, 0).utf8_to_string());
+                freed += raw.sqlite3_column_int64(old, 1);
+            }
+
+            if (toDelete.Count > 0)
+            {
+                DeleteEventIds(db, toDelete);
+                AdjustEventBytes(key.ProjectId, key.Name, -freed);
             }
         }
 
@@ -262,15 +436,9 @@ internal sealed partial class AppErrorStore
         StepDone(issueCap, db);
     }
 
-    private static void EnforceServerByteCap(sqlite3 db, long maxTotalBytes)
+    private void EnforceServerByteCap(sqlite3 db, long maxTotalBytes)
     {
-        using var sumStmt = Prepare(db, "SELECT COALESCE(SUM(size_bytes), 0) FROM app_error_events;");
-        if (raw.sqlite3_step(sumStmt) != raw.SQLITE_ROW)
-        {
-            return;
-        }
-
-        var totalBytes = raw.sqlite3_column_int64(sumStmt, 0);
+        var totalBytes = _totalEventBytes;
         if (totalBytes <= maxTotalBytes)
         {
             return;
@@ -278,15 +446,25 @@ internal sealed partial class AppErrorStore
 
         var excess = totalBytes - maxTotalBytes;
         var toDelete = new List<string>();
-        using var old = Prepare(db, "SELECT event_id, size_bytes FROM app_error_events ORDER BY occurred_at_ms ASC LIMIT 2000;");
+        var freedRows = new List<(string ProjectId, string App, long Bytes)>();
+        using var old = Prepare(db, "SELECT event_id, project_id, app_name, size_bytes FROM app_error_events ORDER BY occurred_at_ms ASC LIMIT 2000;");
         long freed = 0;
         while (freed < excess && raw.sqlite3_step(old) == raw.SQLITE_ROW)
         {
             toDelete.Add(raw.sqlite3_column_text(old, 0).utf8_to_string());
-            freed += raw.sqlite3_column_int64(old, 1);
+            var bytes = raw.sqlite3_column_int64(old, 3);
+            freedRows.Add((raw.sqlite3_column_text(old, 1).utf8_to_string(), raw.sqlite3_column_text(old, 2).utf8_to_string(), bytes));
+            freed += bytes;
         }
 
-        DeleteEventIds(db, toDelete);
+        if (toDelete.Count > 0)
+        {
+            DeleteEventIds(db, toDelete);
+            for (var i = 0; i < freedRows.Count; i++)
+            {
+                AdjustEventBytes(freedRows[i].ProjectId, freedRows[i].App, -freedRows[i].Bytes);
+            }
+        }
     }
 
     private static void DeleteEventIds(sqlite3 db, List<string> ids)

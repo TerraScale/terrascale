@@ -50,6 +50,7 @@ public sealed partial class DocumentEngine
         SqliteConnection conn,
         Dictionary<string, CollectionDefinition> schemas,
         IReadOnlySet<DeclaredIndexKey> blocked,
+        bool compactStorage,
         CancellationToken cancellationToken)
     {
         var listed = await SqliteAdapter.QueryAsync(
@@ -61,7 +62,7 @@ public sealed partial class DocumentEngine
             cancellationToken).ConfigureAwait(false);
         return listed switch
         {
-            IReadOnlyList<SchemaObject> objects => FindDeclaredIndexToRepair(schemas, objects, blocked),
+            IReadOnlyList<SchemaObject> objects => FindDeclaredIndexToRepair(schemas, objects, blocked, compactStorage),
             SqliteBusy b => new StorageFailure(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
@@ -70,7 +71,8 @@ public sealed partial class DocumentEngine
     private static DeclaredIndexSurveyOutcome FindDeclaredIndexToRepair(
         Dictionary<string, CollectionDefinition> schemas,
         IReadOnlyList<SchemaObject> objects,
-        IReadOnlySet<DeclaredIndexKey> blocked)
+        IReadOnlySet<DeclaredIndexKey> blocked,
+        bool compactStorage)
     {
         var byName = new Dictionary<string, SchemaObject>(objects.Count, StringComparer.Ordinal);
         foreach (var item in objects)
@@ -84,12 +86,13 @@ public sealed partial class DocumentEngine
             var schema = schemas[collection];
             foreach (var index in schema.Indexes)
             {
-                if (blocked.Contains(new DeclaredIndexKey(collection, index.Name)))
+                if (blocked.Contains(new DeclaredIndexKey(collection, index.Name))
+                    || SchemaCompiler.IsRedundantDeclaredIndex(schema, index))
                 {
                     continue;
                 }
 
-                var rebuild = JudgeDeclaredIndex(schemas, schema, index, byName) switch
+                var rebuild = JudgeDeclaredIndex(schemas, schema, index, byName, compactStorage) switch
                 {
                     DeclaredIndexSound => (DeclaredIndexRebuild?)null,
                     DeclaredIndexRebuild found => found,
@@ -115,19 +118,30 @@ public sealed partial class DocumentEngine
         Dictionary<string, CollectionDefinition> schemas,
         CollectionDefinition schema,
         IndexDefinition index,
-        Dictionary<string, SchemaObject> byName) =>
-        SchemaCompiler.BuildCreateIndexSql(schema, index) switch
+        Dictionary<string, SchemaObject> byName,
+        bool compactStorage)
+    {
+        var legacy = SchemaCompiler.BuildCreateIndexSql(schema, index, compact: false);
+        var compact = SchemaCompiler.BuildCreateIndexSql(schema, index, compact: true);
+        return legacy switch
         {
-            DdlSql ddl => JudgeCompiledIndex(schemas, schema, index, ddl.Sql, byName),
+            DdlSql legacyDdl => compact switch
+            {
+                DdlSql compactDdl => JudgeCompiledIndex(schemas, schema, index, legacyDdl.Sql, compactDdl.Sql, byName, compactStorage),
+                SchemaValidationError invalid => new UnrepairableDeclaredIndex(schema.Name, index.Name, invalid.Message),
+            },
             SchemaValidationError invalid => new UnrepairableDeclaredIndex(schema.Name, index.Name, invalid.Message),
         };
+    }
 
     private static DeclaredIndexVerdict JudgeCompiledIndex(
         Dictionary<string, CollectionDefinition> schemas,
         CollectionDefinition schema,
         IndexDefinition index,
-        string sql,
-        Dictionary<string, SchemaObject> byName)
+        string legacySql,
+        string compactSql,
+        Dictionary<string, SchemaObject> byName,
+        bool compactStorage)
     {
         var sqliteName = Identifiers.IndexName(schema.Name, index.Name);
         var tableName = Identifiers.CollectionTable(schema.Name);
@@ -146,13 +160,14 @@ public sealed partial class DocumentEngine
             return new UnrepairableDeclaredIndex(schema.Name, index.Name, $"the name {sqliteName} belongs to {present.Type} on {present.Table}");
         }
 
-        if (DefaultIndexes.SameIndexText(present.Sql, sql))
+        if (DefaultIndexes.SameIndexText(present.Sql, legacySql) || DefaultIndexes.SameIndexText(present.Sql, compactSql))
         {
             return new DeclaredIndexSound();
         }
 
-        return DefaultIndexes.ReadsPromotedFieldFromExtra(schema, present.Sql, sql)
-            ? new DeclaredIndexRebuild(schema, index, sqliteName, sql, ReferencingCollections(schemas, schema.Name))
+        var rebuildSql = compactStorage || present.Sql.Contains("ts_json(", StringComparison.Ordinal) ? compactSql : legacySql;
+        return DefaultIndexes.ReadsPromotedFieldFromExtra(schema, present.Sql, rebuildSql)
+            ? new DeclaredIndexRebuild(schema, index, sqliteName, rebuildSql, ReferencingCollections(schemas, schema.Name))
             : new UnrepairableDeclaredIndex(schema.Name, index.Name, $"its stored definition differs from the schema without reading a promoted field from _extra; left untouched: {present.Sql}");
     }
 

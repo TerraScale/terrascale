@@ -143,10 +143,11 @@ internal static partial class QueryCompiler
                 FieldExpression => ExprError($"{path}[0]", $"Field '{fieldPath}' could not be resolved."),
             };
         }
+        var wrappedFieldSql = WrapJsonExtract(field.Sql, scope.Counter.Compiled);
         CompileFragmentOutcome fragment;
         if (op == FilterOperator.Exists)
         {
-            fragment = CompileExists(new FilterNode(FilterOperator.Exists, fieldPath), field.Sql);
+            fragment = CompileExists(new FilterNode(FilterOperator.Exists, fieldPath), wrappedFieldSql);
         }
         else
         {
@@ -154,7 +155,7 @@ internal static partial class QueryCompiler
             {
                 return ExprError($"{path}[1]", "ArrayContains needs a value as its second argument.");
             }
-            fragment = CompileArrayContains(field.Sql, literal, scope.Parameters, scope.Counter);
+            fragment = CompileArrayContains(wrappedFieldSql, literal, scope.Parameters, scope.Counter);
         }
         return fragment switch
         {

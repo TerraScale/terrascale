@@ -2,7 +2,10 @@ using TerraScale.Engine.Storage;
 
 namespace TerraScale.Engine.Schema;
 
-internal sealed record CatalogSnapshot(string Token, Dictionary<string, CollectionDefinition> Schemas);
+internal sealed record CatalogSnapshot(
+    string Token,
+    Dictionary<string, CollectionDefinition> Schemas,
+    Dictionary<string, CollectionStorageMetadata>? Storage = null);
 
 internal readonly record struct CatalogRow(long Kind, string? Name, string Value);
 
@@ -39,6 +42,8 @@ internal static class SchemaCatalogCache
         ORDER BY 1 ASC, 2 ASC;
         """;
 
+    public const string StorageSql = CompiledCollectionStorage.InspectSql;
+
     private static readonly BoundedLruCache<CatalogSnapshot> Snapshots = new(DocumentEngine.ReadMaxHotDatabases());
 
     public static Dictionary<string, CollectionDefinition>? TryGet(string databasePath, string token) =>
@@ -46,7 +51,20 @@ internal static class SchemaCatalogCache
             ? snapshot.Schemas
             : null;
 
+    public static Dictionary<string, CollectionStorageMetadata>? TryGetStorage(string databasePath, string token) =>
+        Snapshots.TryGet(databasePath, out var snapshot) && string.Equals(snapshot.Token, token, StringComparison.Ordinal)
+            ? snapshot.Storage
+            : null;
+
     public static void Store(string databasePath, CatalogSnapshot snapshot) => Snapshots.Set(databasePath, snapshot);
+
+    public static void StoreStorage(string databasePath, string token, Dictionary<string, CollectionStorageMetadata> storage)
+    {
+        if (Snapshots.TryGet(databasePath, out var snapshot) && string.Equals(snapshot.Token, token, StringComparison.Ordinal))
+        {
+            Snapshots.Set(databasePath, snapshot with { Storage = storage });
+        }
+    }
 
     internal static void Evict(string databaseKey) => _ = Snapshots.Remove(databaseKey);
 }

@@ -18,11 +18,22 @@ internal static unsafe class MatchTally
     public static IReadOnlyList<SortKey> Wrap(IReadOnlyList<SortKey> keys) =>
         [keys[0] with { Sql = $"{FunctionName}({keys[0].Sql})" }, .. keys.Skip(1)];
 
-    public static bool Counts(CollectionDefinition schema, IReadOnlyList<SortKey> keys)
+    public static bool Counts(CompiledCollection compiled, IReadOnlyList<SortKey> keys) =>
+        Counts(compiled.Schema, keys, compiled.HasCreatedAtIndex);
+
+    public static bool Counts(CollectionDefinition schema, IReadOnlyList<SortKey> keys) =>
+        Counts(schema, keys, QueryCompiler.HasDeclaredIndex(schema, "createdAt"));
+
+    public static bool Counts(CollectionDefinition schema, IReadOnlyList<SortKey> keys, bool hasCreatedAtIndex)
     {
-        if (!NativeFunctions.AreRegistered || keys.Count == 0 || keys[0].Field is "id" or "createdAt")
+        if (!NativeFunctions.AreRegistered || keys.Count == 0 || keys[0].Field == "id")
         {
             return false;
+        }
+
+        if (keys[0].Field == "createdAt")
+        {
+            return !hasCreatedAtIndex;
         }
 
         for (var i = 0; i < schema.Fields.Count; i++)

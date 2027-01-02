@@ -115,6 +115,11 @@ public sealed partial class FileCatalogStore : IServerInitializer, IDisposable, 
 
     public bool LocalWritesSealed => _engine.LocalWritesSealed;
 
+    internal bool CanDeduplicateBlobs =>
+        LocalBlobState != BlobStateRemote
+        || _storageScope.Length == 0
+        || _discovery is not { IsConfigured: true };
+
     private FileCatalogStorageError? LocalWriteRefusal =>
         _engine.LocalWritesSealed ? new FileCatalogStorageError(DocumentEngine.LocalWritesSealedDetail) : null;
 

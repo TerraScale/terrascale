@@ -46,7 +46,7 @@ internal readonly partial struct QueueStore
     private const string UpsertOriginSql = "INSERT OR REPLACE INTO _ts_queue_origins(name,origin,last_hlc,config_hlc,config_origin,delete_hlc,delete_origin,forked,last_version) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)";
     private const string HasTombstoneSql = "SELECT 1 FROM _ts_job_tombstones WHERE queue=?1 AND id=?2 AND (hlc>?3 OR (hlc=?3 AND origin>=?4))";
     private const string UpsertTombstoneSql = "INSERT OR REPLACE INTO _ts_job_tombstones(queue,id,hlc,origin,ts) VALUES(?1,?2,?3,?4,?5)";
-    private const string PruneTombstonesSql = "DELETE FROM _ts_job_tombstones WHERE (queue,id) IN (SELECT queue,id FROM _ts_job_tombstones WHERE ts<=?1 LIMIT 250)";
+    private const string PruneTombstonesSql = "DELETE FROM _ts_job_tombstones WHERE (queue,id) IN (SELECT queue,id FROM _ts_job_tombstones WHERE ts<=?1 LIMIT 1000)";
     private const string InsertJobIgnoreSql = $"INSERT OR IGNORE INTO _ts_jobs({JobInsertColumns}) VALUES(?1,?2,?3,?4,?5,?6,0,NULL,0)";
     private const string UpsertKeyIgnoreSql = "INSERT OR IGNORE INTO _ts_job_keys(queue,token,id,expires) VALUES(?1,?2,?3,?4)";
     private const string LoadJobStateSql = "SELECT seq,due,attempt,lease,dead FROM _ts_jobs WHERE queue=?1 AND id=?2";
@@ -443,7 +443,7 @@ internal readonly partial struct QueueStore
             BindUtf8Static(stmt, pStmt, 1, queueUtf8);
             if (TryEncodeAscii(item.Id, idBuf, out var idUtf8)) { BindUtf8Static(stmt, pStmt, 2, idUtf8); } else { BindText(stmt, pStmt, 2, item.Id); }
             var bodyUtf8 = item.Body is { ValueKind: not JsonValueKind.Undefined } b ? JsonMarshal.GetRawUtf8Value(b) : "null"u8;
-            BindUtf8(stmt, pStmt, 3, bodyUtf8);
+            BindBody(stmt, pStmt, 3, bodyUtf8);
             BindInt64(stmt, pStmt, 4, item.Created ?? timestamp);
             BindInt64(stmt, pStmt, 5, item.Due);
             if (item.Lane is not null) { BindText(stmt, pStmt, 6, item.Lane); } else { BindNull(stmt, pStmt, 6); }

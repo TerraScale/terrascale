@@ -140,7 +140,7 @@ public sealed partial class DocumentEngine
         reader.GetString(4),
         reader.GetString(5),
         reader.IsDBNull(6) ? null : reader.GetString(6),
-        reader.GetString(7),
+        PayloadCodec.DecodeStringOrRaw(reader.GetValue(7)),
         reader.GetString(8));
 
     private SqliteWriteOutcome RaiseLocalCommit(string databaseKey, List<OpLogEntry> entries, int rows, long restoreEpoch)

@@ -17,6 +17,7 @@ public sealed partial class WebhookStore
     private static readonly SortSpec[] IdDescSort = [new SortSpec("id", SortDirection.Desc)];
 
     private static readonly string[] IdOnlySelect = ["id"];
+    private const int PruneDeleteChunkSize = 250;
 
     private readonly Dictionary<string, HashSet<string>> _projectWebhookIds = new(StringComparer.Ordinal);
     private readonly Lock _syncGate = new();
@@ -222,9 +223,15 @@ public sealed partial class WebhookStore
         };
     }
 
-    public async ValueTask<WebhookPruneOutcome> PruneDeliveriesAsync(string originNode, DateTimeOffset cutoff, DateTimeOffset abandonedCutoff, int limit, CancellationToken cancellationToken)
+    public async ValueTask<WebhookPruneOutcome> PruneDeliveriesAsync(
+        string originNode,
+        DateTimeOffset cutoff,
+        DateTimeOffset abandonedCutoff,
+        int limit,
+        CancellationToken cancellationToken,
+        DateTimeOffset? staleNonTerminalCutoff = null)
     {
-        var filter = new FilterNode(
+        var terminalFilter = new FilterNode(
             FilterOperator.And,
             Children:
             [
@@ -236,6 +243,15 @@ public sealed partial class WebhookStore
                     new FilterNode(FilterOperator.Lt, "updatedAt", SystemDocuments.ToElement(FormatTimestamp(abandonedCutoff))),
                 ]),
             ]);
+        var filter = staleNonTerminalCutoff is { } staleCutoff
+            ? new FilterNode(
+                FilterOperator.Or,
+                Children:
+                [
+                    terminalFilter,
+                    new FilterNode(FilterOperator.Lt, "updatedAt", SystemDocuments.ToElement(FormatTimestamp(staleCutoff))),
+                ])
+            : terminalFilter;
         var listed = await engine.QueryAsync(
             SystemStore.SystemDb,
             DeliveriesCollection,
@@ -302,31 +318,43 @@ public sealed partial class WebhookStore
 
     private async ValueTask<WebhookPruneOutcome> DeleteDeliveriesAsync(IReadOnlyList<StoredDocument> documents, CancellationToken cancellationToken)
     {
-        var deleted = 0;
-        foreach (var document in documents)
+        if (documents.Count == 0)
         {
-            var removed = await engine.DeleteDocumentAsync(SystemStore.SystemDb, DeliveriesCollection, document.Id, cancellationToken);
-            var failure = removed switch
+            return 0;
+        }
+
+        var deleted = 0;
+        foreach (var chunk in documents.Chunk(PruneDeleteChunkSize))
+        {
+            var ids = new string[chunk.Length];
+            for (var i = 0; i < chunk.Length; i++)
             {
-                DocumentDeleted => null,
-                DocumentNotFound => null,
-                CollectionNotFound => null,
-                ForeignKeyFailure fk => (WebhookStorageFailure?)new WebhookStorageFailure(fk.Detail),
-                StorageFailure s => new WebhookStorageFailure(s.Detail),
-            };
-            if (failure is { } failed)
-            {
-                return failed;
+                ids[i] = chunk[i].Id;
             }
 
-            deleted += removed switch
+            var removed = await engine.DeleteManyAsync(
+                SystemStore.SystemDb,
+                DeliveriesCollection,
+                new BulkDeleteRequest(new FilterNode(FilterOperator.In, "id", JsonSerializer.SerializeToElement(ids, ServerJson.Options))),
+                cancellationToken);
+            switch (removed)
             {
-                DocumentDeleted => 1,
-                DocumentNotFound => 0,
-                CollectionNotFound => 0,
-                ForeignKeyFailure => 0,
-                StorageFailure => 0,
-            };
+                case BulkWriteResponse response:
+                    deleted += response.Affected;
+                    break;
+                case CollectionNotFound:
+                    return deleted;
+                case BulkWriteLimitExceeded:
+                    return new WebhookStorageFailure("Webhook delivery prune batch exceeded bulk delete limit.");
+                case EngineValidationFailure v:
+                    return new WebhookStorageFailure(v.Message);
+                case UniqueConstraintFailure u:
+                    return new WebhookStorageFailure(u.Detail);
+                case ForeignKeyFailure fk:
+                    return new WebhookStorageFailure(fk.Detail);
+                case StorageFailure s:
+                    return new WebhookStorageFailure(s.Detail);
+            }
         }
 
         return deleted;

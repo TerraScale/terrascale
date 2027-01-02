@@ -43,7 +43,7 @@ public sealed partial class DocumentEngine
 {
     private const long PassiveCheckpointWriteQuietMs = 2_000;
     private const long PassiveCheckpointForceWalBytes = 64L * 1024 * 1024;
-    private const long BoundedTruncateQuietWalBytes = 32L * 1024 * 1024;
+    private const long BoundedTruncateQuietWalBytes = 2L * 1024 * 1024;
     private const long BoundedTruncateHardWalBytes = 192L * 1024 * 1024;
     private const long CutWithoutLimitWalBytes = 2 * BoundedTruncateHardWalBytes;
     private const long LegacyVacuumMinFreelistPages = 4_096;
@@ -180,6 +180,7 @@ public sealed partial class DocumentEngine
             }
 
             var after = FileLength(walPath);
+            slot.SetDiskBytes(FileLength(slot.Path) + after);
             total++;
             walBytesBefore += before;
             walBytesAfter += after;

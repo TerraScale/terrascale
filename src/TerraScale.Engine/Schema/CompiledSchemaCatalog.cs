@@ -1,136 +1,16 @@
 using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
 using System.Numerics;
-using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
+using Microsoft.Data.Sqlite;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Replication;
 using TerraScale.Engine.Storage;
 
 namespace TerraScale.Engine.Schema;
 
-internal readonly struct SimpleScalarValue(byte kind, long intValue, double doubleValue, JsonElement jsonValue = default)
-{
-    public const byte NullKind = 0;
-    public const byte TextKind = 1;
-    public const byte Int64Kind = 2;
-    public const byte DoubleKind = 3;
-    public const byte BoolKind = 4;
-
-    public readonly byte Kind = kind;
-    public readonly long IntValue = intValue;
-    public readonly double DoubleValue = doubleValue;
-    public readonly JsonElement JsonValue = jsonValue;
-
-    public string? TextValue => Kind == TextKind ? JsonValue.GetString() ?? string.Empty : null;
-
-    public static bool TryFromJson(JsonElement? maybeValue, out SimpleScalarValue value)
-    {
-        if (maybeValue is { } elem)
-        {
-            if (elem.ValueKind == JsonValueKind.String) { value = new SimpleScalarValue(TextKind, 0, 0, elem); return true; }
-            if (elem.ValueKind is JsonValueKind.True or JsonValueKind.False) { value = new SimpleScalarValue(Int64Kind, elem.ValueKind == JsonValueKind.True ? 1L : 0L, 0); return true; }
-            if (elem.ValueKind == JsonValueKind.Number)
-            {
-                if (elem.TryGetInt64(out var intVal)) { value = new SimpleScalarValue(Int64Kind, intVal, 0); return true; }
-                if (elem.TryGetDouble(out var doubleVal) && double.IsFinite(doubleVal)) { value = new SimpleScalarValue(DoubleKind, 0, doubleVal); return true; }
-            }
-        }
-        value = default;
-        return false;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal void BindNative(nint pStmt, int paramIndex, Span<byte> scratch, ref int scratchOffset)
-    {
-        if (Kind == TextKind)
-        {
-            var raw = JsonMarshal.GetRawUtf8Value(JsonValue);
-            if (raw.Length >= 2 && raw[0] == (byte)'"' && raw[^1] == (byte)'"')
-            {
-                var inner = raw[1..^1];
-                if (!inner.Contains((byte)'\\'))
-                {
-                    if (inner.Length <= scratch.Length - scratchOffset) { var dest = scratch.Slice(scratchOffset, inner.Length); inner.CopyTo(dest); scratchOffset += inner.Length; _ = NativeSqlite.BindUtf8Static(pStmt, paramIndex, dest); return; }
-                    _ = NativeSqlite.BindUtf8(pStmt, paramIndex, inner); return;
-                }
-            }
-            _ = NativeSqlite.BindText(pStmt, paramIndex, JsonValue.GetString() ?? string.Empty);
-        }
-        else if (Kind == Int64Kind) { _ = NativeSqlite.BindInt64(pStmt, paramIndex, IntValue); }
-        else if (Kind == DoubleKind) { _ = NativeSqlite.BindDouble(pStmt, paramIndex, DoubleValue); }
-        else if (Kind == BoolKind) { _ = NativeSqlite.BindInt64(pStmt, paramIndex, IntValue != 0 ? 1L : 0L); }
-        else { _ = NativeSqlite.BindNull(pStmt, paramIndex); }
-    }
-}
-
-internal readonly struct CompiledFieldReadSpec(FieldType type, bool required, JsonEncodedText encodedName, byte[] keyPrefixUtf8)
-{
-    public readonly FieldType Type = type;
-    public readonly bool Required = required;
-    public readonly JsonEncodedText EncodedName = encodedName;
-    public readonly byte[] KeyPrefixUtf8 = keyPrefixUtf8;
-}
-
-internal readonly record struct SimpleQueryPlanKey(int Field0, int Field1, int Field2, int Field3, int Sort0, int Sort1, uint Flags, bool IncludeTotal);
-
-internal sealed class CompiledSimpleQueryPlan(
-    SimpleQueryPlanKey key, string sql, SortKey[] keys, int keyOrdinal, int keyCount, int[]? keyColumnOrdinals,
-    byte[] cursorPrefixUtf8, int limitParamIndex, int offsetParamIndex)
-{
-    internal SimpleQueryPlanKey Key { get; } = key;
-    public string Sql { get; } = sql;
-    public SortKey[] Keys { get; } = keys;
-    public int KeyOrdinal { get; } = keyOrdinal;
-    public int KeyCount { get; } = keyCount;
-    public int[]? KeyColumnOrdinals { get; } = keyColumnOrdinals;
-    public int? TotalOrdinal { get; } = key.IncludeTotal ? keyOrdinal + (keyColumnOrdinals is null ? keyCount : 0) : null;
-    public byte[] CursorPrefixUtf8 { get; } = cursorPrefixUtf8;
-    public int LimitParamIndex { get; } = limitParamIndex;
-    public int OffsetParamIndex { get; } = offsetParamIndex;
-}
-
-internal readonly record struct SimpleAggregateFilterKey(int Count, int F0, int F1, int F2, int F3, uint OpFlags);
-
-internal sealed class CompiledSimpleAggregatePlan(
-    string sql, string[] outputNames, byte[][] keyPrefixesUtf8, bool[] isBool, string[] groupBy, AggregateMetric[] metrics, SimpleAggregateFilterKey filterKey)
-{
-    private readonly string[] _groupBy = groupBy;
-    private readonly AggregateMetric[] _metrics = metrics;
-    private readonly SimpleAggregateFilterKey _filterKey = filterKey;
-    private readonly bool _isDefaultCount = metrics.Length == 1
-        && metrics[0].Function == AggregateFunction.Count
-        && metrics[0].Field is null
-        && string.Equals(metrics[0].As, "count", StringComparison.Ordinal);
-
-    public string Sql { get; } = sql;
-    public string[] OutputNames { get; } = outputNames;
-    public byte[][] KeyPrefixesUtf8 { get; } = keyPrefixesUtf8;
-    public bool[] IsBool { get; } = isBool;
-
-    internal bool Matches(IReadOnlyList<string>? groupBy, IReadOnlyList<AggregateMetric>? metrics, in SimpleAggregateFilterKey filterKey)
-    {
-        if (_filterKey != filterKey) { return false; }
-        var gCount = groupBy?.Count ?? 0;
-        if (gCount != _groupBy.Length) { return false; }
-        for (var i = 0; i < gCount; i++) { if (!string.Equals(groupBy![i], _groupBy[i], StringComparison.Ordinal)) { return false; } }
-        if (metrics is null || metrics.Count == 0) { return _isDefaultCount; }
-        if (metrics.Count != _metrics.Length) { return false; }
-        for (var i = 0; i < metrics.Count; i++)
-        {
-            var m = metrics[i];
-            var c = _metrics[i];
-            if (m is null || m.Function != c.Function || !string.Equals(m.As, c.As, StringComparison.Ordinal)) { return false; }
-            if (m.Function == AggregateFunction.Count && c.Field is null) { if (!string.IsNullOrEmpty(m.Field)) { return false; } }
-            else if (!string.Equals(m.Field, c.Field, StringComparison.Ordinal)) { return false; }
-        }
-        return true;
-    }
-}
-
-internal sealed class CompiledCollection
+internal sealed partial class CompiledCollection
 {
     private const int MaxSimpleQueryPlans = 128;
     private const int MaxSimpleAggregatePlans = 32;
@@ -150,6 +30,7 @@ internal sealed class CompiledCollection
     private CompiledSimpleAggregatePlan? _lastSimpleAggregate;
     private readonly int[]? _utf8FieldBuckets;
     private readonly int _utf8FieldBucketMask;
+    private readonly HashSet<string>? _legacyJsonExpressionColumns;
 
     public CollectionDefinition Schema { get; }
     internal byte[] NameUtf8 { get; }
@@ -164,7 +45,14 @@ internal sealed class CompiledCollection
     public object?[] DefaultValues { get; }
     public bool[] HasDefault { get; }
     public JsonElement[] DefaultElements { get; }
+    public FtsTableMode FtsMode { get; }
+    public bool HasDeclaredSearchableFields { get; }
+    public bool IndexExtraForSearch { get; }
+    public bool HasFtsTable { get; }
+    public bool IsContentlessFts { get; }
+    public bool CanSearch { get; }
     public bool HasSearchableFields { get; }
+    public bool HasCreatedAtIndex { get; }
     public bool HasRealFields { get; }
     public bool HasUniqueGroups { get; }
     public bool HasRefFields { get; }
@@ -181,6 +69,8 @@ internal sealed class CompiledCollection
     public string SelectVersionAndRowidPositionalSql { get; }
     public string FtsDeleteRowidSql { get; }
     public string FtsDeletePositionalSql { get; }
+    public string FtsInsertSql { get; }
+    public string FtsInsertPositionalSql { get; }
     public string FtsUpsertSql { get; }
     public string FtsUpsertPositionalSql { get; }
     public string FtsRefreshPositionalSql { get; }
@@ -195,6 +85,14 @@ internal sealed class CompiledCollection
     public bool HasCascadeChildren { get; }
 
     public CompiledCollection(CollectionDefinition schema, IReadOnlyList<DeleteChildEdge> deleteChildren)
+        : this(schema, deleteChildren, CollectionStorageMetadata.LegacyDefault)
+    {
+    }
+
+    public CompiledCollection(
+        CollectionDefinition schema,
+        IReadOnlyList<DeleteChildEdge> deleteChildren,
+        CollectionStorageMetadata storage)
     {
         Schema = schema;
         NameUtf8 = Encoding.UTF8.GetBytes(schema.Name);
@@ -214,7 +112,7 @@ internal sealed class CompiledCollection
         HasDefault = new bool[fieldCount];
         DefaultElements = new JsonElement[fieldCount];
 
-        var hasSearchable = schema.Mode != CollectionMode.Schema && schema.SearchUndeclared != false;
+        var hasDeclaredSearchable = false;
         for (var i = 0; i < fieldCount; i++)
         {
             var field = schema.Fields[i];
@@ -225,7 +123,7 @@ internal sealed class CompiledCollection
             var encodedName = JsonEncodedText.Encode(field.Name);
             EncodedFieldNames[i] = encodedName;
             FieldReadSpecs[i] = new CompiledFieldReadSpec(field.Type, field.Required, encodedName, BuildKeyPrefixUtf8(encodedName.EncodedUtf8Bytes, i == 0));
-            if (field.Searchable) { hasSearchable = true; }
+            if (field.Searchable) { hasDeclaredSearchable = true; }
             if (field.DefaultValue is not null)
             {
                 if (SchemaCompiler.CoerceDefault(field) is DefaultLiteral literal)
@@ -253,7 +151,21 @@ internal sealed class CompiledCollection
             _utf8FieldBucketMask = mask;
         }
 
-        HasSearchableFields = hasSearchable;
+        FtsMode = storage.FtsMode;
+        HasDeclaredSearchableFields = hasDeclaredSearchable;
+        IndexExtraForSearch = schema.Mode != CollectionMode.Schema && schema.SearchUndeclared switch
+        {
+            false => false,
+            true => true,
+            null => schema.Mode == CollectionMode.Schemaless
+                || (schema.Mode == CollectionMode.Hybrid && (storage.FtsMode == FtsTableMode.Legacy || !hasDeclaredSearchable)),
+        };
+        HasFtsTable = storage.FtsMode != FtsTableMode.None;
+        IsContentlessFts = storage.FtsMode == FtsTableMode.CompactContentless;
+        CanSearch = hasDeclaredSearchable || IndexExtraForSearch;
+        HasSearchableFields = HasFtsTable && CanSearch;
+        HasCreatedAtIndex = storage.HasCreatedAtIndex;
+        _legacyJsonExpressionColumns = storage.LegacyJsonExpressionColumns;
         HasRealFields = ContainsRealField(schema.Fields);
         HasUniqueGroups = OpLogApplier.HasUniqueGroups(schema);
         HasRefFields = ContainsRefField(schema.Fields);
@@ -270,6 +182,8 @@ internal sealed class CompiledCollection
         SelectVersionAndRowidPositionalSql = $"SELECT _updated_at, rowid FROM {QuotedTable} WHERE id = ?1 LIMIT 1;";
         FtsDeleteRowidSql = $"DELETE FROM {QuotedFtsTable} WHERE rowid = @rowid;";
         FtsDeletePositionalSql = $"DELETE FROM {QuotedFtsTable} WHERE rowid = ?1;";
+        FtsInsertSql = $"INSERT INTO {QuotedFtsTable} (rowid, content) VALUES (@rowid, @content);";
+        FtsInsertPositionalSql = $"INSERT INTO {QuotedFtsTable} (rowid, content) VALUES (?1, ?2);";
         FtsUpsertSql = $"INSERT OR REPLACE INTO {QuotedFtsTable} (rowid, doc_id, content) VALUES (@rowid, @id, @content);";
         FtsRefreshPositionalSql = $"INSERT OR REPLACE INTO {QuotedFtsTable} (rowid, doc_id, content) SELECT ?1, ?2, ?3 WHERE NOT EXISTS (SELECT 1 FROM {QuotedFtsTable} WHERE rowid = ?1 AND doc_id = ?2 AND content = ?3);";
         FtsUpsertPositionalSql = $"INSERT OR REPLACE INTO {QuotedFtsTable} (rowid, doc_id, content) VALUES (?1, ?2, ?3);";
@@ -279,6 +193,22 @@ internal sealed class CompiledCollection
         CountAllSql = $"SELECT COUNT(*) FROM {QuotedTable};";
         ExportSelectSqlExpr = BuildExportSelectSqlExpr(schema, QuotedFieldColumns, HasRealFields);
         ExportHasExtraColumn = schema.Mode == CollectionMode.Hybrid;
+    }
+
+    public bool HasLegacyExpressionIndexOnColumn(string sqlColumnName)
+    {
+        if (_legacyJsonExpressionColumns is null || _legacyJsonExpressionColumns.Count == 0)
+        {
+            return false;
+        }
+
+        if (_legacyJsonExpressionColumns.Contains(sqlColumnName))
+        {
+            return true;
+        }
+
+        return sqlColumnName.Length >= 2 && sqlColumnName[0] == '"' && sqlColumnName[^1] == '"'
+            && _legacyJsonExpressionColumns.Contains(sqlColumnName[1..^1]);
     }
 
     internal bool TryGetFieldIndexUtf8(ReadOnlySpan<byte> nameUtf8, out int index)
@@ -353,11 +283,13 @@ internal sealed class CompiledCollection
             var field = groupBy![i];
             if (string.IsNullOrWhiteSpace(field) || ContainsOutputName(outputNames, i, field)) { return null; }
             if (SchemaCompiler.ResolveFieldExpression(Schema, field, "t0") is not FieldExpression expr) { return null; }
+            var fieldType = QueryCompiler.DeclaredType(Schema, field);
+            var exprSql = QueryCompiler.WrapFieldExpression(expr.Sql, fieldType, this);
             outputNames[i] = field; cachedGroupBy[i] = field;
-            isBool[i] = QueryCompiler.DeclaredType(Schema, field) == FieldType.Bool;
+            isBool[i] = fieldType == FieldType.Bool;
             keyPrefixes[i] = BuildKeyPrefixUtf8(JsonEncodedText.Encode(field).EncodedUtf8Bytes, i == 0);
             if (i > 0) { selectSb.Append(", "); groupSb!.Append(", "); }
-            selectSb.Append(expr.Sql); groupSb!.Append(expr.Sql);
+            selectSb.Append(exprSql); groupSb!.Append(exprSql);
         }
 
         for (var i = 0; i < mCount; i++)
@@ -383,9 +315,10 @@ internal sealed class CompiledCollection
             else
             {
                 if (string.IsNullOrWhiteSpace(metric.Field) || SchemaCompiler.ResolveFieldExpression(Schema, metric.Field, "t0") is not FieldExpression expr) { return null; }
+                var exprSql = QueryCompiler.WrapFieldExpression(expr.Sql, QueryCompiler.DeclaredType(Schema, metric.Field), this);
                 var fn = metric.Function switch { AggregateFunction.Count => "COUNT", AggregateFunction.Sum => "SUM", AggregateFunction.Avg => "AVG", AggregateFunction.Min => "MIN", _ => "MAX" };
                 cachedMetrics[i] = new AggregateMetric(metric.As, metric.Function, metric.Field);
-                selectSb.Append(fn).Append('(').Append(expr.Sql).Append(')');
+                selectSb.Append(fn).Append('(').Append(exprSql).Append(')');
             }
             outputNames[colIdx] = metric.As;
             keyPrefixes[colIdx] = BuildKeyPrefixUtf8(JsonEncodedText.Encode(metric.As).EncodedUtf8Bytes, colIdx == 0);
@@ -604,7 +537,7 @@ internal sealed class CompiledCollection
             if (string.Equals(field, "id", StringComparison.Ordinal)) { fieldIdx = -1; return true; }
             if (string.Equals(field, "createdAt", StringComparison.Ordinal)) { fieldIdx = -2; return true; }
             if (string.Equals(field, "updatedAt", StringComparison.Ordinal)) { fieldIdx = -3; return true; }
-            if (FieldIndexMap.TryGetValue(field, out var idx)) { fieldIdx = idx; return true; }
+            if (FieldIndexMap.TryGetValue(field, out var idx) && Schema.Fields[idx].Type != FieldType.Json) { fieldIdx = idx; return true; }
         }
         fieldIdx = 0;
         return false;
@@ -616,8 +549,6 @@ internal sealed class CompiledCollection
         return code <= 5u;
     }
 
-    internal const int MaxSqlJsonObjectFields = 60;
-
     internal static bool ContainsRealField(IReadOnlyList<FieldDefinition> fields) => ContainsFieldType(fields, FieldType.Real);
 
     internal static bool ContainsRefField(IReadOnlyList<FieldDefinition> fields) => ContainsFieldType(fields, FieldType.Ref);
@@ -626,72 +557,6 @@ internal sealed class CompiledCollection
     {
         for (var i = 0; i < fields.Count; i++) { if (fields[i].Type == type) { return true; } }
         return false;
-    }
-
-    internal static string? BuildExportSelectSqlExpr(CollectionDefinition schema, string[] quotedFieldColumns, bool hasRealFields)
-    {
-        if (schema.Mode == CollectionMode.Schemaless)
-        {
-            var schemaless = new StringBuilder(256);
-            AppendExportRowHeader(schemaless);
-            schemaless.Append("CASE WHEN json_valid(t0._data) AND json_type(t0._data) = 'object' THEN json(t0._data) ELSE json('{}') END)");
-            return schemaless.ToString();
-        }
-        if (schema.Fields.Count > MaxSqlJsonObjectFields || hasRealFields) { return null; }
-        var sb = new StringBuilder(256);
-        AppendExportRowHeader(sb);
-        AppendJsonObjectFieldsSql(sb, schema.Fields, quotedFieldColumns);
-        sb.Append(')');
-        if (schema.Mode == CollectionMode.Hybrid) { AppendExportExtraColumn(sb); }
-        return sb.ToString();
-    }
-
-    internal static void AppendExportRowHeader(StringBuilder sb)
-    {
-        sb.Append("json_object('id', t0.id, 'createdAt', ");
-        AppendExportTimestampSql(sb, "t0._created_at");
-        sb.Append(", 'updatedAt', ");
-        AppendExportTimestampSql(sb, "t0._updated_at");
-        sb.Append(", 'data', ");
-    }
-
-    internal static void AppendExportTimestampSql(StringBuilder sb, string column) =>
-        sb.Append("CASE WHEN substr(").Append(column).Append(", -1) <> 'Z' THEN ").Append(column)
-          .Append(" WHEN instr(").Append(column).Append(", '.') = 0 THEN substr(").Append(column).Append(", 1, length(").Append(column).Append(") - 1) || '+00:00'")
-          .Append(" ELSE rtrim(rtrim(substr(").Append(column).Append(", 1, length(").Append(column).Append(") - 1), '0'), '.') || '+00:00' END");
-
-    internal static void AppendExportExtraColumn(StringBuilder sb) =>
-        sb.Append(", CASE WHEN t0._extra = '{}' THEN NULL ELSE t0._extra END");
-
-    internal static void AppendJsonObjectFieldsSql(StringBuilder sb, IReadOnlyList<FieldDefinition> fields, string[]? quotedFieldColumns)
-    {
-        if (fields.Count == 0) { sb.Append("json('{}')"); return; }
-        sb.Append("json_object(");
-        for (var i = 0; i < fields.Count; i++)
-        {
-            if (i > 0) { sb.Append(", "); }
-            var field = fields[i];
-            var col = quotedFieldColumns is not null ? quotedFieldColumns[i] : Identifiers.Quote(Identifiers.FieldColumn(field.Name));
-            sb.Append('\'').Append(field.Name).Append("', ");
-            AppendFieldJsonExpr(sb, field.Type, col);
-        }
-        sb.Append(')');
-    }
-
-    internal static void AppendFieldJsonExpr(StringBuilder sb, FieldType type, string quotedColumn)
-    {
-        switch (type)
-        {
-            case FieldType.Bool:
-                sb.Append("CASE WHEN t0.").Append(quotedColumn).Append(" IS NULL THEN NULL WHEN t0.").Append(quotedColumn).Append(" != 0 THEN json('true') ELSE json('false') END");
-                break;
-            case FieldType.Json:
-                sb.Append("CASE WHEN t0.").Append(quotedColumn).Append(" IS NULL THEN NULL WHEN json_valid(t0.").Append(quotedColumn).Append(") THEN json(t0.").Append(quotedColumn).Append(") ELSE t0.").Append(quotedColumn).Append(" END");
-                break;
-            default:
-                sb.Append("t0.").Append(quotedColumn);
-                break;
-        }
     }
 
     internal static byte[] BuildKeyPrefixUtf8(ReadOnlySpan<byte> encodedNameUtf8, bool isFirst)
@@ -757,9 +622,11 @@ internal sealed class CompiledCollection
 internal sealed class CompiledSchemaCatalog(
     Dictionary<string, CollectionDefinition> schemas,
     Dictionary<string, CompiledCollection> collections,
-    Dictionary<string, List<DeleteChildEdge>> deleteChildren)
+    Dictionary<string, List<DeleteChildEdge>> deleteChildren,
+    IReadOnlyDictionary<string, CollectionStorageMetadata>? storage = null)
 {
     private CompiledCollection? _lastCollection = collections.Count == 1 ? GetSingle(collections) : null;
+    private readonly IReadOnlyDictionary<string, CollectionStorageMetadata>? _storage = storage;
 
     public Dictionary<string, CollectionDefinition> Schemas { get; } = schemas;
     public Dictionary<string, CompiledCollection> Collections { get; } = collections;
@@ -782,18 +649,68 @@ internal sealed class CompiledSchemaCatalog(
         return null;
     }
 
-    public CompiledSchemaCatalog With(CollectionDefinition changed) =>
-        Build(new Dictionary<string, CollectionDefinition>(Schemas, StringComparer.Ordinal) { [changed.Name] = changed });
+    public CompiledSchemaCatalog With(CollectionDefinition changed)
+    {
+        var nextSchemas = new Dictionary<string, CollectionDefinition>(Schemas, StringComparer.Ordinal) { [changed.Name] = changed };
+        if (_storage is null)
+        {
+            return Build(nextSchemas);
+        }
 
-    public static CompiledSchemaCatalog Build(Dictionary<string, CollectionDefinition> schemas)
+        var nextStorage = new Dictionary<string, CollectionStorageMetadata>(_storage, StringComparer.Ordinal);
+        nextStorage[changed.Name] = nextStorage.TryGetValue(changed.Name, out var existing)
+            ? existing.WithSchema(changed)
+            : new CollectionStorageMetadata(
+                FtsTableMode.None,
+                hasAutoCreatedAtIndex: false,
+                hasDeclaredCreatedAtIndexInSchema: CompiledCollectionStorage.HasDeclaredCreatedAtIndex(changed),
+                legacyJsonExpressionColumns: null);
+        return Build(nextSchemas, nextStorage);
+    }
+
+    public static CompiledSchemaCatalog Build(Dictionary<string, CollectionDefinition> schemas) =>
+        Build(schemas, storage: null);
+
+    public static CompiledSchemaCatalog Build(
+        Dictionary<string, CollectionDefinition> schemas,
+        IReadOnlyDictionary<string, CollectionStorageMetadata>? storage)
     {
         var children = DeleteChildEdge.Build(schemas);
         var compiled = new Dictionary<string, CompiledCollection>(schemas.Count, StringComparer.Ordinal);
         foreach (var kvp in schemas)
         {
             IReadOnlyList<DeleteChildEdge> edges = children.TryGetValue(kvp.Key, out var list) ? list : [];
-            compiled[kvp.Key] = SharedDefinitions.Compile(kvp.Value, edges);
+            if (storage is null)
+            {
+                compiled[kvp.Key] = SharedDefinitions.Compile(kvp.Value, edges);
+            }
+            else
+            {
+                var meta = storage.GetValueOrDefault(kvp.Key, new CollectionStorageMetadata(
+                    FtsTableMode.None,
+                    hasAutoCreatedAtIndex: false,
+                    hasDeclaredCreatedAtIndexInSchema: CompiledCollectionStorage.HasDeclaredCreatedAtIndex(kvp.Value),
+                    legacyJsonExpressionColumns: null));
+                compiled[kvp.Key] = meta.Equals(CollectionStorageMetadata.LegacyDefault)
+                    ? SharedDefinitions.Compile(kvp.Value, edges)
+                    : new CompiledCollection(kvp.Value, edges, meta);
+            }
         }
-        return new CompiledSchemaCatalog(schemas, compiled, children);
+
+        return new CompiledSchemaCatalog(schemas, compiled, children, storage);
+    }
+
+    public static async ValueTask<DocumentEngine.LoadCatalogOutcome> BuildAsync(
+        SqliteConnection conn,
+        SqliteTransaction? tx,
+        Dictionary<string, CollectionDefinition> schemas,
+        CancellationToken cancellationToken)
+    {
+        var inspected = await CompiledCollectionStorage.InspectAsync(conn, tx, schemas, cancellationToken).ConfigureAwait(false);
+        return inspected switch
+        {
+            Dictionary<string, CollectionStorageMetadata> storage => Build(schemas, storage),
+            StorageFailure failure => failure,
+        };
     }
 }

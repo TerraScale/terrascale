@@ -293,7 +293,7 @@ internal static partial class DocumentCodec
                 if (searchBuf is not null && f.Searchable && typedValues[i].Kind != TypedSqlValue.KindNull) { AppendSearchTypedValueUtf8(searchBuf, f.Type, in typedValues[i], rawUtf8); }
             }
 
-            if (searchBuf is not null && compiled.Schema.SearchUndeclared != false && extras is not null) { foreach (var kvp in extras) { AppendSearchElementUtf8(searchBuf, kvp.Value, includeScalars: false); } }
+            if (searchBuf is not null && compiled.IndexExtraForSearch && compiled.Schema.SearchUndeclared != false && extras is not null) { foreach (var kvp in extras) { AppendSearchElementUtf8(searchBuf, kvp.Value, includeScalars: false); } }
             var extraJson = extras is null || extras.Count == 0 ? "{}" : EngineJson.SerializeObject(extras);
             var searchTextLen = searchBuf?.WrittenCount ?? 0; byte[]? searchTextUtf8 = searchTextLen > 0 ? CopySearchUtf8(searchBuf!.WrittenSpan, reuseScratch) : null;
             outcome = new PreparedDocument(id, EmptyColumns, extraJson, "{}", string.Empty)
@@ -367,7 +367,7 @@ internal static partial class DocumentCodec
             case FieldType.Json:
                 var valStart = (int)reader.TokenStartIndex;
                 if (!TrySkipAndValidateFinite(ref reader, 0)) { value = default; errorMessage = "Document payload contains a non-finite number."; return false; }
-                value = TypedSqlValue.FromText(Encoding.UTF8.GetString(rawUtf8.Slice(valStart, (int)reader.BytesConsumed - valStart)));
+                value = TypedSqlValue.FromText(MinifyJsonUtf8ToString(rawUtf8.Slice(valStart, (int)reader.BytesConsumed - valStart)));
                 errorMessage = null; return true;
 
             default: throw new UnreachableException();
@@ -485,26 +485,6 @@ internal static partial class DocumentCodec
         }
     }
 
-    private static void AppendSearchJsonStringUtf8(ArrayBufferWriter<byte> buf, string json)
-    {
-        var bytes = Encoding.UTF8.GetBytes(json);
-        try
-        {
-            var reader = new Utf8JsonReader(bytes);
-            while (reader.Read())
-            {
-                switch (reader.TokenType)
-                {
-                    case JsonTokenType.String: if (!reader.ValueIsEscaped) { AppendSearchTokenUtf8(buf, reader.ValueSpan); } else { AppendSearchTokenString(buf, reader.GetString()); } break;
-                    case JsonTokenType.Number: AppendSearchTokenUtf8(buf, reader.ValueSpan); break;
-                    case JsonTokenType.True: AppendSearchTokenUtf8(buf, "true"u8); break;
-                    case JsonTokenType.False: AppendSearchTokenUtf8(buf, "false"u8); break;
-                }
-            }
-        }
-        catch (JsonException) { AppendSearchTokenUtf8(buf, bytes); }
-    }
-
     private static void AppendSearchElementUtf8(ArrayBufferWriter<byte> buf, JsonElement element, bool includeScalars)
     {
         switch (element.ValueKind)
@@ -514,7 +494,7 @@ internal static partial class DocumentCodec
             case JsonValueKind.True when includeScalars: AppendSearchTokenUtf8(buf, "true"u8); break;
             case JsonValueKind.False when includeScalars: AppendSearchTokenUtf8(buf, "false"u8); break;
             case JsonValueKind.Object: foreach (var prop in element.EnumerateObject()) { AppendSearchElementUtf8(buf, prop.Value, includeScalars); } break;
-            case JsonValueKind.Array: foreach (var item in element.EnumerateArray()) { AppendSearchElementUtf8(buf, item, includeScalars); } break;
+            case JsonValueKind.Array: foreach (var item in element.EnumerateArray()) { if (item.ValueKind != JsonValueKind.Number) { AppendSearchElementUtf8(buf, item, includeScalars); } } break;
         }
     }
 
@@ -675,7 +655,7 @@ internal static partial class DocumentCodec
             FieldType.Bool => value.ValueKind is JsonValueKind.True or JsonValueKind.False ? new CoercedValue(value.GetBoolean() ? 1L : 0L) : new DocumentValidationError($"Field '{field.Name}' must be a boolean."),
             FieldType.DateTime => value.ValueKind == JsonValueKind.String && DateTimeOffset.TryParse(value.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var dt)
                 ? new CoercedValue(QueryCompiler.FormatTimestamp(dt)) : new DocumentValidationError($"Field '{field.Name}' must be an ISO-8601 date-time string."),
-            FieldType.Json => new CoercedValue(value.GetRawText()),
+            FieldType.Json => new CoercedValue(MinifyJsonUtf8ToString(JsonMarshal.GetRawUtf8Value(value))),
             _ => throw new UnreachableException(),
         };
 
@@ -733,10 +713,18 @@ internal static partial class DocumentCodec
         if (schema.Mode == CollectionMode.Schemaless && schema.SearchUndeclared == false) { return string.Empty; }
         if (schema.Mode == CollectionMode.Schemaless) { foreach (var kvp in data) { AppendSearchValue(sb, kvp.Value, includeScalars: false); } return sb.ToString(); }
         var declared = compiled?.FieldMap ?? BuildFieldMap(schema);
+        var indexExtra = compiled is not null
+            ? compiled.IndexExtraForSearch && schema.SearchUndeclared != false
+            : schema.Mode == CollectionMode.Hybrid && schema.SearchUndeclared switch
+            {
+                false => false,
+                true => true,
+                null => !HasDeclaredSearchableFields(schema),
+            };
         foreach (var kvp in data)
         {
             if (declared.TryGetValue(kvp.Key, out var field)) { if (field.Searchable) { AppendSearchValue(sb, kvp.Value, includeScalars: true); } }
-            else if (schema.Mode == CollectionMode.Hybrid && schema.SearchUndeclared != false) { AppendSearchValue(sb, kvp.Value, includeScalars: false); }
+            else if (indexExtra) { AppendSearchValue(sb, kvp.Value, includeScalars: false); }
         }
         return sb.ToString();
     }
@@ -785,7 +773,7 @@ internal static partial class DocumentCodec
             case JsonValueKind.True when includeScalars: AppendToken(sb, "true"); break;
             case JsonValueKind.False when includeScalars: AppendToken(sb, "false"); break;
             case JsonValueKind.Object: foreach (var prop in element.EnumerateObject()) { AppendSearchValue(sb, prop.Value, includeScalars); } break;
-            case JsonValueKind.Array: foreach (var item in element.EnumerateArray()) { AppendSearchValue(sb, item, includeScalars); } break;
+            case JsonValueKind.Array: foreach (var item in element.EnumerateArray()) { if (item.ValueKind != JsonValueKind.Number) { AppendSearchValue(sb, item, includeScalars); } } break;
         }
     }
 

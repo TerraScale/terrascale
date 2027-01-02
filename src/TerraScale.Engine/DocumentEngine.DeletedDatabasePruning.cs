@@ -87,6 +87,11 @@ public sealed partial class DocumentEngine
             records += done.Records.Count;
             if (done.Databases.Count < PruneDeletedBatch && done.Records.Count < PruneDeletedBatch)
             {
+                if (databases > 0 || records > 0)
+                {
+                    await VacuumAndRefreshDiskBytesAsync(SystemDatabaseKey, SqliteAdapter.DefaultIncrementalVacuumPages, cancellationToken).ConfigureAwait(false);
+                }
+
                 return new DeletedDatabasesPruned(databases, records);
             }
         }

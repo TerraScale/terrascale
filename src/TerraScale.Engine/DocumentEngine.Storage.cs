@@ -518,18 +518,14 @@ public sealed partial class DocumentEngine
         CancellationToken cancellationToken)
     {
         var loaded = await LoadCatalogSnapshotAsync(conn, transaction, cancellationToken).ConfigureAwait(false);
-        return loaded switch
+        if (loaded is StorageFailure f) { return f; }
+        var schemas = loaded switch { Dictionary<string, CollectionDefinition> s => s, StorageFailure => [] };
+        var built = await CompiledSchemaCatalog.BuildAsync(conn, transaction, schemas, cancellationToken).ConfigureAwait(false);
+        if (built is CompiledSchemaCatalog catalog)
         {
-            Dictionary<string, CollectionDefinition> schemas => CacheCatalog(source, schemas),
-            StorageFailure f => f,
-        };
-    }
-
-    private static CompiledSchemaCatalog CacheCatalog(CatalogSource source, Dictionary<string, CollectionDefinition> schemas)
-    {
-        var catalog = CompiledSchemaCatalog.Build(schemas);
-        source.Slot?.TryInstallCatalog(source.SchemaVersion, catalog);
-        return catalog;
+            source.Slot?.TryInstallCatalog(source.SchemaVersion, catalog);
+        }
+        return built;
     }
 
     internal static async ValueTask<LoadSchemasOutcome> LoadSchemasAsync(

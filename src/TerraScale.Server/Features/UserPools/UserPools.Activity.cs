@@ -166,21 +166,33 @@ public sealed partial class UserPools
         }
     }
 
+    private static readonly string[] IdOnlySelect = ["id"];
+
     private async ValueTask RemoveAsync(PoolContext pool, string collection, string field, long before, FilterNode? also = null)
     {
         var old = PoolStorage.Compare(FilterOperator.Lt, field, before);
         var where = also is null ? old : new FilterNode(FilterOperator.And, Children: [old, also]);
         while (await _storage.QueryAsync(
-            pool.Key, collection, new QueryRequest(where, Limit: CleanupBatch, IncludeTotal: false), CancellationToken.None)
+            pool.Key, collection, new QueryRequest(where, Select: IdOnlySelect, Limit: CleanupBatch, IncludeTotal: false), CancellationToken.None)
             is QueryResponse { Items: { Count: > 0 } items })
         {
-            var writes = new PoolWrites();
-            foreach (var item in items)
+            var ids = new string[items.Count];
+            for (var i = 0; i < items.Count; i++)
             {
-                writes.Delete(collection, item);
+                ids[i] = items[i].Id;
             }
 
-            if (await _storage.CommitAsync(pool.Key, writes) is not PoolDone || items.Count < CleanupBatch)
+            var deleted = await engine.DeleteManyAsync(
+                pool.Key,
+                collection,
+                new BulkDeleteRequest(PoolStorage.Compare(FilterOperator.In, "id", ids)),
+                CancellationToken.None);
+            var affected = deleted switch
+            {
+                BulkWriteResponse response => response.Affected,
+                BulkWriteLimitExceeded or CollectionNotFound or EngineValidationFailure or UniqueConstraintFailure or ForeignKeyFailure or StorageFailure => -1,
+            };
+            if (affected <= 0 || items.Count < CleanupBatch)
             {
                 return;
             }

@@ -190,6 +190,7 @@ public sealed partial class DocumentEngine
         string databaseKey, string collectionName, QueryRequest request, CancellationToken cancellationToken = default)
     {
         if (ValidateQueryRequest(collectionName, request) is { } invalid) { return ValueTask.FromResult<QueryDocumentsOutcome>(new EngineValidationFailure(invalid)); }
+        MaybeRequestCreatedAtIndex(databaseKey, collectionName, request);
         if (request.Select is SelectEntries { Computed.Count: > 0 } entries) { return QueryComputedAsync(databaseKey, collectionName, request, entries, cancellationToken); }
 
         var singleStatement = !request.IncludeTotal && request.Include is not { Count: > 0 };
@@ -226,6 +227,7 @@ public sealed partial class DocumentEngine
         string databaseKey, string collectionName, QueryRequest request, IBufferWriter<byte> destination, CancellationToken cancellationToken = default)
     {
         if (ValidateQueryRequest(collectionName, request) is { } invalid) { return ValueTask.FromResult<DirectJsonReadOutcome>(new EngineValidationFailure(invalid)); }
+        MaybeRequestCreatedAtIndex(databaseKey, collectionName, request);
 
         if (request.Include is not { Count: > 0 }
             && !SelectEntries.HasComputed(request.Select)
@@ -593,7 +595,7 @@ public sealed partial class DocumentEngine
     private static QueryDocumentsOutcome ExecuteQueryCatalogSync(
         sqlite3 db, RawHandleState? state, CompiledCollection compiled, QueryRequest request, Dictionary<string, CollectionDefinition> schemas)
     {
-        var compiledPlan = CompileQueryPlan(compiled.Schema, compiled, request, schemas, ProbeFor(db, state, compiled.Schema, request));
+        var compiledPlan = CompileQueryPlan(compiled.Schema, compiled, request, schemas, ProbeFor(db, state, compiled.Schema, compiled, request));
         if (compiledPlan is EngineValidationFailure invalid) { return invalid; }
         var plan = compiledPlan switch { QueryPlan p => p, EngineValidationFailure => default };
         var manageTx = request.IncludeTotal;
@@ -629,14 +631,14 @@ public sealed partial class DocumentEngine
         }
     }
 
-    private static RelatedProbe ProbeFor(sqlite3 db, RawHandleState? state, CollectionDefinition schema, QueryRequest request) =>
-        new(db, state, schema, request.IncludeTotal || (request.Sort is [var first, ..] && !QueryCompiler.WalksIndex(schema, first?.Field)));
+    private static RelatedProbe ProbeFor(sqlite3 db, RawHandleState? state, CollectionDefinition schema, CompiledCollection? compiled, QueryRequest request) =>
+        new(db, state, schema, request.IncludeTotal || (request.Sort is [var first, ..] && !(compiled is not null ? QueryCompiler.WalksIndex(compiled, first?.Field) : QueryCompiler.WalksIndex(schema, first?.Field))));
 
     private static CompileQueryPlanOutcome CompileQueryPlan(
         CollectionDefinition schema, CompiledCollection? compiled, QueryRequest request, Dictionary<string, CollectionDefinition> schemas, RelatedProbe? probe = null)
     {
-        var whereOutcome = QueryCompiler.CompileWhere(schema, request.Where, schemas, "t0", probe: probe);
-        var keysOutcome = QueryCompiler.BuildSortKeys(schema, request.Sort, "t0", schemas);
+        var whereOutcome = QueryCompiler.CompileWhere(schema, request.Where, schemas, "t0", probe: probe, compiled: compiled);
+        var keysOutcome = QueryCompiler.BuildSortKeys(schema, request.Sort, "t0", schemas, compiled: compiled);
         if (whereOutcome is QueryCompileError whereError) { return new EngineValidationFailure(whereError.Message); }
         if (keysOutcome is QueryCompileError sortError) { return new EngineValidationFailure(sortError.Message); }
         var where = whereOutcome switch { CompiledWhere w => w, QueryCompileError => new CompiledWhere("1 = 0", []) };
@@ -680,7 +682,7 @@ public sealed partial class DocumentEngine
         else if (!schemas.TryGetValue(collectionName, out schema!)) { return new CollectionNotFound(collectionName); }
 
         var handle = SqliteRaw.GetHandle(scope.Conn);
-        var compiledPlan = CompileQueryPlan(schema, compiled, request, schemas, ProbeFor(handle, SqliteAdapter.GetPooledHandleState(handle), schema, request));
+        var compiledPlan = CompileQueryPlan(schema, compiled, request, schemas, ProbeFor(handle, SqliteAdapter.GetPooledHandleState(handle), schema, compiled, request));
         if (compiledPlan is EngineValidationFailure invalid) { return invalid; }
         var plan = compiledPlan switch { QueryPlan p => p, EngineValidationFailure => default };
         return await FetchQueryRowsAsync(scope, plan, request, schemas, catalog, cancellationToken).ConfigureAwait(false);
@@ -744,7 +746,7 @@ public sealed partial class DocumentEngine
         var keyOrdinal = projection is not null
             ? projection.SelectColumnCount
             : plan.Compiled?.SelectColumnCount ?? DocumentCodec.SelectColumnCount(schema);
-        var tallies = request is { IncludeTotal: true, Where: not null, Cursor: null } && MatchTally.Counts(schema, plan.Keys);
+        var tallies = request is { IncludeTotal: true, Where: not null, Cursor: null } && (plan.Compiled is not null ? MatchTally.Counts(plan.Compiled, plan.Keys) : MatchTally.Counts(schema, plan.Keys));
         var orderBy = QueryCompiler.OrderBySql(tallies ? MatchTally.Wrap(plan.Keys) : plan.Keys);
         var sql = $"SELECT {selectCols}, {QueryCompiler.KeyColumnsSql(plan.Keys)} FROM {table} t0 WHERE {predicate} ORDER BY {orderBy} LIMIT @_limit OFFSET @_offset;";
         MatchTally.Start();

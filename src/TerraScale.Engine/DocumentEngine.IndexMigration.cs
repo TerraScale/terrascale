@@ -116,6 +116,17 @@ public sealed partial class DocumentEngine
 
             var name = Identifiers.IndexName(schema.Name, index.Name);
             var legacy = $"idx_{schema.Name}_{index.Name}";
+            if (SchemaCompiler.IsRedundantDeclaredIndex(schema, index))
+            {
+                if (owned.ContainsKey(legacy)
+                    && MapReplicationWriteFailure(await SqliteAdapter.ExecuteAsync(conn, tx, DefaultIndexes.DropSql(legacy), [], cancellationToken).ConfigureAwait(false)) is { } dropFailed)
+                {
+                    return dropFailed;
+                }
+
+                continue;
+            }
+
             var failure = SchemaCompiler.BuildCreateIndexSql(schema, index) switch
             {
                 DdlSql ddl => await UpgradeAsync(name, legacy, ddl.Sql, index).ConfigureAwait(false),
@@ -162,6 +173,13 @@ public sealed partial class DocumentEngine
             return true;
         }
 
+        if (declaration is not null
+            && SchemaCompiler.BuildCreateIndexSql(schema, declaration, compact: true) is DdlSql compactCurrent
+            && DefaultIndexes.SameIndexText(renamed, compactCurrent.Sql))
+        {
+            return true;
+        }
+
         if (declaration is not { Unique: true } || !DefaultIndexes.ReadsPromotedFieldFromExtra(schema, stored, sql))
         {
             return false;
@@ -169,7 +187,17 @@ public sealed partial class DocumentEngine
 
         var roots = DefaultIndexes.ExtraRoots(stored);
         var original = schema with { Fields = schema.Fields.Where(field => !roots.Contains(field.Name)).ToArray() };
-        return SchemaCompiler.BuildCreateIndexSql(original, declaration) switch
+        var matchesLegacy = SchemaCompiler.BuildCreateIndexSql(original, declaration, compact: false) switch
+        {
+            DdlSql ddl => DefaultIndexes.SameIndexText(renamed, ddl.Sql),
+            SchemaValidationError => false,
+        };
+        if (matchesLegacy)
+        {
+            return true;
+        }
+
+        return SchemaCompiler.BuildCreateIndexSql(original, declaration, compact: true) switch
         {
             DdlSql ddl => DefaultIndexes.SameIndexText(renamed, ddl.Sql),
             SchemaValidationError => false,
