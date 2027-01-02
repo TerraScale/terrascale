@@ -138,7 +138,7 @@ public sealed partial class QueueAuthority
     private async Task<(string? Node, string Region)> ChooseQueueOwnerAsync(
         string engineKey, IReadOnlyList<string> regions, bool localAllowed, string? excludeNode, CancellationToken ct)
     {
-        if (localAllowed && !string.Equals(_config.Node, excludeNode, StringComparison.Ordinal) && _replication.IsQueueNodeReady && TakesQueues && HasCommitLease(out _))
+        if (localAllowed && !string.Equals(_config.Node, excludeNode, StringComparison.Ordinal) && _replication.IsQueueNodeReady && TakesQueues && Volatile.Read(ref _handingOver) == 0 && Volatile.Read(ref _stopping) == 0 && HasCommitLease(out _))
         {
             return (_config.Node, _config.Region);
         }
@@ -159,7 +159,7 @@ public sealed partial class QueueAuthority
             catch (OperationCanceledException) when (!ct.IsCancellationRequested) { }
         }
         if (fallbackNode is not null) { return (fallbackNode, fallbackRegion); }
-        return localAllowed && !string.Equals(_config.Node, excludeNode, StringComparison.Ordinal) && HasCommitLease(out _) ? (_config.Node, _config.Region) : (null, string.Empty);
+        return localAllowed && !string.Equals(_config.Node, excludeNode, StringComparison.Ordinal) && Volatile.Read(ref _handingOver) == 0 && Volatile.Read(ref _stopping) == 0 && HasCommitLease(out _) ? (_config.Node, _config.Region) : (null, string.Empty);
     }
 
     private async Task<CachedOwner?> RefreshFromBrokerAsync(string dbKey, CancellationToken ct)
@@ -332,7 +332,7 @@ public sealed partial class QueueAuthority
     {
         var payload = current.Payload;
         if (payload.ProjectId is not { Length: > 0 } pid || payload.DatabaseName is not { Length: > 0 } dbName) { return payload; }
-        if (!HasCommitLease(out _)) { return payload; }
+        if (Volatile.Read(ref _handingOver) != 0 || Volatile.Read(ref _stopping) != 0 || !HasCommitLease(out _)) { return payload; }
         using (var syncCts = new CancellationTokenSource(SyncTimeout, _time))
         using (var linked = CancellationTokenSource.CreateLinkedTokenSource(_stopCts.Token, syncCts.Token))
         {
@@ -341,7 +341,7 @@ public sealed partial class QueueAuthority
                 return payload;
             }
         }
-        if (!HasCommitLease(out _)) { return payload; }
+        if (Volatile.Read(ref _handingOver) != 0 || Volatile.Read(ref _stopping) != 0 || !HasCommitLease(out _)) { return payload; }
         var next = new QueueOwnerPayload(
             QueueOwnerStates.Serving,
             _config.Node,
@@ -572,7 +572,7 @@ public sealed partial class QueueAuthority
     }
 
     private async Task<bool> IsNodeNameQueueAnsweringAsync(string node, CancellationToken ct) =>
-        string.Equals(node, _config.Node, StringComparison.Ordinal) ? TakesQueues : (_discovery.Find(node) is { } peer && await IsQueuePeerAnsweringAsync(peer, ct).ConfigureAwait(false));
+        string.Equals(node, _config.Node, StringComparison.Ordinal) ? TakesQueues && !IsHandingOver && HasCommitLease(out _) : (_discovery.Find(node) is { } peer && await IsQueuePeerAnsweringAsync(peer, ct).ConfigureAwait(false));
 
     private async Task<bool> IsQueuePeerAnsweringAsync(PeerDescriptor peer, CancellationToken ct)
     {

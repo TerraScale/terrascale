@@ -44,6 +44,7 @@ public sealed partial class QueueAuthority
     private async Task ExecutePlannedHandoverAsync()
     {
         if (_nats is null) { return; }
+        Interlocked.Exchange(ref _handingOver, 1);
         var started = _time.GetTimestamp();
         using var overall = new CancellationTokenSource(HandoverDeadline, _time);
         var ct = overall.Token;
@@ -53,18 +54,73 @@ public sealed partial class QueueAuthority
         if (owned.Count == 0)
         {
             Interlocked.Exchange(ref _stopping, 1);
-            await MarkLeaseStoppedAsync(ct).ConfigureAwait(false);
+            if (await DrainAllActiveOpsAsync(ct).ConfigureAwait(false)
+                && OwnedDatabases().Count == 0
+                && !HasUnfinishedMovesOwnedBySelf())
+            {
+                await MarkLeaseStoppedAsync(ct).ConfigureAwait(false);
+            }
+            ExpireLease(Volatile.Read(ref _leaseGeneration));
             return;
         }
 
         var result = await HandOverAsync(owned, started, ct).ConfigureAwait(false);
         Interlocked.Exchange(ref _stopping, 1);
-        if (result is not { } done) { return; }
-        if (done.Skipped == 0 && done.HandedOver + done.SingleServer == owned.Count)
+        if (result is { } done
+            && done.Skipped == 0
+            && done.Unconfirmed == 0
+            && done.HandedOver + done.SingleServer == owned.Count
+            && await DrainAllActiveOpsAsync(ct).ConfigureAwait(false)
+            && !HasUnfinishedMovesOwnedBySelf()
+            && !HasUnexpectedOwnedDatabases(done.SingleServerKeys))
         {
             await MarkLeaseStoppedAsync(ct).ConfigureAwait(false);
         }
         ExpireLease(Volatile.Read(ref _leaseGeneration));
+    }
+
+    private bool HasUnexpectedOwnedDatabases(HashSet<string> singleServerKeys)
+    {
+        foreach (var (dbKey, entry) in _dbOwners)
+        {
+            if (string.Equals(entry.Payload.Owner, _config.Node, StringComparison.Ordinal)
+                && QueueOwnerEncoding.IsServing(entry.Payload)
+                && !singleServerKeys.Contains(dbKey))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private async ValueTask<bool> DrainAllActiveOpsAsync(CancellationToken ct)
+    {
+        while (true)
+        {
+            var pending = false;
+            foreach (var (_, counter) in _activeOps)
+            {
+                if (counter.WaitDrained() is { } drained)
+                {
+                    pending = true;
+                    try { await drained.WaitAsync(ct).ConfigureAwait(false); }
+                    catch (OperationCanceledException) { return false; }
+                }
+            }
+            if (!pending) { return true; }
+        }
+    }
+
+    private bool HasUnfinishedMovesOwnedBySelf()
+    {
+        foreach (var (_, entry) in _dbOwners)
+        {
+            if (string.Equals(entry.Payload.Owner, _config.Node, StringComparison.Ordinal) && !QueueOwnerEncoding.IsServing(entry.Payload))
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     private List<(string DbKey, CachedOwner Entry)> OwnedDatabases()
@@ -83,17 +139,11 @@ public sealed partial class QueueAuthority
     private async Task<List<PeerDescriptor>> PeersThatTakeQueuesAsync(CancellationToken ct)
     {
         var peers = _discovery.GetPeers();
-        foreach (var reachable in new[] { true, false })
-        {
-            var asked = peers.Where(peer => _discovery.IsReachable(peer.Node) == reachable).ToArray();
-            var answers = await Task.WhenAll(asked.Select(peer => IsQueuePeerAnsweringAsync(peer, ct))).ConfigureAwait(false);
-            var taking = asked.Where((_, index) => answers[index]).ToList();
-            if (taking.Count > 0) { return taking; }
-        }
-        return [];
+        var answers = await Task.WhenAll(peers.Select(peer => IsQueuePeerAnsweringAsync(peer, ct))).ConfigureAwait(false);
+        return [.. peers.Where((_, index) => answers[index])];
     }
 
-    private readonly record struct HandoverResult(int HandedOver, int Skipped, int SingleServer);
+    private readonly record struct HandoverResult(int HandedOver, int Skipped, int SingleServer, int Unconfirmed, HashSet<string> SingleServerKeys);
 
     private async Task<HandoverResult?> HandOverAsync(List<(string DbKey, CachedOwner Entry)> owned, long started, CancellationToken ct)
     {
@@ -108,6 +158,7 @@ public sealed partial class QueueAuthority
 
         var byTarget = new ConcurrentDictionary<string, ConcurrentBag<string>>(StringComparer.Ordinal);
         var handedOver = new ConcurrentBag<string>();
+        var singleServerKeys = new ConcurrentBag<string>();
         var skipped = 0;
         var skippedSingleServer = 0;
         var rr = 0;
@@ -146,12 +197,17 @@ public sealed partial class QueueAuthority
                     var dbLookup = await _systemStore.GetDatabaseByNameAsync(pid, dbName, token).ConfigureAwait(false);
                     if (dbLookup is not DatabaseInfo info || !string.Equals(info.Id, dbId, StringComparison.Ordinal))
                     {
+                        if (dbLookup is SystemStorageError) { Interlocked.Increment(ref skipped); }
                         return;
                     }
                     var target = PickHandoverTarget(reachablePeers, info.Regions, ref rr);
                     if (target is null)
                     {
-                        if (IsSingleServerDatabase(info)) { Interlocked.Increment(ref skippedSingleServer); }
+                        if (IsSingleServerDatabase(info))
+                        {
+                            singleServerKeys.Add(item.DbKey);
+                            Interlocked.Increment(ref skippedSingleServer);
+                        }
                         else { Interlocked.Increment(ref skipped); }
                         return;
                     }
@@ -211,30 +267,35 @@ public sealed partial class QueueAuthority
             catch (OperationCanceledException) when (!ct.IsCancellationRequested) { }
         }
 
+        var unconfirmed = 0;
         if (!byTarget.IsEmpty)
         {
             await Task.WhenAll(byTarget.Select(pair => NotifyHandoverTargetAsync(pair.Key, [.. pair.Value], ct))).ConfigureAwait(false);
             var waitUntil = started + ToTicks(HandoverConfirmBudget);
-            while (_time.GetTimestamp() < waitUntil && !ct.IsCancellationRequested)
+            while (true)
             {
-                var pending = 0;
+                unconfirmed = 0;
                 foreach (var dbKey in handedOver)
                 {
                     if (_dbOwners.TryGetValue(dbKey, out var cur)
                         && string.Equals(cur.Payload.Owner, _config.Node, StringComparison.Ordinal)
                         && string.Equals(cur.Payload.State, QueueOwnerStates.Released, StringComparison.Ordinal))
                     {
-                        pending++;
+                        unconfirmed++;
                     }
                 }
-                if (pending == 0) { break; }
+                if (unconfirmed == 0 || _time.GetTimestamp() >= waitUntil || ct.IsCancellationRequested) { break; }
                 try { await Task.Delay(TimeSpan.FromMilliseconds(50), _time, ct).ConfigureAwait(false); }
                 catch (OperationCanceledException) { break; }
             }
         }
+        else
+        {
+            unconfirmed = handedOver.Count;
+        }
 
         LogHandoverFinished(_logger, handedOver.Count, owned.Count, skippedSingleServer, (long)_time.GetElapsedTime(started).TotalMilliseconds);
-        return new HandoverResult(handedOver.Count, skipped, skippedSingleServer);
+        return new HandoverResult(handedOver.Count, skipped, skippedSingleServer, unconfirmed, new HashSet<string>(singleServerKeys, StringComparer.Ordinal));
     }
 
     private void RefuseNewCalls(string dbKey)

@@ -21,11 +21,11 @@ public sealed partial class DocumentEngine
             SELECT 1 FROM main._ts_oplog o
             WHERE o.origin_node = @self AND o.kind = '{OpLogKinds.Queue}'
               AND o.seq > COALESCE((SELECT p.last_seq FROM copy._ts_peer_cursors p WHERE p.peer_node = @self), 0)
-              AND json_extract(o.payload, '$.settings.name') = c.name
+              AND json_extract(ts_json(o.payload), '$.settings.name') = c.name
               AND NOT EXISTS (
                   SELECT 1 FROM copy._ts_oplog seen
                   WHERE seen.op_id = o.op_id AND seen.origin_node = o.origin_node AND seen.hlc = o.hlc
-                    AND seen.kind = o.kind AND seen.superseded = 0 AND seen.payload = o.payload
+                    AND seen.kind = o.kind AND seen.superseded = 0 AND ts_json(seen.payload) = ts_json(o.payload)
                     AND NOT EXISTS (SELECT 1 FROM copy._ts_deferred_ops d WHERE d.op_id = o.op_id)
                     AND o.op_id NOT IN (SELECT op_id FROM copy._ts_dead_letters)))
         FROM copy._ts_queues c LEFT JOIN main._ts_queues m ON m.name = c.name
@@ -57,9 +57,9 @@ public sealed partial class DocumentEngine
         DELETE FROM main._ts_queue_copied WHERE queue = @queue;
         INSERT INTO main._ts_queue_copied (queue, origin, version, hlc)
         SELECT @queue, r.origin, (SELECT version FROM copy._ts_queues WHERE name = @queue), MAX(r.hlc) FROM (
-            SELECT origin_node AS origin, hlc FROM copy._ts_oplog WHERE kind = '{OpLogKinds.Queue}' AND json_extract(payload, '$.settings.name') = @queue
+            SELECT origin_node AS origin, hlc FROM copy._ts_oplog WHERE kind = '{OpLogKinds.Queue}' AND json_extract(ts_json(payload), '$.settings.name') = @queue
             UNION ALL SELECT w.origin_node, w.max_hlc FROM copy._ts_origin_watermarks w WHERE NOT EXISTS (
-                SELECT 1 FROM copy._ts_oplog o WHERE o.origin_node = w.origin_node AND o.kind = '{OpLogKinds.Queue}' AND json_extract(o.payload, '$.settings.name') = @queue)
+                SELECT 1 FROM copy._ts_oplog o WHERE o.origin_node = w.origin_node AND o.kind = '{OpLogKinds.Queue}' AND json_extract(ts_json(o.payload), '$.settings.name') = @queue)
             UNION ALL SELECT origin, hlc FROM copy._ts_queue_copied WHERE queue = @queue) r
         GROUP BY r.origin;
         """;

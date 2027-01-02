@@ -11,11 +11,16 @@ import { reservePorts, resolveDotnetRoot, resolveServerBinary, startLimitMs } fr
 
 const logCount = 400;
 const embeddingCount = 60;
+const profileCount = 80;
+const profileNoteCount = 10;
 const jobCount = 80;
 const postMigrationCount = 10;
+const postProfileCount = 2;
 const vectorDims = 256;
+const profileVectorDims = 128;
 const migrationTimeoutMs = 45_000;
 const migrationPollMs = 500;
+const profileCategories = ["enterprise", "growth", "starter", "internal"] as const;
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 const makeLogDoc = (index: number): JsonObject => ({
@@ -51,22 +56,43 @@ const makePostMigrationDoc = (index: number): JsonObject => ({
   postIndex: index,
 });
 
-const makeVector = (index: number): number[] =>
-  Array.from({ length: vectorDims }, (_, dim) => {
-    const base = dim === index % vectorDims ? 8 : Math.sin((index + 1) * 0.73 + dim * 0.19) * 0.5;
+const makeVectorOfDims = (index: number, dims: number): number[] =>
+  Array.from({ length: dims }, (_, dim) => {
+    const base = dim === index % dims ? 8 : Math.sin((index + 1) * 0.73 + dim * 0.19) * 0.5;
     const boost = dim === 0 ? Math.max(0, 12 - index * 0.5) : 0;
     const rounded = Math.round((base + boost) * 1024) / 1024;
     return rounded === 0 ? 0 : rounded;
   });
 
-const queryVector = (): number[] => Array.from({ length: vectorDims }, (_, dim) => (dim === 0 ? 1 : 0));
+const unitQueryVector = (dims: number): number[] => Array.from({ length: dims }, (_, dim) => (dim === 0 ? 1 : 0));
 
 const makeEmbeddingDoc = (index: number): JsonObject => ({
   title: index % 4 === 0
     ? `quantum_ledger checkpoint summary vector entry number ${index}`
     : `regional telemetry snapshot vector entry number ${index}`,
-  vec: makeVector(index),
+  vec: makeVectorOfDims(index, vectorDims),
 });
+
+const makeProfileDoc = (index: number): JsonObject => {
+  const category = profileCategories[index % profileCategories.length] ?? "enterprise";
+  return {
+    title: index % 4 === 0
+      ? `atlas_profile enterprise record number ${index}`
+      : `regional account profile record number ${index}`,
+    meta: {
+      tier: category,
+      cluster: "terrascale-primary-fleet",
+      region: ["gru", "fra", "iad", "sjc"][index % 4] ?? "gru",
+      plan: "multi-region-document-database",
+      features: ["vector-search", "live-queries", "native-queues", "object-storage"],
+      owner: "platform-storage-team",
+      notes: "repetitive structured json metadata payload designed for zstd dictionary compression",
+      seq: index,
+    },
+    embedding: makeVectorOfDims(index, profileVectorDims),
+    category,
+  };
+};
 
 const makeJobBody = (index: number): JsonObject => ({
   jobIndex: index,
@@ -131,6 +157,14 @@ const readAutoVacuum = (db: DatabaseSync): number => {
   return Number(row?.auto_vacuum ?? -1);
 };
 
+const readSchemaSql = (db: DatabaseSync, type: "table" | "index", name: string): string => {
+  const row = db.prepare("SELECT sql FROM sqlite_schema WHERE type = ? AND name = ? LIMIT 1;").get(type, name) as { sql?: string } | undefined;
+  ok(typeof row?.sql === "string" && row.sql.length > 0, `sqlite_schema sql for ${type} ${name}`);
+  return row.sql;
+};
+
+const fileBytes = (filePath: string): number => (fs.existsSync(filePath) ? fs.statSync(filePath).size : 0);
+
 const exportAll = async (http: HttpClient, base: string, collection: string, token: string): Promise<Map<string, JsonObject>> => {
   const res = await http.get(`${base}/collections/${collection}/export?format=ndjson&limit=1000`, { token });
   expectStatus(res, 200, `export ${collection}`);
@@ -143,13 +177,18 @@ const exportAll = async (http: HttpClient, base: string, collection: string, tok
   return docs;
 };
 
+const queryIds = async (http: HttpClient, base: string, collection: string, where: JsonObject, token: string): Promise<string[]> => {
+  const body = expectJson(await http.post(`${base}/collections/${collection}/query`, { where, limit: 200 }, { token }), 200, `query ${collection}`);
+  return arr(body["items"], "items").map((item) => str(obj(item, "doc")["id"], "doc.id")).sort();
+};
+
 const searchIds = async (http: HttpClient, base: string, collection: string, query: string, token: string): Promise<string[]> => {
   const body = expectJson(await http.post(`${base}/collections/${collection}/search`, { query, idsOnly: true, limit: 200 }, { token }), 200, `search ${collection}`);
   return arr(body["items"], "items").map((item) => str(obj(item, "hit")["id"], "hit.id"));
 };
 
-const vectorTopIds = async (http: HttpClient, base: string, collection: string, token: string): Promise<string[]> => {
-  const body = expectJson(await http.post(`${base}/collections/${collection}/vector-search`, { field: "vec", vector: queryVector(), limit: 5 }, { token }), 200, `${collection} vector search`);
+const vectorTopIds = async (http: HttpClient, base: string, collection: string, field: string, dims: number, token: string): Promise<string[]> => {
+  const body = expectJson(await http.post(`${base}/collections/${collection}/vector-search`, { field, vector: unitQueryVector(dims), limit: 5 }, { token }), 200, `${collection} vector search`);
   return arr(body["items"], "items").map((item) => str(obj(item, "hit")["id"], "hit.id"));
 };
 
@@ -209,7 +248,26 @@ export async function storageMigrationStep(step: Step): Promise<void> {
       expectJson(await http.post(`/projects/${projectId}/databases`, { name: "main" }, { token }), 201, "database");
       const base = `/projects/${projectId}/databases/main`;
       expectJson(await http.post(`${base}/collections`, { name: "logs", mode: "Schemaless" }, { token }), 201, "logs collection");
+      expectJson(await http.post(`${base}/collections/logs/indexes`, { name: "by_service", fields: ["service"] }, { token }), 201, "logs by_service index");
       expectJson(await http.post(`${base}/collections`, { name: "embeddings", mode: "Schema", fields: [{ name: "title", type: "Text", searchable: true }, { name: "vec", type: "Json" }] }, { token }), 201, "embeddings collection");
+      expectJson(await http.post(`${base}/collections`, {
+        name: "profiles",
+        mode: "Hybrid",
+        fields: [
+          { name: "title", type: "Text", searchable: true },
+          { name: "meta", type: "Json" },
+          { name: "embedding", type: "Json" },
+        ],
+      }, { token }), 201, "profiles collection");
+      expectJson(await http.post(`${base}/collections/profiles/indexes`, { name: "by_category", fields: ["category"] }, { token }), 201, "profiles by_category index");
+      expectJson(await http.post(`${base}/collections`, {
+        name: "profile_notes",
+        mode: "Schema",
+        fields: [
+          { name: "profile_id", type: "Ref", refCollection: "profiles", onDelete: "Cascade" },
+          { name: "note", type: "Text" },
+        ],
+      }, { token }), 201, "profile_notes collection");
 
       const expectedLogs = new Map<string, JsonObject>();
       const logItems = Array.from({ length: logCount }, (_, i) => {
@@ -229,6 +287,27 @@ export async function storageMigrationStep(step: Step): Promise<void> {
       });
       await insertBatch(http, base, "embeddings", embeddingItems, token);
 
+      const expectedProfiles = new Map<string, JsonObject>();
+      const profileItems = Array.from({ length: profileCount }, (_, i) => {
+        const id = `prof-${String(i).padStart(4, "0")}`;
+        const data = makeProfileDoc(i);
+        expectedProfiles.set(id, data);
+        return { id, data };
+      });
+      await insertBatch(http, base, "profiles", profileItems, token);
+
+      const expectedProfileNotes = new Map<string, JsonObject>();
+      const profileNoteItems = Array.from({ length: profileNoteCount }, (_, i) => {
+        const id = `pnote-${String(i).padStart(4, "0")}`;
+        const data: JsonObject = {
+          profile_id: `prof-${String(i).padStart(4, "0")}`,
+          note: `linked note ${i} for profile`,
+        };
+        expectedProfileNotes.set(id, data);
+        return { id, data };
+      });
+      await insertBatch(http, base, "profile_notes", profileNoteItems, token);
+
       const expectedJobs = new Map<number, JsonObject>();
       const messages = Array.from({ length: jobCount }, (_, i) => {
         const body = makeJobBody(i);
@@ -239,26 +318,55 @@ export async function storageMigrationStep(step: Step): Promise<void> {
 
       const baselineLogs = await exportAll(http, base, "logs", token);
       const baselineEmbeddings = await exportAll(http, base, "embeddings", token);
+      const baselineProfiles = await exportAll(http, base, "profiles", token);
       equal(baselineLogs.size, logCount, "legacy logs count");
       equal(baselineEmbeddings.size, embeddingCount, "legacy embeddings count");
+      equal(baselineProfiles.size, profileCount, "legacy profiles count");
       const baselineLogSearch = await searchIds(http, base, "logs", "timeout_cascade", token);
       const baselineEmbeddingSearch = await searchIds(http, base, "embeddings", "quantum_ledger", token);
-      const baselineVectorTop5 = await vectorTopIds(http, base, "embeddings", token);
+      const baselineProfileSearch = await searchIds(http, base, "profiles", "atlas_profile", token);
+      const baselineVectorTop5 = await vectorTopIds(http, base, "embeddings", "vec", vectorDims, token);
+      const baselineProfileVectorTop5 = await vectorTopIds(http, base, "profiles", "embedding", profileVectorDims, token);
+      const baselinePaymentsLogs = await queryIds(http, base, "logs", { op: "Eq", field: "service", value: "payments-api" }, token);
+      const baselineEnterpriseProfiles = await queryIds(http, base, "profiles", { op: "Eq", field: "category", value: "enterprise" }, token);
       ok(baselineLogSearch.length > 0, "baseline logs search has hits");
       ok(baselineEmbeddingSearch.length > 0, "baseline embeddings search has hits");
+      ok(baselineProfileSearch.length > 0, "baseline profiles search has hits");
       equal(baselineVectorTop5.length, 5, "baseline vector search returns top 5");
+      equal(baselineProfileVectorTop5.length, 5, "baseline profile vector search returns top 5");
+      equal(baselinePaymentsLogs.length, logCount / 4, "baseline logs expression index query count");
+      equal(baselineEnterpriseProfiles.length, profileCount / profileCategories.length, "baseline profiles expression index query count");
 
       await stopActive();
 
       const dbPath = findDbFile(dataDir, `p_${projectId}_main.db`);
       const dbBytesBefore = totalDbBytes(dbPath);
+      const payloadBytesSql = "SELECT COALESCE((SELECT SUM(length(CAST(_data AS BLOB))) FROM col_logs), 0) + COALESCE((SELECT SUM(length(CAST(f_vec AS BLOB))) FROM col_embeddings), 0) + COALESCE((SELECT SUM(length(CAST(f_meta AS BLOB)) + length(CAST(f_embedding AS BLOB))) FROM col_profiles), 0) + COALESCE((SELECT SUM(length(CAST(body AS BLOB))) FROM _ts_jobs), 0) AS n;";
+      let payloadBytesBefore = 0;
       const legacyDb = new DatabaseSync(dbPath, { readOnly: true });
       try {
+        payloadBytesBefore = countScalar(legacyDb, payloadBytesSql);
         const version = readMeta(legacyDb, "storage_format_version");
-        ok(version !== "2", `expected legacy database before upgrade, got storage_format_version=${String(version)}`);
+        ok(version !== "3", `expected legacy database before upgrade, got storage_format_version=${String(version)}`);
+        const legacyEmbeddingsTableSql = readSchemaSql(legacyDb, "table", "col_embeddings");
+        ok(legacyEmbeddingsTableSql.includes('json_valid("f_vec")'), "legacy embeddings DDL checks json_valid(f_vec)");
+        ok(!legacyEmbeddingsTableSql.includes('typeof("f_vec") = \'blob\''), "legacy embeddings DDL lacks blob check for f_vec");
+        const legacyProfilesTableSql = readSchemaSql(legacyDb, "table", "col_profiles");
+        ok(legacyProfilesTableSql.includes('json_valid("f_meta")'), "legacy profiles DDL checks json_valid(f_meta)");
+        ok(!legacyProfilesTableSql.includes('typeof("f_meta") = \'blob\''), "legacy profiles DDL lacks blob check for f_meta");
+        ok(legacyProfilesTableSql.includes('json_valid("f_embedding")'), "legacy profiles DDL checks json_valid(f_embedding)");
+        ok(!legacyProfilesTableSql.includes('typeof("f_embedding") = \'blob\''), "legacy profiles DDL lacks blob check for f_embedding");
+        const legacyLogsIndexSql = readSchemaSql(legacyDb, "index", "idx_logs.by_service");
+        ok(legacyLogsIndexSql.includes("json_extract(_data, '$.service')"), "legacy logs index uses raw json_extract(_data)");
+        ok(!legacyLogsIndexSql.includes("ts_json("), "legacy logs index lacks ts_json");
+        const legacyProfilesIndexSql = readSchemaSql(legacyDb, "index", "idx_profiles.by_category");
+        ok(legacyProfilesIndexSql.includes("json_extract(_extra, '$.category')"), "legacy profiles index uses raw json_extract(_extra)");
+        ok(!legacyProfilesIndexSql.includes("ts_json("), "legacy profiles index lacks ts_json");
         equal(countScalar(legacyDb, "SELECT COUNT(*) AS n FROM col_logs WHERE typeof(_data) = 'text';"), logCount, "legacy logs stored as TEXT");
         equal(countScalar(legacyDb, "SELECT COUNT(*) AS n FROM col_embeddings WHERE typeof(f_vec) = 'text';"), embeddingCount, "legacy embeddings vectors stored as TEXT");
-        ok(countScalar(legacyDb, "SELECT COUNT(*) AS n FROM _ts_oplog WHERE kind IN ('doc_insert','doc_update','doc_upsert') AND typeof(payload) = 'text';") >= logCount + embeddingCount, "legacy oplog payloads stored as TEXT");
+        equal(countScalar(legacyDb, "SELECT COUNT(*) AS n FROM col_profiles WHERE typeof(f_meta) = 'text';"), profileCount, "legacy profiles meta stored as TEXT");
+        equal(countScalar(legacyDb, "SELECT COUNT(*) AS n FROM col_profiles WHERE typeof(f_embedding) = 'text';"), profileCount, "legacy profiles embeddings stored as TEXT");
+        ok(countScalar(legacyDb, "SELECT COUNT(*) AS n FROM _ts_oplog WHERE kind IN ('doc_insert','doc_update','doc_upsert') AND typeof(payload) = 'text';") >= logCount + embeddingCount + profileCount, "legacy oplog payloads stored as TEXT");
         equal(countScalar(legacyDb, "SELECT COUNT(*) AS n FROM _ts_jobs WHERE typeof(body) = 'text';"), jobCount, "legacy job bodies stored as TEXT");
       } finally {
         legacyDb.close();
@@ -275,7 +383,7 @@ export async function storageMigrationStep(step: Step): Promise<void> {
             const version = readMeta(db, "storage_format_version");
             const autoVacuum = readAutoVacuum(db);
             lastState = `storage_format_version=${String(version)}, auto_vacuum=${autoVacuum}`;
-            if (version === "2" && autoVacuum === 2) {
+            if (version === "3" && autoVacuum === 2) {
               migrated = true;
               break;
             }
@@ -291,18 +399,37 @@ export async function storageMigrationStep(step: Step): Promise<void> {
 
       await stopActive();
 
+      const walBytesAfter = fileBytes(`${dbPath}-wal`);
+      equal(walBytesAfter, 0, "wal file is empty or absent after migration");
       const dbBytesAfter = totalDbBytes(dbPath);
       const ratio = dbBytesBefore / Math.max(dbBytesAfter, 1);
-      console.log(`  storage migration: ${dbBytesBefore} -> ${dbBytesAfter} bytes (${ratio.toFixed(2)}x smaller)`);
-      ok(dbBytesAfter < dbBytesBefore * 0.4, `expected at least 2.5x shrinkage, got ${dbBytesBefore} -> ${dbBytesAfter} (${ratio.toFixed(2)}x)`);
 
       const afterDb = new DatabaseSync(dbPath, { readOnly: true });
       try {
+        const payloadBytesAfter = countScalar(afterDb, payloadBytesSql);
+        const payloadRatio = payloadBytesBefore / Math.max(payloadBytesAfter, 1);
+        console.log(`  storage migration: db ${dbBytesBefore} -> ${dbBytesAfter} bytes (${ratio.toFixed(2)}x), payloads ${payloadBytesBefore} -> ${payloadBytesAfter} bytes (${payloadRatio.toFixed(2)}x)`);
+        ok(dbBytesAfter < dbBytesBefore * 0.5, `expected at least 2.0x whole-db shrinkage, got ${dbBytesBefore} -> ${dbBytesAfter} (${ratio.toFixed(2)}x)`);
+        ok(payloadBytesAfter < payloadBytesBefore * 0.25, `expected at least 4.0x payload shrinkage, got ${payloadBytesBefore} -> ${payloadBytesAfter} (${payloadRatio.toFixed(2)}x)`);
+        equal(readMeta(afterDb, "storage_format_version"), "3", "migrated storage_format_version is 3");
+        equal(readAutoVacuum(afterDb), 2, "migrated auto_vacuum is INCREMENTAL");
+        const quickCheck = afterDb.prepare("PRAGMA quick_check;").all() as { quick_check?: string }[];
+        equal(quickCheck.map((row) => row.quick_check), ["ok"], "migrated database passes PRAGMA quick_check");
+        const upgradedEmbeddingsTableSql = readSchemaSql(afterDb, "table", "col_embeddings");
+        ok(upgradedEmbeddingsTableSql.includes('typeof("f_vec") = \'blob\''), "upgraded embeddings DDL allows blob for f_vec");
+        const upgradedProfilesTableSql = readSchemaSql(afterDb, "table", "col_profiles");
+        ok(upgradedProfilesTableSql.includes('typeof("f_meta") = \'blob\''), "upgraded profiles DDL allows blob for f_meta");
+        ok(upgradedProfilesTableSql.includes('typeof("f_embedding") = \'blob\''), "upgraded profiles DDL allows blob for f_embedding");
+        ok(readSchemaSql(afterDb, "index", "idx_logs.by_service").includes("ts_json("), "upgraded logs expression index uses ts_json");
+        ok(readSchemaSql(afterDb, "index", "idx_profiles.by_category").includes("ts_json("), "upgraded profiles expression index uses ts_json");
         equal(countScalar(afterDb, "SELECT COUNT(*) AS n FROM col_logs WHERE typeof(_data) = 'blob';"), logCount, "migrated logs stored as BLOB");
         ok(countScalar(afterDb, "SELECT COUNT(*) AS n FROM _ts_dicts WHERE collection = 'logs';") >= 1, "logs dictionary persisted");
+        equal(countScalar(afterDb, "SELECT COUNT(*) AS n FROM col_embeddings WHERE typeof(f_vec) = 'blob';"), embeddingCount, "migrated embeddings vectors stored as BLOB");
+        equal(countScalar(afterDb, "SELECT COUNT(*) AS n FROM col_profiles WHERE typeof(f_meta) = 'blob';"), profileCount, "migrated profiles meta stored as BLOB");
+        equal(countScalar(afterDb, "SELECT COUNT(*) AS n FROM col_profiles WHERE typeof(f_embedding) = 'blob';"), profileCount, "migrated profiles embeddings stored as BLOB");
+        equal(countScalar(afterDb, "SELECT COUNT(*) AS n FROM col_profile_notes;"), profileNoteCount, "migrated profile_notes preserved after profiles rebuild");
         equal(countScalar(afterDb, "SELECT COUNT(*) AS n FROM _ts_oplog WHERE kind IN ('doc_insert','doc_update','doc_upsert') AND typeof(payload) = 'text' AND length(CAST(payload AS BLOB)) >= 128;"), 0, "migrated oplog payloads compressed or compacted");
         equal(countScalar(afterDb, "SELECT COUNT(*) AS n FROM _ts_jobs WHERE typeof(body) = 'blob';"), jobCount, "migrated job bodies stored as BLOB");
-        equal(countScalar(afterDb, "SELECT COUNT(*) AS n FROM col_embeddings;"), embeddingCount, "legacy embeddings preserved intact");
       } finally {
         afterDb.close();
       }
@@ -311,18 +438,27 @@ export async function storageMigrationStep(step: Step): Promise<void> {
 
       const afterLogs = await exportAll(http, base, "logs", token);
       const afterEmbeddings = await exportAll(http, base, "embeddings", token);
+      const afterProfiles = await exportAll(http, base, "profiles", token);
       equal(afterLogs.size, logCount, "migrated logs count");
       equal(afterEmbeddings.size, embeddingCount, "migrated embeddings count");
+      equal(afterProfiles.size, profileCount, "migrated profiles count");
       for (const [id, data] of expectedLogs) {
         equal(afterLogs.get(id), data, `migrated log ${id} matches`);
       }
       for (const [id, data] of expectedEmbeddings) {
         equal(afterEmbeddings.get(id), data, `migrated embedding ${id} matches`);
       }
+      for (const [id, data] of expectedProfiles) {
+        equal(afterProfiles.get(id), data, `migrated profile ${id} matches`);
+      }
 
       equal(await searchIds(http, base, "logs", "timeout_cascade", token), baselineLogSearch, "migrated logs search matches baseline");
       equal(await searchIds(http, base, "embeddings", "quantum_ledger", token), baselineEmbeddingSearch, "migrated embeddings search matches baseline");
-      equal(await vectorTopIds(http, base, "embeddings", token), baselineVectorTop5, "migrated vector search top 5 matches baseline");
+      equal(await searchIds(http, base, "profiles", "atlas_profile", token), baselineProfileSearch, "migrated profiles search matches baseline");
+      equal(await vectorTopIds(http, base, "embeddings", "vec", vectorDims, token), baselineVectorTop5, "migrated vector search top 5 matches baseline");
+      equal(await vectorTopIds(http, base, "profiles", "embedding", profileVectorDims, token), baselineProfileVectorTop5, "migrated profile vector search top 5 matches baseline");
+      equal(await queryIds(http, base, "logs", { op: "Eq", field: "service", value: "payments-api" }, token), baselinePaymentsLogs, "upgraded logs expression index query matches baseline");
+      equal(await queryIds(http, base, "profiles", { op: "Eq", field: "category", value: "enterprise" }, token), baselineEnterpriseProfiles, "upgraded profiles expression index query matches baseline");
 
       const receivedJobs = new Map<number, JsonObject>();
       const receiveDeadline = Date.now() + 15_000;
@@ -357,13 +493,59 @@ export async function storageMigrationStep(step: Step): Promise<void> {
         equal(obj(fetched["data"], `${item.id}.data`), item.data, `post-migration doc ${item.id} matches`);
       }
 
+      const postProfileItems = Array.from({ length: postProfileCount }, (_, i) => ({
+        id: `prof-post-${String(i).padStart(4, "0")}`,
+        data: { ...makeProfileDoc(profileCount + i * profileCategories.length), category: "enterprise" },
+      }));
+      await insertBatch(http, base, "profiles", postProfileItems, token);
+      const updatedProfile: JsonObject = {
+        ...makeProfileDoc(0),
+        title: "atlas_profile updated enterprise record number 0",
+        category: "enterprise",
+        meta: {
+          ...obj(makeProfileDoc(0)["meta"], "meta"),
+          updatedAfterMigration: true,
+          notes: "updated repetitive structured json metadata payload after release 3 migration",
+        },
+      };
+      expectStatus(await http.post(`${base}/transactions`, {
+        returnDocuments: false,
+        operations: [{ op: "Update", collection: "profiles", id: "prof-0000", data: updatedProfile }],
+      }, { token }), 200, "update migrated profile prof-0000");
+      for (const item of postProfileItems) {
+        const fetched = expectJson(await http.get(`${base}/collections/profiles/documents/${item.id}`, { token }), 200, `read ${item.id}`);
+        equal(obj(fetched["data"], `${item.id}.data`), item.data, `post-migration profile ${item.id} matches`);
+      }
+      const fetchedUpdatedProfile = expectJson(await http.get(`${base}/collections/profiles/documents/prof-0000`, { token }), 200, "read updated profile prof-0000");
+      equal(obj(fetchedUpdatedProfile["data"], "prof-0000.data"), updatedProfile, "updated migrated profile matches");
+      equal(
+        await queryIds(http, base, "profiles", { op: "Eq", field: "category", value: "enterprise" }, token),
+        [...baselineEnterpriseProfiles, ...postProfileItems.map((item) => item.id)].sort(),
+        "upgraded profiles expression index includes post-migration inserts",
+      );
+      equal(await vectorTopIds(http, base, "profiles", "embedding", profileVectorDims, token), baselineProfileVectorTop5, "profiles vector search remains accurate after post-migration writes");
+
+      const afterProfileNotes = await exportAll(http, base, "profile_notes", token);
+      equal(afterProfileNotes.size, profileNoteCount, "migrated profile_notes count");
+      for (const [id, data] of expectedProfileNotes) {
+        equal(afterProfileNotes.get(id), data, `migrated profile_note ${id} matches`);
+      }
+      equal(
+        await queryIds(http, base, "profile_notes", { op: "Eq", field: "profile_id", value: "prof-0009" }, token),
+        ["pnote-0009"],
+        "migrated profile_notes query by foreign key works",
+      );
+      expectStatus(await http.delete(`${base}/collections/profiles/documents/prof-0009`, { token }), 200, "delete prof-0009 with cascade");
+      expectStatus(await http.get(`${base}/collections/profile_notes/documents/pnote-0009`, { token }), 404, "cascaded profile_note removed after profile delete");
+      equal((await exportAll(http, base, "profile_notes", token)).size, profileNoteCount - 1, "remaining profile_notes count after cascade delete");
+
       expectJson(await http.post(`${base}/collections`, { name: "embeddings_v2", mode: "Schema", fields: [{ name: "title", type: "Text", searchable: true }, { name: "vec", type: "Json" }] }, { token }), 201, "embeddings_v2 collection");
       const embeddingV2Items = Array.from({ length: postMigrationCount }, (_, i) => ({
         id: `emb2-${String(i).padStart(4, "0")}`,
         data: makeEmbeddingDoc(i),
       }));
       await insertBatch(http, base, "embeddings_v2", embeddingV2Items, token);
-      const embeddingV2Top5 = await vectorTopIds(http, base, "embeddings_v2", token);
+      const embeddingV2Top5 = await vectorTopIds(http, base, "embeddings_v2", "vec", vectorDims, token);
       equal(embeddingV2Top5.length, 5, "embeddings_v2 vector search returns top 5");
 
       await stopActive();

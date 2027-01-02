@@ -132,6 +132,16 @@ internal static partial class SqliteAdapter
         {
             await using var connection = new SqliteConnection(BuildDirectConnectionString(path, SqliteOpenMode.ReadWrite));
             await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+            if (connection.Handle is { IsInvalid: false, IsClosed: false } handle)
+            {
+                if (!RegisterCodecs(handle))
+                {
+                    return new SqliteStorageFailure("Replication codec unavailable during integrity check.");
+                }
+
+                PayloadCodec.LoadDictionariesRaw(handle);
+            }
+
             using var command = connection.CreateCommand();
             command.CommandText = "PRAGMA quick_check(1);";
             var result = await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
@@ -241,9 +251,18 @@ internal static partial class SqliteAdapter
                 await using var target = new SqliteConnection(BuildDirectConnectionString(tempPath, SqliteOpenMode.ReadWriteCreate));
                 await source.OpenAsync(cancellationToken).ConfigureAwait(false);
                 await target.OpenAsync(cancellationToken).ConfigureAwait(false);
-                if (target.Handle is not { } handle || !OpLogPayload.Register(handle))
+                if (target.Handle is not { } handle || !RegisterCodecs(handle))
                 {
                     return new SqliteStorageFailure("Replication codec unavailable during restore.");
+                }
+                if (source.Handle is { } sourceHandle)
+                {
+                    if (!RegisterCodecs(sourceHandle))
+                    {
+                        return new SqliteStorageFailure("Replication codec unavailable during restore.");
+                    }
+
+                    PayloadCodec.LoadDictionariesRaw(sourceHandle);
                 }
                 using (var prepPragma = target.CreateCommand())
                 {
@@ -262,6 +281,7 @@ internal static partial class SqliteAdapter
                 }
 
                 source.BackupDatabase(target);
+                PayloadCodec.LoadDictionariesRaw(handle);
                 if (prepareTarget is not null)
                 {
                     using (var afterBackupPragma = target.CreateCommand())
@@ -318,10 +338,11 @@ internal static partial class SqliteAdapter
             {
                 await target.OpenAsync(cancellationToken).ConfigureAwait(false);
                 await using var stop = cancellationToken.Register(static state => raw.sqlite3_interrupt((sqlite3)state!), SqliteRaw.GetHandle(target));
-                if (target.Handle is not { } handle || !OpLogPayload.Register(handle))
+                if (target.Handle is not { } handle || !RegisterCodecs(handle))
                 {
                     return new SqliteStorageFailure("Replication codec unavailable during restore.");
                 }
+                PayloadCodec.LoadDictionariesRaw(handle);
                 using (var prepPragma = target.CreateCommand())
                 {
                     prepPragma.CommandText = "PRAGMA synchronous = OFF; PRAGMA journal_mode = MEMORY;";

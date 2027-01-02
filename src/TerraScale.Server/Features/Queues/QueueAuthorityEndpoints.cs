@@ -38,13 +38,16 @@ public sealed class QueuePingEndpoint(PeerAuth peerAuth, PeerDiscovery discovery
         Metadata(new ExcludeFromDescriptionAttribute());
     }
 
-    public override ValueTask<IResult> HandleAsync(CancellationToken cancellationToken) =>
-        ValueTask.FromResult(
-            QueuePeerGate.Check(HttpContext, peerAuth, discovery)
-            ?? Results.Json(
-                new QueuePingResponse(authority.TakesQueues, QueueAuthority.CurrentLeaseVersion),
+    public override ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
+    {
+        if (QueuePeerGate.Check(HttpContext, peerAuth, discovery) is { } denied) { return ValueTask.FromResult(denied); }
+        var ready = authority.TakesQueues && !authority.IsHandingOver && authority.HasCommitLease(out _);
+        return ValueTask.FromResult(
+            Results.Json(
+                new QueuePingResponse(ready, QueueAuthority.CurrentLeaseVersion),
                 ServerJson.Options,
-                statusCode: authority.TakesQueues ? StatusCodes.Status200OK : StatusCodes.Status503ServiceUnavailable));
+                statusCode: ready ? StatusCodes.Status200OK : StatusCodes.Status503ServiceUnavailable));
+    }
 }
 
 public sealed class QueueKnownEndpoint(PeerAuth peerAuth, PeerDiscovery discovery, QueueAuthority authority) : EndpointWithoutRequest<IResult>

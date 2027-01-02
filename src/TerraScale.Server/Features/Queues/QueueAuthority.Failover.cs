@@ -109,14 +109,18 @@ public sealed partial class QueueAuthority
         {
             return;
         }
-        if (!string.Equals(liveLease.State, QueueLeaseStates.Active, StringComparison.Ordinal) || liveLease.LeaseVersion < CurrentLeaseVersion)
+        var isStopped = string.Equals(liveLease.State, QueueLeaseStates.Stopped, StringComparison.Ordinal);
+        var isActive = string.Equals(liveLease.State, QueueLeaseStates.Active, StringComparison.Ordinal);
+        if ((!isActive && !isStopped) || liveLease.LeaseVersion < CurrentLeaseVersion)
         {
             return;
         }
         if (reread.Value.Revision != observed.Revision || !string.Equals(liveLease.LeaseId, observed.LeaseId, StringComparison.Ordinal) || liveLease.Seq != observed.Seq)
         {
-            RecordNodeLease(liveLease, reread.Value.Revision, _time.GetTimestamp());
-            return;
+            var nowStamp = _time.GetTimestamp();
+            RecordNodeLease(liveLease, reread.Value.Revision, nowStamp);
+            if (!isStopped) { return; }
+            observed = new NodeLeaseState(reread.Value.Revision, liveLease.LeaseId, liveLease.Seq, liveLease.State, liveLease.LeaseVersion, nowStamp);
         }
 
         if (!TryApproveAndFenceTarget(deadOwner, liveLease.LeaseId)) { return; }
@@ -154,7 +158,7 @@ public sealed partial class QueueAuthority
         }
         var peerProgress = await FetchPeerProgressAsync(peerCandidates, deadOwner, engineKeys, ct).ConfigureAwait(false);
 
-        var elapsed = _time.GetElapsedTime(observed.ObservedAt);
+        var elapsed = isStopped ? TakeoverWait + _time.GetElapsedTime(observed.ObservedAt) : _time.GetElapsedTime(observed.ObservedAt);
         var selfReady = _replication.IsQueueNodeReady;
         var toClaim = new List<(string DbKey, CachedOwner Entry, string EngineKey, List<string> GapPeers)>();
         for (var i = 0; i < eligible.Count; i++)

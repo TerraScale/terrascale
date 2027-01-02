@@ -1,5 +1,8 @@
+using System.Buffers.Binary;
 using System.Data;
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using Microsoft.Data.Sqlite;
 using TerraScale.Engine;
 using TerraScale.Server.Features.Replication;
@@ -20,10 +23,12 @@ public sealed partial class StorageMigrationWorker(
     private static readonly TimeSpan ClusterBatchPause = TimeSpan.FromMilliseconds(250);
     private static readonly TimeSpan StandaloneBatchPause = TimeSpan.FromMilliseconds(5);
     private static readonly TimeSpan ClusterInterDatabasePause = TimeSpan.FromSeconds(5);
+    private const int MaxBusyRetriesPerSweep = 3;
 
     private readonly Lock _queueLock = new();
     private readonly HashSet<string> _queued = new(StringComparer.Ordinal);
     private readonly Queue<string> _queue = new();
+    private readonly Dictionary<string, int> _busyRetries = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim _signal = new(0, 1);
     private IDisposable[] _subscriptions = [];
     private bool _disposed;
@@ -143,23 +148,59 @@ public sealed partial class StorageMigrationWorker(
 
     private void EnqueueSweepTargets()
     {
+        lock (_queueLock)
+        {
+            _busyRetries.Clear();
+        }
+
+        var platform = new HashSet<string>(StringComparer.Ordinal);
         var stores = PlatformReplication.Stores;
         for (var i = 0; i < stores.Count; i++)
         {
+            platform.Add(stores[i]);
             Enqueue(stores[i]);
         }
 
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var candidates = new List<(ulong Order, string DatabaseKey)>();
         var hot = engine.ListHotDatabases();
         for (var i = 0; i < hot.Count; i++)
         {
-            Enqueue(hot[i].DatabaseKey);
+            var key = hot[i].DatabaseKey;
+            if (!platform.Contains(key) && seen.Add(key))
+            {
+                candidates.Add((ComputeSweepOrder(serverConfig.Node, key), key));
+            }
         }
 
         var local = engine.ListDatabaseKeys();
         for (var i = 0; i < local.Count; i++)
         {
-            Enqueue(local[i]);
+            var key = local[i];
+            if (!platform.Contains(key) && seen.Add(key))
+            {
+                candidates.Add((ComputeSweepOrder(serverConfig.Node, key), key));
+            }
         }
+
+        candidates.Sort(static (left, right) =>
+        {
+            var byHash = left.Order.CompareTo(right.Order);
+            return byHash != 0 ? byHash : StringComparer.Ordinal.Compare(left.DatabaseKey, right.DatabaseKey);
+        });
+
+        for (var i = 0; i < candidates.Count; i++)
+        {
+            Enqueue(candidates[i].DatabaseKey);
+        }
+    }
+
+    private static ulong ComputeSweepOrder(string node, string databaseKey)
+    {
+        Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
+        var input = $"{node}:{databaseKey}";
+        SHA256.HashData(Encoding.UTF8.GetBytes(input), hash);
+        return BinaryPrimitives.ReadUInt64LittleEndian(hash);
     }
 
     private bool TryDequeue(out string databaseKey)
@@ -200,6 +241,14 @@ public sealed partial class StorageMigrationWorker(
                 case StorageMigrationReport:
                 case StorageMigrationCold:
                     break;
+                case StorageFailure { Kind: StorageContended } failure:
+                    if (TryRequeueBusy(databaseKey))
+                    {
+                        break;
+                    }
+
+                    LogMigrationFailed(logger, databaseKey, failure.Detail);
+                    break;
                 case StorageFailure failure:
                     LogMigrationFailed(logger, databaseKey, failure.Detail);
                     break;
@@ -208,6 +257,35 @@ public sealed partial class StorageMigrationWorker(
         catch (Exception ex) when (ex is not OutOfMemoryException && !(ex is OperationCanceledException && stoppingToken.IsCancellationRequested))
         {
             LogMigrationFailed(logger, databaseKey, ex.Message);
+        }
+    }
+
+    private bool TryRequeueBusy(string databaseKey)
+    {
+        lock (_queueLock)
+        {
+            if (_disposed)
+            {
+                return false;
+            }
+
+            var retries = _busyRetries.GetValueOrDefault(databaseKey);
+            if (retries >= MaxBusyRetriesPerSweep)
+            {
+                return false;
+            }
+
+            _busyRetries[databaseKey] = retries + 1;
+            if (_queued.Add(databaseKey))
+            {
+                _queue.Enqueue(databaseKey);
+                if (_signal.CurrentCount == 0)
+                {
+                    _signal.Release();
+                }
+            }
+
+            return true;
         }
     }
 
@@ -257,7 +335,6 @@ public sealed partial class StorageMigrationWorker(
 
 internal static class SqliteVacuumGuard
 {
-    internal const long MaxAutoVacuumBytes = 512L * 1024 * 1024;
     internal const long ReserveHeadroomBytes = 256L * 1024 * 1024;
     internal const int VacuumCommandTimeoutSeconds = 120;
 
@@ -269,50 +346,29 @@ internal static class SqliteVacuumGuard
         CancellationToken cancellationToken)
     {
         bool isIncremental;
+        long pageCount;
+        long freelistCount;
+        long pageSize;
         try
         {
-            await using var pragma = conn.CreateCommand();
-            pragma.CommandText = "PRAGMA auto_vacuum;";
-            pragma.CommandTimeout = VacuumCommandTimeoutSeconds;
-            var mode = await pragma.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
-            isIncremental = mode is long current && current == 2;
-        }
-        catch (SqliteException ex) when (ex.SqliteErrorCode is 5 or 6 or 9)
-        {
-            return false;
-        }
-
-        if (isIncremental && !runEvenIfIncremental)
-        {
-            return true;
-        }
-
-        if (!TryReadFileSizes(databasePath, out var mainBytes, out var walBytes))
-        {
-            return false;
-        }
-
-        if (mainBytes > MaxAutoVacuumBytes)
-        {
-            if (isIncremental)
+            var mode = await ReadPragmaLongAsync(conn, "PRAGMA auto_vacuum;", cancellationToken).ConfigureAwait(false);
+            isIncremental = mode == 2;
+            if (isIncremental && !runEvenIfIncremental)
             {
-                try
-                {
-                    await using var inc = conn.CreateCommand();
-                    inc.CommandText = "PRAGMA incremental_vacuum(512);";
-                    inc.CommandTimeout = VacuumCommandTimeoutSeconds;
-                    await inc.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-                }
-                catch (SqliteException ex) when (ex.SqliteErrorCode is 5 or 6 or 9)
-                {
-                    return false;
-                }
+                return true;
             }
 
-            return true;
+            pageCount = await ReadPragmaLongAsync(conn, "PRAGMA page_count;", cancellationToken).ConfigureAwait(false);
+            freelistCount = await ReadPragmaLongAsync(conn, "PRAGMA freelist_count;", cancellationToken).ConfigureAwait(false);
+            pageSize = await ReadPragmaLongAsync(conn, "PRAGMA page_size;", cancellationToken).ConfigureAwait(false);
+        }
+        catch (SqliteException ex) when (ex.SqliteErrorCode is 5 or 6 or 9 or 10 or 13)
+        {
+            return false;
         }
 
-        if (!HasDiskHeadroom(databasePath, mainBytes, walBytes))
+        var liveBytes = ComputeLiveBytes(pageCount, freelistCount, pageSize);
+        if (!HasDiskHeadroom(databasePath, liveBytes))
         {
             return false;
         }
@@ -332,7 +388,7 @@ internal static class SqliteVacuumGuard
             await vac.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
             return true;
         }
-        catch (SqliteException ex) when (ex.SqliteErrorCode is 5 or 6 or 9)
+        catch (SqliteException ex) when (ex.SqliteErrorCode is 5 or 6 or 9 or 10 or 13)
         {
             return false;
         }
@@ -354,45 +410,56 @@ internal static class SqliteVacuumGuard
         }
     }
 
-    private static bool TryReadFileSizes(string databasePath, out long mainBytes, out long walBytes)
+    private static async ValueTask<long> ReadPragmaLongAsync(SqliteConnection conn, string sql, CancellationToken cancellationToken)
     {
-        mainBytes = 0L;
-        walBytes = 0L;
-        try
-        {
-            var main = new FileInfo(databasePath);
-            mainBytes = main.Exists ? main.Length : 0L;
-            var wal = new FileInfo($"{databasePath}-wal");
-            walBytes = wal.Exists ? wal.Length : 0L;
-            return true;
-        }
-        catch (IOException)
-        {
-            return false;
-        }
-        catch (UnauthorizedAccessException)
-        {
-            return false;
-        }
+        await using var pragma = conn.CreateCommand();
+        pragma.CommandText = sql;
+        pragma.CommandTimeout = VacuumCommandTimeoutSeconds;
+        var result = await pragma.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+        return result is long value ? value : 0L;
     }
 
-    private static bool HasDiskHeadroom(string databasePath, long mainBytes, long walBytes)
+    private static long ComputeLiveBytes(long pageCount, long freelistCount, long pageSize)
     {
-        if (walBytes > long.MaxValue / 4)
+        if (pageSize <= 0)
+        {
+            return 0L;
+        }
+
+        var livePages = Math.Max(0L, pageCount - freelistCount);
+        return livePages <= long.MaxValue / pageSize ? livePages * pageSize : long.MaxValue;
+    }
+
+    private static bool HasDiskHeadroom(string databasePath, long liveBytes)
+    {
+        try
+        {
+            var dbFree = TryGetAvailableFreeSpace(databasePath);
+            var requiredDb = checked(liveBytes * 2 + ReserveHeadroomBytes);
+            if (dbFree is null || dbFree.Value <= requiredDb)
+            {
+                return false;
+            }
+
+            var tempDir = Environment.GetEnvironmentVariable("SQLITE_TMPDIR");
+            if (string.IsNullOrWhiteSpace(tempDir))
+            {
+                tempDir = Environment.GetEnvironmentVariable("TMPDIR");
+            }
+
+            if (string.IsNullOrWhiteSpace(tempDir))
+            {
+                tempDir = Path.GetTempPath();
+            }
+
+            var tempFree = TryGetAvailableFreeSpace(tempDir);
+            var requiredTemp = checked(liveBytes + ReserveHeadroomBytes);
+            return tempFree is not null && tempFree.Value > requiredTemp;
+        }
+        catch (OverflowException)
         {
             return false;
         }
-
-        var dbFree = TryGetAvailableFreeSpace(databasePath);
-        var requiredDb = mainBytes * 3 + walBytes + ReserveHeadroomBytes;
-        if (dbFree is null || dbFree.Value <= requiredDb)
-        {
-            return false;
-        }
-
-        var tempFree = TryGetAvailableFreeSpace(Path.GetTempPath());
-        var requiredTemp = mainBytes + ReserveHeadroomBytes;
-        return tempFree is not null && tempFree.Value > requiredTemp;
     }
 
     private static long? TryGetAvailableFreeSpace(string path)

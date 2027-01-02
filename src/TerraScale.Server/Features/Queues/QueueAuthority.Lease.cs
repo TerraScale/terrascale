@@ -19,12 +19,14 @@ public sealed partial class QueueAuthority
     internal static readonly TimeSpan TakeoverWait = LeaseDuration + SafetyMargin;
     private const int StreamNotFound = 10059;
     private static readonly TimeSpan RenewRpcTimeout = TimeSpan.FromMilliseconds(3000);
+    private static readonly TimeSpan LeaseRefreshCooldown = TimeSpan.FromSeconds(1);
     private const string FencedLeasesFile = "queue-fenced-leases";
     private const int MaxPersistedFences = 64;
 
     private readonly Lock _leaseGate = new();
     private readonly Lock _grantGate = new();
     private readonly ConcurrentDictionary<string, NodeLeaseState> _nodeLeases = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, long> _leaseRefreshAt = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, int> _peerLeaseVersions = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<long, long> _pendingLeaseSends = new();
     private readonly Dictionary<string, PeerGrantState> _grantedLeases = new(StringComparer.Ordinal);
@@ -40,6 +42,7 @@ public sealed partial class QueueAuthority
     private long _watchSyncedAt;
     private int _watchSynced;
     private int _stopping;
+    private int _handingOver;
     private int _hasHadNatsLease;
     private int _loggedLegacy;
 
@@ -89,6 +92,8 @@ public sealed partial class QueueAuthority
 
     private bool IsPeerKnownLegacy(string node) =>
         _peerLeaseVersions.TryGetValue(node, out var version) && version < CurrentLeaseVersion;
+
+    internal bool IsHandingOver => Volatile.Read(ref _handingOver) != 0;
 
     internal bool HasCommitLease(out long generation)
     {
@@ -209,8 +214,9 @@ public sealed partial class QueueAuthority
     {
         if (_nodeLeases.TryGetValue(node, out var state))
         {
+            if (state.LeaseVersion < CurrentLeaseVersion) { return false; }
+            if (string.Equals(state.State, QueueLeaseStates.Stopped, StringComparison.Ordinal)) { return true; }
             return string.Equals(state.State, QueueLeaseStates.Active, StringComparison.Ordinal)
-                && state.LeaseVersion >= CurrentLeaseVersion
                 && _time.GetElapsedTime(state.ObservedAt) >= wait;
         }
         return false;
@@ -575,6 +581,8 @@ public sealed partial class QueueAuthority
                 return new QueueTakeoverApproveResponse(false, CurrentLeaseVersion, ownLeaseId, "target_lease_active");
             }
         }
+        QueueTakeoverApproveResponse? rejected = null;
+        var refreshTarget = false;
         var now = _time.GetTimestamp();
         lock (_grantGate)
         {
@@ -584,15 +592,19 @@ public sealed partial class QueueAuthority
             }
             if (_nodeLeases.TryGetValue(request.TargetNode, out var observed))
             {
-                if (!string.Equals(observed.State, QueueLeaseStates.Active, StringComparison.Ordinal) || observed.LeaseVersion < CurrentLeaseVersion)
+                var isStopped = string.Equals(observed.State, QueueLeaseStates.Stopped, StringComparison.Ordinal);
+                var isActive = string.Equals(observed.State, QueueLeaseStates.Active, StringComparison.Ordinal);
+                if ((!isActive && !isStopped) || observed.LeaseVersion < CurrentLeaseVersion)
                 {
-                    return new QueueTakeoverApproveResponse(false, CurrentLeaseVersion, observed.LeaseId, "target_not_active_lease");
+                    rejected = new QueueTakeoverApproveResponse(false, CurrentLeaseVersion, observed.LeaseId, "target_not_active_lease");
+                    refreshTarget = true;
                 }
-                if (request.LeaseId is { Length: > 0 } reqLease && !string.Equals(observed.LeaseId, reqLease, StringComparison.Ordinal))
+                else if (request.LeaseId is { Length: > 0 } reqLease && !string.Equals(observed.LeaseId, reqLease, StringComparison.Ordinal))
                 {
-                    return new QueueTakeoverApproveResponse(false, CurrentLeaseVersion, observed.LeaseId, "lease_id_changed");
+                    rejected = new QueueTakeoverApproveResponse(false, CurrentLeaseVersion, observed.LeaseId, "lease_id_changed");
+                    refreshTarget = true;
                 }
-                if (_time.GetElapsedTime(observed.ObservedAt) < TakeoverWait)
+                else if (isActive && _time.GetElapsedTime(observed.ObservedAt) < TakeoverWait)
                 {
                     return new QueueTakeoverApproveResponse(false, CurrentLeaseVersion, observed.LeaseId, "nats_lease_active");
                 }
@@ -603,19 +615,51 @@ public sealed partial class QueueAuthority
             }
             else
             {
-                return new QueueTakeoverApproveResponse(false, CurrentLeaseVersion, Reason: "target_lease_unknown");
+                rejected = new QueueTakeoverApproveResponse(false, CurrentLeaseVersion, Reason: "target_lease_unknown");
+                refreshTarget = true;
             }
 
-            if (request.LeaseId is { Length: > 0 } fenceLeaseId)
+            if (rejected is null)
             {
-                var fenceKey = $"{request.TargetNode}:{fenceLeaseId}";
-                if (!PersistFenceLocked(fenceKey))
+                if (request.LeaseId is { Length: > 0 } fenceLeaseId)
                 {
-                    return new QueueTakeoverApproveResponse(false, CurrentLeaseVersion, fenceLeaseId, "fence_persist_failed");
+                    var fenceKey = $"{request.TargetNode}:{fenceLeaseId}";
+                    if (!PersistFenceLocked(fenceKey))
+                    {
+                        return new QueueTakeoverApproveResponse(false, CurrentLeaseVersion, fenceLeaseId, "fence_persist_failed");
+                    }
+                }
+                return new QueueTakeoverApproveResponse(true, CurrentLeaseVersion, request.LeaseId);
+            }
+        }
+        if (refreshTarget) { TriggerNodeLeaseRefresh(request.TargetNode); }
+        return rejected;
+    }
+
+    private void TriggerNodeLeaseRefresh(string targetNode)
+    {
+        if (_nats is null || targetNode.Length == 0 || Volatile.Read(ref _stopping) != 0) { return; }
+        var now = _time.GetTimestamp();
+        if (_leaseRefreshAt.TryGetValue(targetNode, out var last) && _time.GetElapsedTime(last) < LeaseRefreshCooldown)
+        {
+            return;
+        }
+        _leaseRefreshAt[targetNode] = now;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                using var timer = new CancellationTokenSource(LookupTimeout, _time);
+                using var linked = CancellationTokenSource.CreateLinkedTokenSource(_stopCts.Token, timer.Token);
+                var (store, _) = await EnsureStoreAndBucketAsync(linked.Token).ConfigureAwait(false);
+                var reread = await store.TryGetEntryAsync<byte[]>(QueueOwnerEncoding.NodeLeaseKey(targetNode), cancellationToken: linked.Token).ConfigureAwait(false);
+                if (reread.Success && reread.Value.Value is { } bytes && QueueOwnerEncoding.ParseLease(bytes) is { } lease)
+                {
+                    RecordNodeLease(lease, reread.Value.Revision, _time.GetTimestamp());
                 }
             }
-            return new QueueTakeoverApproveResponse(true, CurrentLeaseVersion, request.LeaseId);
-        }
+            catch (Exception ex) when (ex is NatsException or TimeoutException or IOException or OperationCanceledException or InvalidOperationException) { }
+        }, CancellationToken.None);
     }
 
     private void LoadFencedLeases()

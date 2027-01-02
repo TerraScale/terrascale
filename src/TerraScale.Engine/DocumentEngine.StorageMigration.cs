@@ -24,7 +24,7 @@ public readonly union StorageMigrationOutcome(StorageMigrationReport, StorageMig
 public sealed partial class DocumentEngine
 {
     public const string StorageFormatVersionMetaKey = "storage_format_version";
-    public const int CurrentStorageFormatVersion = 2;
+    public const int CurrentStorageFormatVersion = 3;
 
     private const int StorageMigrationBatchSize = 200;
     private const int StorageMigrationDictSampleLimit = 256;
@@ -34,7 +34,6 @@ public sealed partial class DocumentEngine
     private const int StorageMigrationMaxOpLogPayloadBytes = 16 * 1024 * 1024;
     private const int StorageMigrationBusyTimeoutMs = 2_000;
     private const int StorageMigrationCheckpointBusyTimeoutMs = 1_000;
-    private const long StorageMigrationFtsMaxInlineRows = 25_000;
     private const string StorageMigrationCollectionDefSql =
         "SELECT definition FROM _ts_collections WHERE name = @name LIMIT 1;";
     private const string StorageMigrationMetaTableSql =
@@ -327,6 +326,30 @@ public sealed partial class DocumentEngine
         if (catalogOutcome is CompiledSchemaCatalog loadedCatalog) { catalog = loadedCatalog; }
         else { return ToMigrationOutcome(catalogOutcome); }
 
+        var schemaPhase = await MigrateCollectionSchemaAndIndexesAsync(databaseKey, catalog, batchPause, cancellationToken).ConfigureAwait(false);
+        int schemaUpgraded;
+        if (schemaPhase is int upgraded) { schemaUpgraded = upgraded; }
+        else { return ToMigrationOutcome(schemaPhase); }
+
+        if (schemaUpgraded > 0)
+        {
+            var reloadedOutcome = await WithMigrationWriterAsync(
+                databaseKey,
+                async (conn, _) =>
+                {
+                    await PayloadCodec.LoadDictionariesAsync(conn, null, cancellationToken).ConfigureAwait(false);
+                    var reloaded = await LoadCatalogAsync(databaseKey, conn, null, cancellationToken).ConfigureAwait(false);
+                    return reloaded switch
+                    {
+                        CompiledSchemaCatalog loaded => (StoragePhaseResult<CompiledSchemaCatalog>)loaded,
+                        StorageFailure failure => failure,
+                    };
+                },
+                cancellationToken).ConfigureAwait(false);
+            if (reloadedOutcome is CompiledSchemaCatalog reloadedCatalog) { catalog = reloadedCatalog; }
+            else { return ToMigrationOutcome(reloadedOutcome); }
+        }
+
         long rowsCompressed = 0;
         var ftsConverted = 0;
         foreach (var compiled in catalog.Collections.Values)
@@ -353,7 +376,7 @@ public sealed partial class DocumentEngine
         if (queuePhase is long qCount) { queueCompressed = qCount; }
         else { return ToMigrationOutcome(queuePhase); }
 
-        var totalChanged = rowsCompressed + opLogCompressed + queueCompressed + ftsConverted;
+        var totalChanged = schemaUpgraded + rowsCompressed + opLogCompressed + queueCompressed + ftsConverted;
         return await FinalizeStorageMigrationAsync(
             databaseKey,
             bytesBefore,
@@ -670,21 +693,25 @@ public sealed partial class DocumentEngine
                 }
                 else if (mode == FtsTableMode.Legacy)
                 {
-                    var tableQuote = Identifiers.Quote(Identifiers.CollectionTable(collectionName));
-                    var countOutcome = await SqliteAdapter.ScalarAsync(conn, tx, $"SELECT COUNT(*) FROM {tableQuote};", [], cancellationToken).ConfigureAwait(false);
-                    if (countOutcome is SqliteBusy countBusy)
+                    var tableExistsOutcome = await SqliteAdapter.ScalarAsync(
+                        conn,
+                        tx,
+                        "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = @name LIMIT 1;",
+                        [("@name", Identifiers.CollectionTable(collectionName))],
+                        cancellationToken).ConfigureAwait(false);
+                    if (tableExistsOutcome is SqliteBusy existsBusy)
                     {
                         await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
-                        return StorageFailure.Busy(countBusy.Detail);
+                        return StorageFailure.Busy(existsBusy.Detail);
                     }
 
-                    if (countOutcome is SqliteStorageFailure countFail)
+                    if (tableExistsOutcome is SqliteStorageFailure existsFail)
                     {
                         await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
-                        return IsNoSuchTableFailure(countFail.Detail) ? 0 : new StorageFailure(countFail.Detail);
+                        return new StorageFailure(existsFail.Detail);
                     }
 
-                    if (countOutcome is SqliteScalarValue { Value: long rowCount } && rowCount > StorageMigrationFtsMaxInlineRows)
+                    if (tableExistsOutcome is not SqliteScalarValue { Value: long })
                     {
                         await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
                         return 0;
