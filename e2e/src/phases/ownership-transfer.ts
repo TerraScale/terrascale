@@ -563,8 +563,8 @@ async function runTransfer(root: string, nodes: ClusterNode[], step: Step): Prom
     await startGru({ TS_TRANSFER_TEST_STORAGE_LIMIT_BYTES: String(after + 1_000_000) });
     const accepted = await eventually("accept", 30_000, async () => expectJson(await h1.post(`/ownership-transfers/${id}/accept`, { confirmName: "store", password }, { token: to.token }), 200, "accept"));
     ok(!JSON.stringify(obj(accepted, "accepted")).includes("storage_overage"), "no extra storage when accepting");
-    const filler = "x".repeat(40_000);
     for (let i = 0; i < 60; i++) {
+      const filler = randomBytes(30_000).toString("base64");
       expectStatus(await h2.post(`/projects/${projectId}/databases/main/collections/orders/documents`, { filler, i }, { token: senderKey }), 201, `grow ${i}`);
     }
     await eventually("asked again", 90_000, async () => {

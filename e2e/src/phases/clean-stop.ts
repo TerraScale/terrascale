@@ -139,7 +139,7 @@ async function runStops(root: string, nodes: ClusterNode[], step: Step): Promise
     const types = [{ key: "organization", label: "Organization", databases: [{ name: "ledger", template: "ledger", version: 1 }] }];
     expectStatus(await h1.send("PUT", `${project}/tenancy`, { token, json: { personalDatabases: false, types } }), 200, "tenancy");
     const databases: string[] = [];
-    for (let i = 0; i < 48; i += 6) {
+    for (let i = 0; i < 72; i += 6) {
       databases.push(...await Promise.all(Array.from({ length: 6 }, async (_, j) => {
         const tenant = expectJson(await h1.post(`${project}/tenants`, { type: "organization", externalId: `t${i + j}`, displayName: "Tenant" }, { token }), 200, "tenant");
         const listed = expectJson(await h1.get(`${project}/database-directory?tenantId=${str(tenant["id"], "tenant id")}`, { token }), 200, "directory");
@@ -148,12 +148,20 @@ async function runStops(root: string, nodes: ClusterNode[], step: Step): Promise
         return name;
       })));
     }
+    const isUpgraded = async (name: string): Promise<boolean> =>
+      (await h1.get(`${project}/databases/${name}/collections/c39`, { token })).text.includes('"added"');
     const changed = async (): Promise<number> =>
-      (await Promise.all(databases.map(async (name) => (await h1.get(`${project}/databases/${name}/collections/c39`, { token })).text.includes('"added"')))).filter(Boolean).length;
+      (await Promise.all(databases.map(isUpgraded))).filter(Boolean).length;
+    const anyChanged = async (): Promise<boolean> => {
+      for (let i = 0; i < databases.length; i += 6) {
+        if ((await Promise.all(databases.slice(i, i + 6).map(isUpgraded))).some(Boolean)) return true;
+      }
+      return false;
+    };
     await delay(1_000);
     const job = str(expectJson(await h1.post(`${project}/schema-rollout-jobs`, { template: "ledger", version: 2, fromVersion: 1, preview: false }, { token }), 200, "job")["id"], "job id");
     const started = Date.now() + 20_000;
-    while (await changed() === 0 && Date.now() < started) await delay(20);
+    while (!await anyChanged() && Date.now() < started) await delay(10);
     await stop(n1);
     ok(stoppedCleanly(n1), "the schema job wrote nothing after replication closed");
     n1.start();
