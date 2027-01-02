@@ -46,6 +46,14 @@ public sealed partial class StrongAuthority
         }
 
         var state = atHome ? QueueStateFor(database) : StateFor(database);
+        var value = context.Request.Headers[HopHeader].ToString();
+        if (value.StartsWith("epoch=", StringComparison.Ordinal)
+            && long.TryParse(value.AsSpan(6), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var epoch)
+            && epoch < state.Epoch)
+        {
+            ForgetHop(context);
+        }
+
         if (await CanReadAsync(state, cancellationToken).ConfigureAwait(false))
         {
             return await ServeHereAsync(context, state, cancellationToken).ConfigureAwait(false);
@@ -53,18 +61,26 @@ public sealed partial class StrongAuthority
 
         if (state.Entry is null && await FindOwnerAsync(state, cancellationToken).ConfigureAwait(false) is null)
         {
+            if (IsChanging(database) || IsOutdated(database)) { return new StrongModeChanged(); }
             return await ForwardToRegionAsync(context, state, cancellationToken).ConfigureAwait(false);
         }
 
+        if (IsChanging(database) || IsOutdated(database)) { return new StrongModeChanged(); }
         if (state.Serving && await CanReadAsync(state, cancellationToken).ConfigureAwait(false))
         {
             return await ServeHereAsync(context, state, cancellationToken).ConfigureAwait(false);
         }
 
-        if (context.Request.Headers.ContainsKey(HopHeader))
+        var forwarded = context.Request.Headers.ContainsKey(HopHeader);
+        if (forwarded || state.Entry?.Owner == _config.Node)
         {
             await FindOwnerAsync(state, cancellationToken).ConfigureAwait(false);
-            return new StrongNotServed(Unavailable(context));
+            if (IsChanging(database) || IsOutdated(database)) { return new StrongModeChanged(); }
+            if (await CanReadAsync(state, cancellationToken).ConfigureAwait(false))
+            {
+                return await ServeHereAsync(context, state, cancellationToken).ConfigureAwait(false);
+            }
+            if (forwarded) { return new StrongNotServed(Unavailable(context)); }
         }
 
         for (var attempt = 0; attempt < 2; attempt++)
@@ -171,7 +187,7 @@ public sealed partial class StrongAuthority
     {
         var asked = state.Entry is { } entry && string.Equals(entry.Owner, peer.Node, StringComparison.Ordinal) ? entry : null;
         using var readBudget = _proxy.StartReadBudget(context.Request);
-        context.Request.Headers[HopHeader] = "1";
+        context.Request.Headers[HopHeader] = string.Create(System.Globalization.CultureInfo.InvariantCulture, $"epoch={state.Epoch}");
         RegionProxyOutcome outcome;
         try
         {
