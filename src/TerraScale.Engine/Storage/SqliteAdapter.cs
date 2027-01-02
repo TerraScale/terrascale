@@ -102,6 +102,70 @@ internal static partial class SqliteAdapter
 
     private static readonly ConcurrentDictionary<string, HandleBucket> PooledHandleBuckets = new(StringComparer.Ordinal);
 
+    static SqliteAdapter()
+    {
+        _ = NativeFunctions.AreRegistered;
+    }
+
+    internal static bool RegisterCodecs(sqlite3 db)
+    {
+        if (!OpLogPayload.Register(db))
+        {
+            return false;
+        }
+
+        if (!NativeFunctions.AreRegistered)
+        {
+            return raw.sqlite3_create_function(db, "ts_json", 1, raw.SQLITE_UTF8 | raw.SQLITE_DETERMINISTIC | 0x200000, db, ManagedTsJson) == raw.SQLITE_OK;
+        }
+
+        return true;
+    }
+
+    private static void ManagedTsJson(sqlite3_context context, object? state, sqlite3_value[] args)
+    {
+        if (args.Length != 1)
+        {
+            return;
+        }
+
+        var arg = args[0];
+        var type = raw.sqlite3_value_type(arg);
+        if (type == raw.SQLITE_BLOB)
+        {
+            var blob = raw.sqlite3_value_blob(arg);
+            if (PayloadCodec.IsEncodedBlob(blob))
+            {
+                if (PayloadCodec.TryDecodeToUtf8(blob, out var utf8))
+                {
+                    raw.sqlite3_result_text(context, utf8);
+                    return;
+                }
+
+                if (state is sqlite3 db && PayloadCodec.TryReadDictId(blob, out _))
+                {
+                    PayloadCodec.LoadDictionariesRaw(db);
+                    if (PayloadCodec.TryDecodeToUtf8(blob, out utf8))
+                    {
+                        raw.sqlite3_result_text(context, utf8);
+                        return;
+                    }
+                }
+            }
+
+            raw.sqlite3_result_blob(context, blob);
+            return;
+        }
+
+        switch (type)
+        {
+            case raw.SQLITE_NULL: raw.sqlite3_result_null(context); break;
+            case raw.SQLITE_INTEGER: raw.sqlite3_result_int64(context, raw.sqlite3_value_int64(arg)); break;
+            case raw.SQLITE_FLOAT: raw.sqlite3_result_double(context, raw.sqlite3_value_double(arg)); break;
+            default: raw.sqlite3_result_text(context, raw.sqlite3_value_blob(arg)); break;
+        }
+    }
+
     public const string NewDatabasePragma = "PRAGMA auto_vacuum = INCREMENTAL;";
 
     private const string WriterPragmas = "PRAGMA mmap_size = 0;";
@@ -170,7 +234,7 @@ internal static partial class SqliteAdapter
                 }
                 else
                 {
-                    if (!OpLogPayload.Register(handle)) { connection.Dispose(); entry = null; return false; }
+                    if (!RegisterCodecs(handle)) { connection.Dispose(); entry = null; return false; }
                     state = new RawHandleState(cacheKb, isPooled: true);
                     ConfiguredHandles.AddOrUpdate(handle, state);
                     RegisterPooledHandle(poolPath, state);
@@ -207,7 +271,7 @@ internal static partial class SqliteAdapter
 
         var pragmas = ConnectionPragmas;
         var cacheSizeKb = CacheSizeKb;
-        if (!OpLogPayload.Register(db) || raw.sqlite3_exec(db, pragmas) != raw.SQLITE_OK || (forWrites && !TryPrepareForWrites(db)))
+        if (!RegisterCodecs(db) || raw.sqlite3_exec(db, pragmas) != raw.SQLITE_OK || (forWrites && !TryPrepareForWrites(db)))
         {
             db.Dispose();
             entry = null;
@@ -251,7 +315,7 @@ internal static partial class SqliteAdapter
                     }
                     else
                     {
-                        if (!OpLogPayload.Register(handle))
+                        if (!RegisterCodecs(handle))
                         {
                             connection.Dispose();
                             return ValueTask.FromResult<SqliteOpenOutcome>(new SqliteStorageFailure("Replication codec unavailable."));

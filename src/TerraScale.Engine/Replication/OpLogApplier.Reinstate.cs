@@ -52,7 +52,7 @@ internal static partial class OpLogApplier
             var ok = true;
             for (var f = 0; f < fields.Count; f++)
             {
-                var expr = SchemaCompiler.ResolveFieldExpression(schema, fields[f], "lt") switch
+                var expr = SchemaCompiler.ResolveFieldExpression(schema, fields[f], "lt", wrapJson: true) switch
                 {
                     FieldExpression expression => expression.Sql,
                     FieldPathError => null,
@@ -97,7 +97,7 @@ internal static partial class OpLogApplier
         {
             for (var f = 0; f < groups[g].Count; f++)
             {
-                var resolved = SchemaCompiler.ResolveFieldExpression(schema, groups[g][f], "e");
+                var resolved = SchemaCompiler.ResolveFieldExpression(schema, groups[g][f], "e", wrapJson: true);
                 expressions.Add(resolved switch
                 {
                     FieldExpression expression => expression.Sql,

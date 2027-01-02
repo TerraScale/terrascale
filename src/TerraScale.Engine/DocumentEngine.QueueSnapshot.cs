@@ -69,9 +69,14 @@ public sealed partial class DocumentEngine
         {
             try
             {
+                _ = NativeFunctions.AreRegistered;
                 var settings = new SqliteConnectionStringBuilder { DataSource = new Uri(Path.GetFullPath(path)).AbsoluteUri, Pooling = false };
                 await using var conn = new SqliteConnection(settings.ToString());
                 await conn.OpenAsync(cancellationToken).ConfigureAwait(false);
+                if (conn.Handle is { IsInvalid: false, IsClosed: false } exportHandle && !SqliteAdapter.RegisterCodecs(exportHandle))
+                {
+                    return new StorageFailure("Replication codec unavailable.");
+                }
                 var configured = await SqliteAdapter.ExecuteAsync(conn, null,
                     "PRAGMA synchronous = OFF;", [], cancellationToken).ConfigureAwait(false);
                 if (MapReplicationWriteFailure(configured) is { } configurationFailure)

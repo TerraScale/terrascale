@@ -443,7 +443,7 @@ internal readonly partial struct QueueStore
             BindUtf8Static(stmt, pStmt, 1, queueUtf8);
             if (TryEncodeAscii(item.Id, idBuf, out var idUtf8)) { BindUtf8Static(stmt, pStmt, 2, idUtf8); } else { BindText(stmt, pStmt, 2, item.Id); }
             var bodyUtf8 = item.Body is { ValueKind: not JsonValueKind.Undefined } b ? JsonMarshal.GetRawUtf8Value(b) : "null"u8;
-            BindBody(stmt, pStmt, 3, bodyUtf8);
+            BindBody(stmt, pStmt, 3, queueUtf8, bodyUtf8);
             BindInt64(stmt, pStmt, 4, item.Created ?? timestamp);
             BindInt64(stmt, pStmt, 5, item.Due);
             if (item.Lane is not null) { BindText(stmt, pStmt, 6, item.Lane); } else { BindNull(stmt, pStmt, 6); }

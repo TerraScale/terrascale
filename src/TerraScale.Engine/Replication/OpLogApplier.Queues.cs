@@ -6,7 +6,7 @@ namespace TerraScale.Engine.Replication;
 internal static partial class OpLogApplier
 {
     private static async ValueTask<ApplyRemoteOpOutcome> StageQueueAsync(SqliteConnection conn, SqliteTransaction tx,
-        OpLogEntry entry, string now, string nodeId, WatermarkAccumulator? watermarks, CancellationToken cancellationToken)
+        OpLogEntry entry, string now, string nodeId, WatermarkAccumulator? watermarks, bool compactStorage, CancellationToken cancellationToken)
     {
         try
         {
@@ -16,7 +16,7 @@ internal static partial class OpLogApplier
             {
                 return Invalid(entry, "Invalid queue operation.");
             }
-            var store = new QueueStore(conn, tx, delta.Timestamp);
+            var store = new QueueStore(conn, tx, delta.Timestamp, compactStorage);
             store.EnsureSchema();
             store.EnsureMergeSchema();
             var prior = store.Load(delta.Settings.Name);

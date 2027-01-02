@@ -40,15 +40,15 @@ internal static partial class OpLogWriter
     private static ReadOnlySpan<byte> QueueUtf8 => "queue_change"u8;
     private static ReadOnlySpan<byte> EmptyJsonUtf8 => "{}"u8;
 
-    private static readonly string InsertOpLogSql = $"""
+    private const string InsertOpLogSql = """
         INSERT INTO _ts_oplog (op_id, origin_node, hlc, kind, collection, doc_id, payload, created_at, epoch_hlc, epoch_origin)
-        VALUES (@opId, @origin, @hlc, @kind, @collection, @docId, {OpLogPayload.Insert("@kind", "@payload")}, @createdAt, @epochHlc, @epochOrigin)
+        VALUES (@opId, @origin, @hlc, @kind, @collection, @docId, @payload, @createdAt, @epochHlc, @epochOrigin)
         RETURNING seq;
         """;
 
-    private static readonly string InsertOpLogPositionalSql = $"""
+    private const string InsertOpLogPositionalSql = """
         INSERT INTO _ts_oplog (op_id, origin_node, hlc, kind, collection, doc_id, payload, created_at, epoch_hlc, epoch_origin)
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, {OpLogPayload.Insert("?4", "?7")}, ?8, ?9, ?10);
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10);
         """;
 
     private const string UpsertDocVersionSql = """

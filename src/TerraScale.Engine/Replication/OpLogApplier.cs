@@ -55,30 +55,30 @@ internal static partial class OpLogApplier
 
     public static ValueTask<ApplyRemoteOpOutcome> StageNewAsync(
         SqliteConnection conn, SqliteTransaction tx, CompiledSchemaCatalog catalog, OpLogEntry entry,
-        CollectionHistoryCache? histories, string now, string nodeId, CancellationToken cancellationToken) =>
-        StageNewAsync(conn, tx, catalog, entry, histories, now, nodeId, watermarks: null, cancellationToken);
+        CollectionHistoryCache? histories, string now, string nodeId, CancellationToken cancellationToken, bool compactStorage = false) =>
+        StageNewAsync(conn, tx, catalog, entry, histories, now, nodeId, watermarks: null, cancellationToken, compactStorage);
 
     public static async ValueTask<ApplyRemoteOpOutcome> StageNewAsync(
         SqliteConnection conn, SqliteTransaction tx, CompiledSchemaCatalog catalog, OpLogEntry entry,
-        CollectionHistoryCache? histories, string now, string nodeId, WatermarkAccumulator? watermarks, CancellationToken cancellationToken)
+        CollectionHistoryCache? histories, string now, string nodeId, WatermarkAccumulator? watermarks, CancellationToken cancellationToken, bool compactStorage = false)
     {
-        if (entry.Kind == OpLogKinds.Queue) { return await StageQueueAsync(conn, tx, entry, now, nodeId, watermarks, cancellationToken).ConfigureAwait(false); }
+        if (entry.Kind == OpLogKinds.Queue) { return await StageQueueAsync(conn, tx, entry, now, nodeId, watermarks, compactStorage, cancellationToken).ConfigureAwait(false); }
         var history = await ReadHistoryAsync(conn, tx, entry.Collection, histories, cancellationToken).ConfigureAwait(false);
         return history switch
         {
-            CollectionHistory read => await StageKindAsync(conn, tx, catalog, entry, read, now, watermarks, cancellationToken).ConfigureAwait(false),
+            CollectionHistory read => await StageKindAsync(conn, tx, catalog, entry, read, now, watermarks, compactStorage, cancellationToken).ConfigureAwait(false),
             StorageFailure f => f,
         };
     }
 
     private static async ValueTask<ApplyRemoteOpOutcome> StageKindAsync(
         SqliteConnection conn, SqliteTransaction tx, CompiledSchemaCatalog catalog, OpLogEntry entry,
-        CollectionHistory history, string now, WatermarkAccumulator? watermarks, CancellationToken cancellationToken)
+        CollectionHistory history, string now, WatermarkAccumulator? watermarks, bool compactStorage, CancellationToken cancellationToken)
     {
         var schemas = catalog.Schemas;
         if (entry.Kind is OpLogKinds.DocumentInsert or OpLogKinds.DocumentUpdate or OpLogKinds.DocumentUpsert)
         {
-            return await StageDocumentWriteAsync(conn, tx, catalog, entry, history, now, watermarks, cancellationToken).ConfigureAwait(false);
+            return await StageDocumentWriteAsync(conn, tx, catalog, entry, history, now, watermarks, compactStorage, cancellationToken).ConfigureAwait(false);
         }
         if (entry.Kind == OpLogKinds.DocumentDelete)
         {
@@ -93,12 +93,12 @@ internal static partial class OpLogApplier
             OpLogKinds.CollectionCreate => EngineJson.ParseSchema(entry.Payload) switch
             {
                 JsonParseFailed f => Invalid(entry, f.Message),
-                CollectionDefinition def => await StageCollectionCreateAsync(conn, tx, schemas, entry, history, def, now, cancellationToken).ConfigureAwait(false),
+                CollectionDefinition def => await StageCollectionCreateAsync(conn, tx, schemas, entry, history, def, now, compactStorage, cancellationToken).ConfigureAwait(false),
             },
             OpLogKinds.CollectionAddField => EngineJson.ParseCollectionAddField(entry.Payload) switch
             {
                 JsonParseFailed f => Invalid(entry, f.Message),
-                CollectionAddFieldPayload payload => await StageAddFieldAsync(conn, tx, schemas, entry, history, payload, now, cancellationToken).ConfigureAwait(false),
+                CollectionAddFieldPayload payload => await StageAddFieldAsync(conn, tx, schemas, entry, history, payload, now, compactStorage, cancellationToken).ConfigureAwait(false),
             },
             OpLogKinds.CollectionDescriptionSet => EngineJson.ParseCollectionDescription(entry.Payload) switch
             {
@@ -113,12 +113,12 @@ internal static partial class OpLogApplier
             OpLogKinds.IndexCreate => EngineJson.ParseIndexCreate(entry.Payload) switch
             {
                 JsonParseFailed f => Invalid(entry, f.Message),
-                IndexCreatePayload payload => await StageIndexCreateAsync(conn, tx, schemas, entry, history, payload, now, cancellationToken).ConfigureAwait(false),
+                IndexCreatePayload payload => await StageIndexCreateAsync(conn, tx, schemas, entry, history, payload, now, compactStorage, cancellationToken).ConfigureAwait(false),
             },
             OpLogKinds.IndexDrop => EngineJson.ParseIndexDrop(entry.Payload) switch
             {
                 JsonParseFailed f => Invalid(entry, f.Message),
-                IndexDropPayload payload => await StageIndexDropAsync(conn, tx, schemas, entry, history, payload, now, cancellationToken).ConfigureAwait(false),
+                IndexDropPayload payload => await StageIndexDropAsync(conn, tx, schemas, entry, history, payload, now, compactStorage, cancellationToken).ConfigureAwait(false),
             },
             OpLogKinds.CollectionDrop => EngineJson.ParseCollectionDrop(entry.Payload) switch
             {
@@ -135,13 +135,13 @@ internal static partial class OpLogApplier
                 JsonParseFailed f => Invalid(entry, f.Message),
                 CollectionDropRelationPayload payload => await StageDropRelationAsync(conn, tx, schemas, entry, history, payload, now, cancellationToken).ConfigureAwait(false),
             },
-            _ => await StageDocumentWriteAsync(conn, tx, catalog, entry, history, now, watermarks, cancellationToken).ConfigureAwait(false),
+            _ => await StageDocumentWriteAsync(conn, tx, catalog, entry, history, now, watermarks, compactStorage, cancellationToken).ConfigureAwait(false),
         };
     }
 
     private static async ValueTask<ApplyRemoteOpOutcome> StageAddFieldAsync(
         SqliteConnection conn, SqliteTransaction tx, Dictionary<string, CollectionDefinition> schemas,
-        OpLogEntry entry, CollectionHistory history, CollectionAddFieldPayload payload, string now, CancellationToken cancellationToken)
+        OpLogEntry entry, CollectionHistory history, CollectionAddFieldPayload payload, string now, bool compactStorage, CancellationToken cancellationToken)
     {
         if (!string.Equals(payload.Collection, entry.Collection, StringComparison.Ordinal)) { return Invalid(entry, "Payload collection does not match op collection."); }
         if (!schemas.TryGetValue(entry.Collection, out var schema)) { return await StageMissingCollectionAsync(conn, tx, entry, history, now, cancellationToken).ConfigureAwait(false); }
@@ -158,7 +158,7 @@ internal static partial class OpLogApplier
             SchemaValidationError err => Invalid(entry, err.Message),
             CollectionDefinition updated => await CompleteSchemaAsync(
                 entry,
-                await DocumentEngine.ApplyAddFieldDdlAsync(conn, tx, updated, payload.Field, now, cancellationToken).ConfigureAwait(false),
+                await DocumentEngine.ApplyAddFieldDdlAsync(conn, tx, updated, payload.Field, now, cancellationToken, compactStorage).ConfigureAwait(false),
                 () => RecordAppliedAsync(conn, tx, entry, now, cancellationToken)).ConfigureAwait(false),
         };
     }
@@ -211,96 +211,45 @@ internal static partial class OpLogApplier
     }
 
     private static async ValueTask<ApplyRemoteOpOutcome> StageIndexCreateAsync(
-        SqliteConnection conn,
-        SqliteTransaction tx,
-        Dictionary<string, CollectionDefinition> schemas,
-        OpLogEntry entry,
-        CollectionHistory history,
-        IndexCreatePayload payload,
-        string now,
-        CancellationToken cancellationToken)
+        SqliteConnection conn, SqliteTransaction tx, Dictionary<string, CollectionDefinition> schemas,
+        OpLogEntry entry, CollectionHistory history, IndexCreatePayload payload, string now, bool compactStorage, CancellationToken cancellationToken)
     {
-        if (!string.Equals(payload.Collection, entry.Collection, StringComparison.Ordinal))
-        {
-            return Invalid(entry, "Payload collection does not match op collection.");
-        }
-        if (!schemas.TryGetValue(entry.Collection, out var schema))
-        {
-            return await StageMissingCollectionAsync(conn, tx, entry, history, now, cancellationToken).ConfigureAwait(false);
-        }
-        if (await IncarnationGateAsync(conn, tx, entry, history, now, cancellationToken).ConfigureAwait(false) is { } staleIncarnation)
-        {
-            return staleIncarnation;
-        }
+        if (!string.Equals(payload.Collection, entry.Collection, StringComparison.Ordinal)) { return Invalid(entry, "Payload collection does not match op collection."); }
+        if (!schemas.TryGetValue(entry.Collection, out var schema)) { return await StageMissingCollectionAsync(conn, tx, entry, history, now, cancellationToken).ConfigureAwait(false); }
+        if (await IncarnationGateAsync(conn, tx, entry, history, now, cancellationToken).ConfigureAwait(false) is { } staleIncarnation) { return staleIncarnation; }
 
-        return await StageIndexCreateVersionedAsync(conn, tx, schemas, schema, entry, payload, now, cancellationToken).ConfigureAwait(false);
+        return await StageIndexCreateVersionedAsync(conn, tx, schemas, schema, entry, payload, now, compactStorage, cancellationToken).ConfigureAwait(false);
     }
 
     private static async ValueTask<ApplyRemoteOpOutcome> StageIndexDropAsync(
-        SqliteConnection conn,
-        SqliteTransaction tx,
-        Dictionary<string, CollectionDefinition> schemas,
-        OpLogEntry entry,
-        CollectionHistory history,
-        IndexDropPayload payload,
-        string now,
-        CancellationToken cancellationToken)
+        SqliteConnection conn, SqliteTransaction tx, Dictionary<string, CollectionDefinition> schemas,
+        OpLogEntry entry, CollectionHistory history, IndexDropPayload payload, string now, bool compactStorage, CancellationToken cancellationToken)
     {
-        if (!string.Equals(payload.Collection, entry.Collection, StringComparison.Ordinal))
-        {
-            return Invalid(entry, "Payload collection does not match op collection.");
-        }
-        if (!schemas.TryGetValue(entry.Collection, out var schema))
-        {
-            return await StageMissingCollectionAsync(conn, tx, entry, history, now, cancellationToken).ConfigureAwait(false);
-        }
-        if (await IncarnationGateAsync(conn, tx, entry, history, now, cancellationToken).ConfigureAwait(false) is { } staleIncarnation)
-        {
-            return staleIncarnation;
-        }
+        if (!string.Equals(payload.Collection, entry.Collection, StringComparison.Ordinal)) { return Invalid(entry, "Payload collection does not match op collection."); }
+        if (!schemas.TryGetValue(entry.Collection, out var schema)) { return await StageMissingCollectionAsync(conn, tx, entry, history, now, cancellationToken).ConfigureAwait(false); }
+        if (await IncarnationGateAsync(conn, tx, entry, history, now, cancellationToken).ConfigureAwait(false) is { } staleIncarnation) { return staleIncarnation; }
 
-        return await StageIndexDropVersionedAsync(conn, tx, schema, entry, payload, now, cancellationToken).ConfigureAwait(false);
+        return await StageIndexDropVersionedAsync(conn, tx, schema, entry, payload, now, compactStorage, cancellationToken).ConfigureAwait(false);
     }
 
     private static async ValueTask<ApplyRemoteOpOutcome> StageDocumentWriteAsync(
-        SqliteConnection conn,
-        SqliteTransaction tx,
-        CompiledSchemaCatalog catalog,
-        OpLogEntry entry,
-        CollectionHistory history,
-        string now,
-        WatermarkAccumulator? watermarks,
-        CancellationToken cancellationToken)
+        SqliteConnection conn, SqliteTransaction tx, CompiledSchemaCatalog catalog, OpLogEntry entry,
+        CollectionHistory history, string now, WatermarkAccumulator? watermarks, bool compactStorage, CancellationToken cancellationToken)
     {
-        if (entry.DocId is not { } docId || !Identifiers.IsValidDocumentId(docId))
-        {
-            return Invalid(entry, "Document op requires a valid document id.");
-        }
-        if (!catalog.TryGetCollection(entry.Collection, out var compiled))
-        {
-            return await StageMissingCollectionAsync(conn, tx, entry, history, now, cancellationToken).ConfigureAwait(false);
-        }
-        if (await IncarnationGateAsync(conn, tx, entry, history, now, cancellationToken).ConfigureAwait(false) is { } staleIncarnation)
-        {
-            return staleIncarnation;
-        }
-        if (!TryParseSnapshotPayload(entry.Payload, out var doc, out var id, out var createdAt, out var updatedAt, out var data, out var error))
-        {
-            return Invalid(entry, error);
-        }
+        if (entry.DocId is not { } docId || !Identifiers.IsValidDocumentId(docId)) { return Invalid(entry, "Document op requires a valid document id."); }
+        if (!catalog.TryGetCollection(entry.Collection, out var compiled)) { return await StageMissingCollectionAsync(conn, tx, entry, history, now, cancellationToken).ConfigureAwait(false); }
+        if (await IncarnationGateAsync(conn, tx, entry, history, now, cancellationToken).ConfigureAwait(false) is { } staleIncarnation) { return staleIncarnation; }
+        if (!TryParseSnapshotPayload(entry.Payload, out var doc, out var id, out var createdAt, out var updatedAt, out var data, out var error)) { return Invalid(entry, error); }
 
         using (doc)
         {
-            if (!string.Equals(id, docId, StringComparison.Ordinal))
-            {
-                return Invalid(entry, "Snapshot id does not match op document id.");
-            }
+            if (!string.Equals(id, docId, StringComparison.Ordinal)) { return Invalid(entry, "Snapshot id does not match op document id."); }
 
             return await StageVersionedAsync(
                 conn, tx, entry, docId,
                 async previous => await UndoAfterWriteAsync(
                     conn, tx, catalog.Schemas, entry, docId, previous, createdAt, now,
-                    await WriteElementSettlingOrphansAsync(conn, tx, catalog.Schemas, compiled, entry, id, createdAt, updatedAt, data, now, previous is null, watermarks, cancellationToken).ConfigureAwait(false),
+                    await WriteElementSettlingOrphansAsync(conn, tx, catalog.Schemas, compiled, entry, id, createdAt, updatedAt, data, now, previous is null, watermarks, compactStorage, cancellationToken).ConfigureAwait(false),
                     cancellationToken).ConfigureAwait(false),
                 now, cancellationToken,
                 mark => OutlivesParentDeleteAsync(conn, tx, compiled.Schema, entry, docId, mark, data, cancellationToken)).ConfigureAwait(false);
@@ -346,9 +295,9 @@ internal static partial class OpLogApplier
 
     private static async ValueTask<ApplyRemoteOpOutcome> WriteElementSettlingOrphansAsync(
         SqliteConnection conn, SqliteTransaction tx, Dictionary<string, CollectionDefinition> schemas, CompiledCollection compiled,
-        OpLogEntry entry, string id, string createdAt, string updatedAt, JsonElement data, string now, bool isNewDoc, WatermarkAccumulator? watermarks, CancellationToken cancellationToken)
+        OpLogEntry entry, string id, string createdAt, string updatedAt, JsonElement data, string now, bool isNewDoc, WatermarkAccumulator? watermarks, bool compactStorage, CancellationToken cancellationToken)
     {
-        var written = await WriteSnapshotElementAsync(conn, tx, schemas, compiled.Schema, compiled, entry, id, createdAt, updatedAt, data, now, 0, isNewDoc, watermarks, cancellationToken).ConfigureAwait(false);
+        var written = await WriteSnapshotElementAsync(conn, tx, schemas, compiled.Schema, compiled, entry, id, createdAt, updatedAt, data, now, 0, isNewDoc, watermarks, compactStorage, cancellationToken).ConfigureAwait(false);
         if (written is not RemoteOpDeferred)
         {
             return written;
@@ -363,9 +312,9 @@ internal static partial class OpLogApplier
         var settled = await SettleOrphanAsync(conn, tx, schemas, compiled.Schema, entry, new DocumentSnapshotPayload(id, createdAt, updatedAt, map), now, cancellationToken).ConfigureAwait(false);
         return settled switch
         {
-            DocumentSnapshotPayload retry => await WriteSettlingOrphansAsync(conn, tx, schemas, compiled.Schema, entry, retry, now, cancellationToken).ConfigureAwait(false),
+            DocumentSnapshotPayload retry => await WriteSettlingOrphansAsync(conn, tx, schemas, compiled.Schema, entry, retry, now, compactStorage, cancellationToken).ConfigureAwait(false),
             ParentResurrected parent => WithResurrection(
-                await WriteSettlingOrphansAsync(conn, tx, schemas, compiled.Schema, entry, parent.Child, now, cancellationToken).ConfigureAwait(false),
+                await WriteSettlingOrphansAsync(conn, tx, schemas, compiled.Schema, entry, parent.Child, now, compactStorage, cancellationToken).ConfigureAwait(false),
                 parent.Undone),
             ApplyRemoteOpOutcome outcome when outcome is RemoteOpDeferred => written,
             ApplyRemoteOpOutcome outcome => outcome,
@@ -446,16 +395,16 @@ internal static partial class OpLogApplier
 
     private static async ValueTask<ApplyRemoteOpOutcome> WriteSnapshotAsync(
         SqliteConnection conn, SqliteTransaction tx, Dictionary<string, CollectionDefinition> schemas, CollectionDefinition schema,
-        OpLogEntry entry, DocumentSnapshotPayload snapshot, string now, int replayDepth, CancellationToken cancellationToken) =>
+        OpLogEntry entry, DocumentSnapshotPayload snapshot, string now, int replayDepth, CancellationToken cancellationToken, bool compactStorage = false) =>
         EngineJson.ParseElement(EngineJson.SerializeObject(snapshot.Data)) switch
         {
-            JsonElement data => await WriteSnapshotElementAsync(conn, tx, schemas, schema, null, entry, snapshot.Id, snapshot.CreatedAt, snapshot.UpdatedAt, data, now, replayDepth, isNewDoc: false, watermarks: null, cancellationToken).ConfigureAwait(false),
+            JsonElement data => await WriteSnapshotElementAsync(conn, tx, schemas, schema, null, entry, snapshot.Id, snapshot.CreatedAt, snapshot.UpdatedAt, data, now, replayDepth, isNewDoc: false, watermarks: null, compactStorage, cancellationToken).ConfigureAwait(false),
             JsonParseFailed f => Invalid(entry, f.Message),
         };
 
     private static async ValueTask<ApplyRemoteOpOutcome> WriteSnapshotElementAsync(
         SqliteConnection conn, SqliteTransaction tx, Dictionary<string, CollectionDefinition> schemas, CollectionDefinition schema, CompiledCollection? compiled,
-        OpLogEntry entry, string id, string rawCreatedAt, string rawUpdatedAt, JsonElement data, string now, int replayDepth, bool isNewDoc, WatermarkAccumulator? watermarks, CancellationToken cancellationToken)
+        OpLogEntry entry, string id, string rawCreatedAt, string rawUpdatedAt, JsonElement data, string now, int replayDepth, bool isNewDoc, WatermarkAccumulator? watermarks, bool compactStorage, CancellationToken cancellationToken)
     {
         if (!TryNormalizeTimestamp(rawCreatedAt, out var createdAt) || !TryNormalizeTimestamp(rawUpdatedAt, out var updatedAt))
         {
@@ -470,7 +419,7 @@ internal static partial class OpLogApplier
             DocumentValidationError err when IsUnknownSchemaFieldError(err.Message) && HasUnknownValidSchemaField(schema, data) =>
                 new RemoteOpDeferred(entry.OpId, err.Message),
             DocumentValidationError err => Invalid(entry, err.Message),
-            PreparedDocument doc => await UpsertSnapshotAsync(conn, tx, schemas, schema, compiled, entry, doc, createdAt, updatedAt, now, replayDepth, isNewDoc, watermarks, cancellationToken).ConfigureAwait(false),
+            PreparedDocument doc => await UpsertSnapshotAsync(conn, tx, schemas, schema, compiled, entry, doc, createdAt, updatedAt, now, replayDepth, isNewDoc, watermarks, compactStorage, cancellationToken).ConfigureAwait(false),
         };
     }
 

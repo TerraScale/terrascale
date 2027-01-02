@@ -44,6 +44,7 @@ internal static partial class OpLogApplier
         OpLogEntry entry,
         DocumentSnapshotPayload snapshot,
         string now,
+        bool compactStorage,
         CancellationToken cancellationToken)
     {
         var current = snapshot;
@@ -51,7 +52,7 @@ internal static partial class OpLogApplier
         DeleteUndone? undone = null;
         for (var attempt = 0; attempt <= schema.Fields.Count; attempt++)
         {
-            var written = await WriteSnapshotAsync(conn, tx, schemas, schema, entry, current, now, 0, cancellationToken).ConfigureAwait(false);
+            var written = await WriteSnapshotAsync(conn, tx, schemas, schema, entry, current, now, 0, cancellationToken, compactStorage).ConfigureAwait(false);
             if (written is not RemoteOpDeferred)
             {
                 return resurrected ? WithResurrection(written, undone) : written;

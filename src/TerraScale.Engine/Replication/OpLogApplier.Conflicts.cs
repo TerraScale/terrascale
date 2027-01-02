@@ -242,13 +242,14 @@ internal static partial class OpLogApplier
         int replayDepth,
         bool isNewDoc,
         WatermarkAccumulator? watermarks,
+        bool compactStorage,
         CancellationToken cancellationToken)
     {
         var plan = compiled is not null ? GetUpsertPlan(compiled) : null;
         var upsertSql = plan is not null ? plan.NamedUpsertSql : BuildNamedUpsertSql(schema);
         var uniqueGroupCount = plan is not null ? plan.UniqueGroupCount : UniqueGroupCount(schema);
         var hasSearchable = compiled is not null ? compiled.HasSearchableFields : HasSearchableFields(schema);
-        var parameters = BuildSnapshotParameters(schema, prepared, createdAt, updatedAt);
+        var parameters = BuildSnapshotParameters(schema, compiled, prepared, createdAt, updatedAt, compactStorage);
         SnapshotRow? lazyRow = null;
         var resolving = false;
         List<DisplacedRow>? displaced = null;
@@ -478,13 +479,16 @@ internal static partial class OpLogApplier
 
     private static (string Name, object? Value)[] BuildSnapshotParameters(
         CollectionDefinition schema,
+        CompiledCollection? compiled,
         PreparedDocument prepared,
         string createdAt,
-        string updatedAt)
+        string updatedAt,
+        bool compactStorage)
     {
         if (schema.Mode == CollectionMode.Schemaless)
         {
-            return [("@id", prepared.Id), ("@created", createdAt), ("@updated", updatedAt), ("@data", prepared.FullDataJson)];
+            var allowData = compactStorage && compiled is not null && !compiled.HasLegacyExpressionIndexOnColumn("_data");
+            return [("@id", prepared.Id), ("@created", createdAt), ("@updated", updatedAt), ("@data", CompactWriteHelpers.EncodeCompactJsonValue(prepared.FullDataJson, allowData, 0UL))];
         }
 
         var fieldCount = schema.Fields.Count;
@@ -496,13 +500,23 @@ internal static partial class OpLogApplier
         var colValues = prepared.ColumnValues;
         for (var i = 0; i < fieldCount; i++)
         {
-            var val = colValues is not null ? colValues[i] : prepared.Columns.GetValueOrDefault(schema.Fields[i].Name);
+            var field = schema.Fields[i];
+            var val = colValues is not null ? colValues[i] : prepared.Columns.GetValueOrDefault(field.Name);
+            if (compactStorage && compiled is not null && field.Type == FieldType.Json && val is string json)
+            {
+                var allowJson = !compiled.IsCompressionBlockedForColumn(Identifiers.FieldColumn(field.Name));
+                val = CompactWriteHelpers.EncodeCompactJsonValue(json, allowJson, 0UL);
+            }
             parameters[3 + i] = (ColumnParamName(i), val);
         }
 
         if (extraCount != 0)
         {
-            parameters[3 + fieldCount] = ("@extra", prepared.ExtraJson);
+            var allowExtra = compactStorage && compiled is not null && !compiled.HasLegacyExpressionIndexOnColumn("_extra");
+            object extraVal = ReferenceEquals(prepared.ExtraJson, "{}") || prepared.ExtraJson == "{}"
+                ? "{}"
+                : CompactWriteHelpers.EncodeCompactJsonValue(prepared.ExtraJson, allowExtra, 0UL);
+            parameters[3 + fieldCount] = ("@extra", extraVal);
         }
 
         return parameters;
@@ -700,8 +714,8 @@ internal static partial class OpLogApplier
                 return null;
             }
 
-            var left = SchemaCompiler.ResolveFieldExpression(schema, fields[i], "e");
-            var right = SchemaCompiler.ResolveFieldExpression(schema, fields[i], "x");
+            var left = SchemaCompiler.ResolveFieldExpression(schema, fields[i], "e", wrapJson: true);
+            var right = SchemaCompiler.ResolveFieldExpression(schema, fields[i], "x", wrapJson: true);
             var part = left switch
             {
                 FieldExpression l => right switch

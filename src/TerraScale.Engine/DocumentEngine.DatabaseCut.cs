@@ -235,6 +235,7 @@ public sealed partial class DocumentEngine
 
         SchemaCatalogCache.Evict(databaseKey);
         SchemaCatalogCache.Evict(path);
+        QueueStore.InvalidateDatabaseDicts(path);
         SqliteAdapter.ClearPool(path);
         BumpDatabaseWriteEpoch(databaseKey);
     }
@@ -485,7 +486,7 @@ public sealed partial class DocumentEngine
             var now = QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow());
             for (var i = 0; i < entries.Length; i++)
             {
-                var staged = await OpLogApplier.StageNewAsync(after, tx, catalog, OpLogApplier.WithPayloadEpoch(entries[i]), work.Histories, now, nodeId, cancellationToken).ConfigureAwait(false);
+                var staged = await OpLogApplier.StageNewAsync(after, tx, catalog, OpLogApplier.WithPayloadEpoch(entries[i]), work.Histories, now, nodeId, cancellationToken, CompactStorageEnabled).ConfigureAwait(false);
                 if (staged is not RemoteOpApplied)
                 {
                     await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);

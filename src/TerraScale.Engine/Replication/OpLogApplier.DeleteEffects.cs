@@ -272,7 +272,7 @@ internal static partial class OpLogApplier
             [("@parent", parentId), ("@childCollection", schema.Name)],
             reader =>
             {
-                var doc = DocumentCodec.ReadRow(schema, reader);
+                var doc = DocumentCodec.ReadRow(schema, reader, SqliteRaw.GetHandle(conn));
                 var hlcOrdinal = reader.FieldCount - 2;
                 var snapshot = EngineJson.SerializeDocumentSnapshotUtf8(doc.Id, QueryCompiler.FormatTimestamp(doc.CreatedAt), QueryCompiler.FormatTimestamp(doc.UpdatedAt), doc.Data);
                 return (

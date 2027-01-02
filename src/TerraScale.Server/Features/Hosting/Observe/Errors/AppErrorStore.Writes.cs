@@ -4,6 +4,7 @@ using Microsoft.Data.Sqlite;
 using SQLitePCL;
 using TerraScale.Engine.Storage;
 using TerraScale.Hosting;
+using TerraScale.Server.Features.StorageMigration;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Hosting.Observe.Errors;
@@ -11,9 +12,135 @@ namespace TerraScale.Server.Features.Hosting.Observe.Errors;
 internal sealed partial class AppErrorStore
 {
     private const int MinPayloadCompressBytes = 128;
+    private const int MigrationBatchRows = 200;
+    private bool _storageMigrated;
     private readonly bool _compactStorageEnabled = StorageFormatOptions.ResolveCompactStorage(
         hasPeers: !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("TS_PEERS_FILE"))
             || !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("TS_PEERS")));
+
+    public async ValueTask<long> MigrateLegacyRowsAsync(CancellationToken cancellationToken)
+    {
+        if (!_compactStorageEnabled || Volatile.Read(ref _storageMigrated))
+        {
+            return 0;
+        }
+
+        long migrated = 0;
+        var after = string.Empty;
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var (readCount, updatedCount, lastId, ok) = await MigrateLegacyBatchAsync(after, cancellationToken).ConfigureAwait(false);
+            if (!ok)
+            {
+                return migrated;
+            }
+
+            migrated += updatedCount;
+            if (readCount < MigrationBatchRows || string.IsNullOrEmpty(lastId))
+            {
+                break;
+            }
+
+            after = lastId;
+            await Task.Delay(TimeSpan.FromMilliseconds(50), cancellationToken).ConfigureAwait(false);
+        }
+
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var vacuumOk = await ExecuteAsync(
+                (conn, ct) => SqliteVacuumGuard.TryConvertOrVacuumAsync(
+                    conn,
+                    DatabasePath,
+                    runEvenIfIncremental: migrated > 0,
+                    restoreTempStoreMemory: false,
+                    ct).AsTask(),
+                static _ => false,
+                cancellationToken).ConfigureAwait(false);
+            if (vacuumOk)
+            {
+                Volatile.Write(ref _storageMigrated, true);
+            }
+        }
+        finally
+        {
+            _gate.Release();
+        }
+
+        return migrated;
+    }
+
+    private async ValueTask<(int ReadCount, long UpdatedCount, string LastId, bool Ok)> MigrateLegacyBatchAsync(
+        string after, CancellationToken cancellationToken)
+    {
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        Interlocked.Increment(ref _flushSequence);
+        try
+        {
+            return await ExecuteAsync(
+                async (conn, ct) =>
+                {
+                    var db = conn.Handle!;
+                    var readCount = 0;
+                    var lastId = after;
+                    var updates = new List<(string Id, string ProjectId, string App, long DeltaBytes, byte[] Blob, long NewSize)>();
+
+                    using (var sel = Prepare(db, "SELECT event_id, project_id, app_name, size_bytes, payload_json FROM app_error_events WHERE event_id > ? AND typeof(payload_json) = 'text' ORDER BY event_id ASC LIMIT ?;"))
+                    {
+                        Check(raw.sqlite3_bind_text(sel, 1, after), db);
+                        Check(raw.sqlite3_bind_int(sel, 2, MigrationBatchRows), db);
+                        while (raw.sqlite3_step(sel) == raw.SQLITE_ROW)
+                        {
+                            readCount++;
+                            var id = raw.sqlite3_column_text(sel, 0).utf8_to_string();
+                            lastId = id;
+                            var proj = raw.sqlite3_column_text(sel, 1).utf8_to_string();
+                            var app = raw.sqlite3_column_text(sel, 2).utf8_to_string();
+                            var oldSize = raw.sqlite3_column_int64(sel, 3);
+                            var payload = raw.sqlite3_column_text(sel, 4).utf8_to_string();
+                            var rawBytes = Encoding.UTF8.GetBytes(payload);
+                            if (PayloadCodec.TryCompressStandalone(rawBytes, out var compressed, MinPayloadCompressBytes))
+                            {
+                                var newSize = Math.Max(0L, oldSize - rawBytes.Length) + compressed.Length;
+                                updates.Add((id, proj, app, newSize - oldSize, compressed, newSize));
+                            }
+                        }
+                    }
+
+                    if (updates.Count > 0)
+                    {
+                        await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(ct).ConfigureAwait(false);
+                        using var upd = Prepare(db, "UPDATE app_error_events SET payload_json = ?, size_bytes = ? WHERE event_id = ?;");
+                        for (var i = 0; i < updates.Count; i++)
+                        {
+                            ct.ThrowIfCancellationRequested();
+                            var item = updates[i];
+                            Check(raw.sqlite3_bind_blob(upd, 1, item.Blob), db);
+                            Check(raw.sqlite3_bind_int64(upd, 2, item.NewSize), db);
+                            Check(raw.sqlite3_bind_text(upd, 3, item.Id), db);
+                            StepDone(upd, db);
+                            Check(raw.sqlite3_reset(upd), db);
+                        }
+
+                        await tx.CommitAsync(ct).ConfigureAwait(false);
+                        for (var i = 0; i < updates.Count; i++)
+                        {
+                            AdjustEventBytes(updates[i].ProjectId, updates[i].App, updates[i].DeltaBytes);
+                        }
+                    }
+
+                    return (readCount, (long)updates.Count, lastId, true);
+                },
+                static _ => (0, 0L, string.Empty, false),
+                cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            Interlocked.Increment(ref _flushSequence);
+            _gate.Release();
+        }
+    }
 
     private void EnsureByteTotalsLoaded(sqlite3 db)
     {

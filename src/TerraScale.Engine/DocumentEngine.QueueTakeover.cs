@@ -146,6 +146,7 @@ public sealed partial class DocumentEngine
             };
             if (taken is QueuesTaken { Queues: > 0 })
             {
+                QueueStore.InvalidateDatabaseDicts(DatabasePath(databaseKey));
                 BumpDatabaseWriteEpoch(databaseKey);
             }
         }

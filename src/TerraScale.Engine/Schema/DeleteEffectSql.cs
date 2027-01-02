@@ -46,7 +46,7 @@ internal static class DeleteEffectSql
         switch (child.Mode)
         {
             case CollectionMode.Schemaless:
-                sb.Append("CASE WHEN json_valid(t0._data) AND json_type(t0._data) = 'object' THEN json(t0._data) ELSE json('{}') END");
+                sb.Append("CASE WHEN json_valid(ts_json(t0._data)) AND json_type(ts_json(t0._data)) = 'object' THEN json(ts_json(t0._data)) ELSE json('{}') END");
                 break;
             case CollectionMode.Schema:
                 CompiledCollection.AppendJsonObjectFieldsSql(sb, child.Fields, null);

@@ -4,19 +4,15 @@ public static class StorageFormatOptions
 {
     public const string CompactStorageVariable = "TS_COMPACT_STORAGE";
 
-    public static bool ResolveCompactStorage(bool hasPeers)
+    public static bool ResolveCompactStorage(bool hasPeers = false)
     {
+        _ = hasPeers;
         var raw = Environment.GetEnvironmentVariable(CompactStorageVariable);
-        if (!string.IsNullOrWhiteSpace(raw))
+        if (string.IsNullOrWhiteSpace(raw))
         {
-            return raw.Trim() switch
-            {
-                "1" or "true" or "TRUE" or "True" or "yes" or "on" => true,
-                "0" or "false" or "FALSE" or "False" or "no" or "off" => false,
-                _ => !hasPeers,
-            };
+            return true;
         }
 
-        return !hasPeers;
+        return raw.Trim() is not ("0" or "false" or "FALSE" or "False" or "no" or "off");
     }
 }

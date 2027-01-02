@@ -1,11 +1,32 @@
 using Microsoft.Data.Sqlite;
 using SQLitePCL;
 using TerraScale.Hosting;
+using TerraScale.Server.Features.StorageMigration;
 
 namespace TerraScale.Server.Features.Hosting.Observe.Analytics;
 
 internal sealed partial class AppAnalyticsStore
 {
+    private bool _autoVacuumChecked;
+
+    private async ValueTask EnsureIncrementalAutoVacuumAsync(SqliteConnection conn, CancellationToken ct)
+    {
+        if (_autoVacuumChecked)
+        {
+            return;
+        }
+
+        if (await SqliteVacuumGuard.TryConvertOrVacuumAsync(
+            conn,
+            DatabasePath,
+            runEvenIfIncremental: false,
+            restoreTempStoreMemory: false,
+            ct).ConfigureAwait(false))
+        {
+            _autoVacuumChecked = true;
+        }
+    }
+
     private static async Task UpsertDayAsync(
         SqliteConnection conn,
         SqliteTransaction tx,

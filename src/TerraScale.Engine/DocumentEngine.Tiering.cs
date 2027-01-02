@@ -373,9 +373,11 @@ public sealed partial class DocumentEngine
     {
         if (_hot.Remove(databaseKey, HotState.Unknown) is { } slot)
         {
+            QueueStore.InvalidateDatabaseDicts(slot.Path);
             SqliteAdapter.ClearPool(slot.Path);
         }
 
+        QueueStore.InvalidateDatabaseDicts(DatabasePath(databaseKey));
         BumpDatabaseWriteEpoch(databaseKey);
     }
 

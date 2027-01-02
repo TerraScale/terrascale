@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using Microsoft.Data.Sqlite;
 using SQLitePCL;
 using TerraScale.Hosting;
+using TerraScale.Server.Features.StorageMigration;
 
 namespace TerraScale.Server.Features.Hosting.Observe.CustomMetrics;
 
@@ -26,6 +27,7 @@ internal sealed class CustomMetricsStore(
     private long _flushSequence;
     private int _schemaReady;
     private int _disposed;
+    private bool _autoVacuumChecked;
 
     public string DatabasePath => config.DatabasePath;
 
@@ -549,6 +551,16 @@ internal sealed class CustomMetricsStore(
             await ExecuteAsync(
                 async (conn, ct) =>
                 {
+                    if (!_autoVacuumChecked && await SqliteVacuumGuard.TryConvertOrVacuumAsync(
+                        conn,
+                        DatabasePath,
+                        runEvenIfIncremental: false,
+                        restoreTempStoreMemory: false,
+                        ct).ConfigureAwait(false))
+                    {
+                        _autoVacuumChecked = true;
+                    }
+
                     await using var command = conn.CreateCommand();
                     command.CommandText = vacuum
                         ? "PRAGMA incremental_vacuum(2000); PRAGMA wal_checkpoint(PASSIVE);"

@@ -9,6 +9,7 @@ import type { Context } from "../context.ts";
 import { expectJson, expectStatus, HttpClient } from "../http.ts";
 import { changedIds, nextFrame } from "../live-wire.ts";
 import { checkBrowserAccess, checkFileLinks, checkSearchOptions } from "./search-and-links.ts";
+import { storageMigrationStep } from "./storage-migration.ts";
 import type { Step } from "../runner.ts";
 import { reservePorts, resolveDotnetRoot, resolveServerBinary, startLimitMs } from "../server.ts";
 import { SseStream } from "../sse.ts";
@@ -264,6 +265,7 @@ export async function localServerPhase(_ctx: Context, step: Step): Promise<void>
       expectStatus(await http.get(database, { token }), 200, "database after a restart");
       await stop();
     });
+    await storageMigrationStep(step);
   } finally {
     child?.kill("SIGKILL");
     await reservation.release();

@@ -24,10 +24,14 @@ public sealed partial class FileStorageWorker(
     private static readonly TimeSpan CatalogMaintenanceInterval = TimeSpan.FromMinutes(10);
 
     private long _nextCatalogMaintenance;
+    private long _earliestCatalogMaintenance;
     private bool _catalogMaintainedWithReadyIndex;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        var initialMaintenanceAt = timeProvider.GetTimestamp() + (long)(CatalogMaintenanceInterval.TotalSeconds * timeProvider.TimestampFrequency);
+        _nextCatalogMaintenance = initialMaintenanceAt;
+        _earliestCatalogMaintenance = initialMaintenanceAt;
         try
         {
             while (!stoppingToken.IsCancellationRequested)
@@ -66,6 +70,11 @@ public sealed partial class FileStorageWorker(
     private async ValueTask MaintainCatalogAsync(CancellationToken cancellationToken)
     {
         var now = timeProvider.GetTimestamp();
+        if (now < _earliestCatalogMaintenance)
+        {
+            return;
+        }
+
         var configured = ConfiguredPeerNodes();
         var tracked = coordinator.GetTrackedPeerNodes();
         var readyTransition = configured is { Length: > 0 } && tracked is not null && !_catalogMaintainedWithReadyIndex;

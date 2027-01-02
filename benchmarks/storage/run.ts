@@ -17,7 +17,7 @@ await new Promise<void>(done => listener.close(() => done()));
 const url = "http://127.0.0.1:" + address.port;
 const key = "ts_key_" + crypto.randomUUID();
 const child = Bun.spawn([resolve(binary), "local", "--port", String(address.port), "--data", root, "--key", key], {
-  stdout: "ignore", stderr: "inherit", env: { ...process.env, TS_OPLOG_COMPRESSION: variant === "baseline" ? "" : "zstd" },
+  stdout: "ignore", stderr: "inherit", env: { ...process.env, TS_OPLOG_COMPRESSION: variant === "baseline" ? "none" : "zstd", TS_COMPACT_STORAGE: variant === "baseline" ? "false" : "true" },
 });
 const count = 12000;
 const modes = ["audit", "random", "small"];

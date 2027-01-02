@@ -298,7 +298,7 @@ public sealed partial class DocumentEngine
         for (var i = 0; i < schema.Fields.Count; i++)
         {
             var f = schema.Fields[i];
-            if (f.Type == FieldType.Json && !compiled.HasLegacyExpressionIndexOnColumn(Identifiers.FieldColumn(f.Name))) { return true; }
+            if (f.Type == FieldType.Json && !compiled.IsCompressionBlockedForColumn(Identifiers.FieldColumn(f.Name))) { return true; }
         }
 
         return false;
@@ -328,7 +328,7 @@ public sealed partial class DocumentEngine
         for (var i = 0; i < fields.Count; i++)
         {
             var f = fields[i];
-            if (f.Type != FieldType.Json || compiled.HasLegacyExpressionIndexOnColumn(Identifiers.FieldColumn(f.Name))) { continue; }
+            if (f.Type != FieldType.Json || compiled.IsCompressionBlockedForColumn(Identifiers.FieldColumn(f.Name))) { continue; }
 
             string? json = typed is not null
                 ? (typed[i].Kind == TypedSqlValue.KindText ? typed[i].TextValue : null)
@@ -371,7 +371,7 @@ public sealed partial class DocumentEngine
             && col.SqlValue is string json
             && compiled.FieldMap.TryGetValue(col.Name, out var field)
             && field.Type == FieldType.Json
-            && !compiled.HasLegacyExpressionIndexOnColumn(Identifiers.FieldColumn(field.Name)))
+            && !compiled.IsCompressionBlockedForColumn(Identifiers.FieldColumn(field.Name)))
         {
             CompactWriteHelpers.BindCompactJsonString(stmt, index, json, allowCompact: true, dictId);
             return;
@@ -399,7 +399,7 @@ public sealed partial class DocumentEngine
                 ref readonly var tv = ref typedValues[i];
                 if (field.Type == FieldType.Json && tv.Kind == TypedSqlValue.KindText)
                 {
-                    CompactWriteHelpers.BindCompactJsonStringNative(pStmt, startIndex + i, tv.TextValue!, !compiled.HasLegacyExpressionIndexOnColumn(Identifiers.FieldColumn(field.Name)), dictId);
+                    CompactWriteHelpers.BindCompactJsonStringNative(pStmt, startIndex + i, tv.TextValue!, !compiled.IsCompressionBlockedForColumn(Identifiers.FieldColumn(field.Name)), dictId);
                 }
                 else { BindTypedValueNative(pStmt, startIndex + i, in tv, rawUtf8); }
             }
@@ -413,7 +413,7 @@ public sealed partial class DocumentEngine
                 var val = colValues is not null ? colValues[i] : prepared.Columns.GetValueOrDefault(field.Name);
                 if (field.Type == FieldType.Json && val is string json)
                 {
-                    CompactWriteHelpers.BindCompactJsonStringNative(pStmt, startIndex + i, json, !compiled.HasLegacyExpressionIndexOnColumn(Identifiers.FieldColumn(field.Name)), dictId);
+                    CompactWriteHelpers.BindCompactJsonStringNative(pStmt, startIndex + i, json, !compiled.IsCompressionBlockedForColumn(Identifiers.FieldColumn(field.Name)), dictId);
                 }
                 else { NativeSqlite.BindValue(pStmt, startIndex + i, val); }
             }
@@ -445,7 +445,7 @@ public sealed partial class DocumentEngine
                 ref readonly var tv = ref typedValues[i];
                 if (field.Type == FieldType.Json && tv.Kind == TypedSqlValue.KindText)
                 {
-                    CompactWriteHelpers.BindCompactJsonString(stmt, startIndex + i, tv.TextValue!, !compiled.HasLegacyExpressionIndexOnColumn(Identifiers.FieldColumn(field.Name)), dictId);
+                    CompactWriteHelpers.BindCompactJsonString(stmt, startIndex + i, tv.TextValue!, !compiled.IsCompressionBlockedForColumn(Identifiers.FieldColumn(field.Name)), dictId);
                 }
                 else { BindTypedValue(stmt, startIndex + i, in tv, rawUtf8); }
             }
@@ -459,7 +459,7 @@ public sealed partial class DocumentEngine
                 var val = colValues is not null ? colValues[i] : prepared.Columns.GetValueOrDefault(field.Name);
                 if (field.Type == FieldType.Json && val is string json)
                 {
-                    CompactWriteHelpers.BindCompactJsonString(stmt, startIndex + i, json, !compiled.HasLegacyExpressionIndexOnColumn(Identifiers.FieldColumn(field.Name)), dictId);
+                    CompactWriteHelpers.BindCompactJsonString(stmt, startIndex + i, json, !compiled.IsCompressionBlockedForColumn(Identifiers.FieldColumn(field.Name)), dictId);
                 }
                 else { SqliteRaw.BindValue(stmt, startIndex + i, val); }
             }

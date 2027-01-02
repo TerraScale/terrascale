@@ -60,6 +60,8 @@ internal sealed partial class AppTraceWorker(
                     LogPruneFailed(logger, failure.Message);
                     break;
             }
+
+            await store.MigrateLegacyRowsAsync(cancellationToken).ConfigureAwait(false);
         }
     }
 

@@ -20,6 +20,7 @@ internal static partial class OpLogApplier
         CollectionHistory history,
         CollectionDefinition def,
         string now,
+        bool compactStorage,
         CancellationToken cancellationToken)
     {
         if (!string.Equals(def.Name, entry.Collection, StringComparison.Ordinal))
@@ -55,7 +56,7 @@ internal static partial class OpLogApplier
             SchemaValidationError err => Invalid(entry, err.Message),
             CollectionDefinition schema => await CompleteSchemaAsync(
                 entry,
-                await DocumentEngine.ApplyCreateCollectionDdlAsync(conn, tx, schema, now, entry.Hlc, entry.OriginNode, cancellationToken).ConfigureAwait(false),
+                await DocumentEngine.ApplyCreateCollectionDdlAsync(conn, tx, schema, now, entry.Hlc, entry.OriginNode, cancellationToken, compactStorage).ConfigureAwait(false),
                 () => RecordAppliedAsync(conn, tx, entry, now, cancellationToken)).ConfigureAwait(false),
         };
     }
@@ -336,6 +337,7 @@ internal static partial class OpLogApplier
         OpLogEntry entry,
         IndexCreatePayload payload,
         string now,
+        bool compactStorage,
         CancellationToken cancellationToken)
     {
         var version = await ReadIndexVersionAsync(conn, tx, entry, payload.Index.Name, cancellationToken).ConfigureAwait(false);
@@ -374,7 +376,7 @@ internal static partial class OpLogApplier
         if (existingIndex is not null)
         {
             var withoutOld = schema with { Indexes = schema.Indexes.Where(i => !string.Equals(i.Name, payload.Index.Name, StringComparison.Ordinal)).ToArray() };
-            var droppedOld = await DocumentEngine.ApplyDropIndexDdlAsync(conn, tx, withoutOld, payload.Index.Name, now, cancellationToken).ConfigureAwait(false);
+            var droppedOld = await DocumentEngine.ApplyDropIndexDdlAsync(conn, tx, withoutOld, payload.Index.Name, now, cancellationToken, compactStorage).ConfigureAwait(false);
             if (droppedOld is not int)
             {
                 return await CompleteAsync(entry, droppedOld, () => RecordAppliedAsync(conn, tx, entry, now, cancellationToken)).ConfigureAwait(false);
@@ -383,7 +385,7 @@ internal static partial class OpLogApplier
 
         return await CompleteSchemaAsync(
             entry,
-            await DocumentEngine.ApplyCreateIndexDdlAsync(conn, tx, updated, payload.Index, now, cancellationToken).ConfigureAwait(false),
+            await DocumentEngine.ApplyCreateIndexDdlAsync(conn, tx, updated, payload.Index, now, cancellationToken, compactStorage).ConfigureAwait(false),
             async () => await CompleteAsync(
                 entry,
                 await UpsertIndexVersionAsync(conn, tx, entry, payload.Index.Name, dropped: false, cancellationToken).ConfigureAwait(false),
@@ -397,6 +399,7 @@ internal static partial class OpLogApplier
         OpLogEntry entry,
         IndexDropPayload payload,
         string now,
+        bool compactStorage,
         CancellationToken cancellationToken)
     {
         var version = await ReadIndexVersionAsync(conn, tx, entry, payload.IndexName, cancellationToken).ConfigureAwait(false);
@@ -417,7 +420,7 @@ internal static partial class OpLogApplier
         }
 
         var updated = schema with { Indexes = remaining };
-        var ddl = await DocumentEngine.ApplyDropIndexDdlAsync(conn, tx, updated, payload.IndexName, now, cancellationToken).ConfigureAwait(false);
+        var ddl = await DocumentEngine.ApplyDropIndexDdlAsync(conn, tx, updated, payload.IndexName, now, cancellationToken, compactStorage).ConfigureAwait(false);
         return await CompleteAsync(
             entry,
             ddl,

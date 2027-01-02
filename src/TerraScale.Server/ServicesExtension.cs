@@ -36,6 +36,7 @@ using TerraScale.Server.Features.Projects.Audit;
 using TerraScale.Server.Features.Projects.Members;
 using TerraScale.Server.Features.Realtime;
 using TerraScale.Server.Features.Replication;
+using TerraScale.Server.Features.StorageMigration;
 using TerraScale.Server.Features.Tenancy;
 using TerraScale.Server.Features.Tiering;
 using TerraScale.Server.Features.Webhooks;
@@ -168,6 +169,8 @@ public static partial class ServicesExtension
                 WalCheckpointWorker.ReadInterval(),
                 sp.GetRequiredService<TimeProvider>(),
                 sp.GetRequiredService<ILogger<WalCheckpointWorker>>()));
+            services.AddSingleton<StorageMigrationWorker>();
+            services.AddHostedService(static sp => sp.GetRequiredService<StorageMigrationWorker>());
             services.AddTerraScaleReplication(config);
             services.AddSingleton<CryptoService>();
             services.AddSingleton<AuthCache>();

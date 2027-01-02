@@ -157,6 +157,7 @@ internal sealed partial class AppAnalyticsStore(
                     }
 
                     await tx.CommitAsync(ct).ConfigureAwait(false);
+                    await EnsureIncrementalAutoVacuumAsync(conn, ct).ConfigureAwait(false);
                     if (removed > 0)
                     {
                         await using var maint = conn.CreateCommand();

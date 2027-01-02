@@ -9,7 +9,7 @@ namespace TerraScale.Engine.Storage;
 
 internal static class OpLogPayload
 {
-    private const int Limit = 16 * 1024 * 1024;
+    private const int Limit = PayloadCodec.MaxDecompressedBytes;
     private const int Header = 8;
     private static ReadOnlySpan<byte> Magic => "TSZ1"u8;
     private static readonly BoundedPool<Compressor> Encoders = new(Math.Clamp(Environment.ProcessorCount, 2, 16), Encoder);
@@ -18,7 +18,23 @@ internal static class OpLogPayload
     public const string Read = "CASE WHEN typeof(payload)='blob' THEN ts_unpack(payload) ELSE payload END";
     public const string ReadAliased = "(CASE WHEN typeof(o.payload)='blob' THEN ts_unpack(o.payload) ELSE o.payload END)";
 
-    private static readonly bool Enabled = Environment.GetEnvironmentVariable("TS_OPLOG_COMPRESSION") == "zstd";
+    private static readonly bool Enabled = ResolveEnabled();
+
+    private static bool ResolveEnabled()
+    {
+        if (!StorageFormatOptions.ResolveCompactStorage(hasPeers: false))
+        {
+            return false;
+        }
+
+        var raw = Environment.GetEnvironmentVariable("TS_OPLOG_COMPRESSION");
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return true;
+        }
+
+        return raw.Trim() is not ("0" or "false" or "FALSE" or "False" or "no" or "off" or "none");
+    }
 
     public static string Insert(string kind, string payload) => Enabled
         ? $"CASE WHEN typeof({payload}) = 'text' AND {kind} IN ('doc_insert','doc_update','doc_upsert') AND length(CAST({payload} AS BLOB)) >= 128 THEN ts_pack({payload}) ELSE {payload} END"

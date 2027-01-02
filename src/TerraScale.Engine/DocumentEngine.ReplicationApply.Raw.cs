@@ -27,9 +27,9 @@ public sealed partial class DocumentEngine
         VALUES (?1, ?2, ?3, ?4, ?5)
         ON CONFLICT(collection, doc_id) DO UPDATE SET hlc = excluded.hlc, origin_node = excluded.origin_node, deleted = excluded.deleted;
         """;
-    private static readonly string RawInsertOpLogSql = $"""
+    private const string RawInsertOpLogSql = """
         INSERT INTO _ts_oplog (op_id, origin_node, hlc, kind, collection, doc_id, payload, created_at, epoch_hlc, epoch_origin)
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, {OpLogPayload.Insert("?4", "?7")}, ?8, ?9, ?10);
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10);
         """;
     private const string RawUpsertWatermarkSql = """
         INSERT INTO _ts_origin_watermarks (origin_node, max_seq, max_hlc, updated_at)
@@ -185,6 +185,8 @@ public sealed partial class DocumentEngine
         if (!SqliteRaw.TryBeginImmediateRaw(db, state, out var beginFailure)) { return beginFailure; }
 
         var committed = false;
+        var compactStorage = CompactStorageEnabled;
+        List<(string Collection, ulong DictId)>? stagedDicts = null;
         var watermarks = new WatermarkAccumulator();
         var staged = new List<(OpLogEntry Entry, long LocalSeq, bool Duplicate)>(entries.Count);
         var appliedAny = false;
@@ -223,8 +225,11 @@ public sealed partial class DocumentEngine
                         return new RawBatchFallback();
                     }
 
+                    var dictId = compactStorage
+                        ? GetOrTrainSingleDictionaryRaw(db, databaseKey, compiled, in prepared, ref stagedDicts, canStage: true)
+                        : 0UL;
                     var plan = OpLogApplier.GetUpsertPlan(compiled);
-                    if (RawUpsertDocument(db, state, compiled, plan, prepared, createdAt, updatedAt, out var rowid) is { } uErr) { return MapRawStepOutcome(uErr); }
+                    if (RawUpsertDocument(db, state, compiled, plan, prepared, createdAt, updatedAt, compactStorage, dictId, out var rowid) is { } uErr) { return MapRawStepOutcome(uErr); }
                     if (compiled.HasSearchableFields && RawSyncFts(db, state, compiled, rowid, docId, prepared) is { } fErr) { return MapRawStepOutcome(fErr); }
                 }
 
@@ -261,12 +266,17 @@ public sealed partial class DocumentEngine
             var commitOutcome = SqliteRaw.CommitRaw(db, state);
             if (commitOutcome is not int) { return MapRawStepOutcome(commitOutcome); }
             committed = true;
+            PublishTrainedDictionaries(db, databaseKey, stagedDicts);
             if (committedCursorSeq > 0) { tally.CommittedPeerCursor = Math.Max(tally.CommittedPeerCursor, committedCursorSeq); }
             if (appliedAny) { BumpDatabaseWriteEpoch(databaseKey); }
         }
         finally
         {
-            if (!committed) { SqliteRaw.RollbackQuietlyRaw(db, state); }
+            if (!committed)
+            {
+                SqliteRaw.RollbackQuietlyRaw(db, state);
+                DiscardStagedDictionaries(db, databaseKey, stagedDicts);
+            }
         }
 
         if (appliedAny && slot.DisplacedUniquesState == 1) { slot.SetDisplacedUniquesState(0); }
@@ -343,7 +353,7 @@ public sealed partial class DocumentEngine
                 }
                 ApplyRemoteOpOutcome outcome = !existingOpIds.Add(entry.OpId)
                     ? new RemoteOpDuplicate(entry.OpId)
-                    : await OpLogApplier.StageNewAsync(conn, tx, catalog, entry, histories, now, nodeId, watermarks, cancellationToken).ConfigureAwait(false);
+                    : await OpLogApplier.StageNewAsync(conn, tx, catalog, entry, histories, now, nodeId, watermarks, cancellationToken, CompactStorageEnabled).ConfigureAwait(false);
                 if (outcome is StorageFailure stepFailure) { return await RollbackCleanAsync(tx, CleanFailureOrFallback(stepFailure)).ConfigureAwait(false); }
                 if (outcome is not (RemoteOpApplied or RemoteOpSuperseded or RemoteOpDuplicate)) { return await RollbackCleanAsync(tx, new CleanBatchFallback()).ConfigureAwait(false); }
                 if (buildsSchema && MovesCollectionEpoch(entry)) { ForgetCollectionEpoch(databaseKey, entry.Collection); }
@@ -515,7 +525,7 @@ public sealed partial class DocumentEngine
 
     private static unsafe SqliteWriteOutcome? RawUpsertDocument(
         sqlite3 db, RawHandleState state, CompiledCollection compiled, CompiledUpsertPlan plan,
-        PreparedDocument prepared, string createdAt, string updatedAt, out long rowid)
+        PreparedDocument prepared, string createdAt, string updatedAt, bool compactStorage, ulong dictId, out long rowid)
     {
         rowid = 0;
         var returningRowid = compiled.HasSearchableFields;
@@ -532,7 +542,7 @@ public sealed partial class DocumentEngine
                 _ = NativeSqlite.BindText(pStmt, 1, prepared.Id);
                 _ = NativeSqlite.BindText(pStmt, 2, createdAt);
                 _ = NativeSqlite.BindText(pStmt, 3, updatedAt);
-                BindPreparedColumnsNative(pStmt, compiled, prepared, rawUtf8, startIndex: 4);
+                BindPreparedColumnsNative(pStmt, compiled, prepared, rawUtf8, startIndex: 4, compactStorage: compactStorage, dictId: dictId);
                 rc = state.HasProgressHandler ? NativeSqlite.Step(pStmt) : NativeSqlite.StepFast(pStmt);
                 if (returningRowid && rc == raw.SQLITE_ROW)
                 {
@@ -546,7 +556,7 @@ public sealed partial class DocumentEngine
             raw.sqlite3_bind_text(stmt, 1, prepared.Id);
             raw.sqlite3_bind_text(stmt, 2, createdAt);
             raw.sqlite3_bind_text(stmt, 3, updatedAt);
-            BindPreparedColumns(stmt, compiled, prepared, startIndex: 4);
+            BindPreparedColumns(stmt, compiled, prepared, startIndex: 4, compactStorage: compactStorage, dictId: dictId);
             rc = raw.sqlite3_step(stmt);
             if (returningRowid && rc == raw.SQLITE_ROW) { rowid = raw.sqlite3_column_int64(stmt, 0); rc = raw.sqlite3_step(stmt); }
         }

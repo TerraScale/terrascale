@@ -73,6 +73,28 @@ internal static class CompactWriteHelpers
         }
     }
 
+    public static object EncodeCompactJsonValue(string json, bool allowCompact, ulong dictId)
+    {
+        if (!allowCompact || json.Length < MinCompactCheckChars)
+        {
+            return json;
+        }
+
+        var maxBytes = Encoding.UTF8.GetMaxByteCount(json.Length);
+        byte[]? rented = null;
+        Span<byte> buf = maxBytes <= 512 ? stackalloc byte[512] : (rented = ArrayPool<byte>.Shared.Rent(maxBytes));
+        try
+        {
+            var len = Encoding.UTF8.GetBytes(json, buf);
+            var utf8 = buf[..len];
+            return PayloadCodec.TryEncodeJson(utf8, dictId, out var encoded) ? encoded : json;
+        }
+        finally
+        {
+            if (rented is not null) { ArrayPool<byte>.Shared.Return(rented); }
+        }
+    }
+
     public static SqliteWriteOutcome? ExecuteFtsDeleteRaw(sqlite3 db, RawHandleState? state, CompiledCollection compiled, long rowid)
     {
         if (SqliteRaw.RentStatement(db, state, compiled.FtsDeletePositionalSql, out var lease) is { } prepErr) { return prepErr; }

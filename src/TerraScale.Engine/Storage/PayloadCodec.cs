@@ -26,7 +26,7 @@ public static partial class PayloadCodec
     private const long MaxRegisteredDictionaryBytes = 64L * 1024 * 1024;
     private const int EvictionTargetDictionaries = MaxRegisteredDictionaries * 9 / 10;
     private const long EvictionTargetDictionaryBytes = MaxRegisteredDictionaryBytes * 9 / 10;
-    private const int MaxDecompressedBytes = 32 * 1024 * 1024;
+    internal const int MaxDecompressedBytes = 32 * 1024 * 1024;
 
     private static ReadOnlySpan<byte> StandaloneMagic => "TSZ1"u8;
     private const byte TagZstdDict = 0x02;

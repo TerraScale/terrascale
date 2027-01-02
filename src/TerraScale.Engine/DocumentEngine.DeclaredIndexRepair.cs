@@ -195,7 +195,7 @@ public sealed partial class DocumentEngine
         var keys = new List<string>(rebuild.Index.Fields.Count);
         foreach (var field in rebuild.Index.Fields)
         {
-            var failed = SchemaCompiler.ResolveFieldExpression(rebuild.Schema, field, "e") switch
+            var failed = SchemaCompiler.ResolveFieldExpression(rebuild.Schema, field, "e", wrapJson: true) switch
             {
                 FieldExpression expression => AddKey(keys, expression.Sql),
                 FieldPathError error => error.Message,

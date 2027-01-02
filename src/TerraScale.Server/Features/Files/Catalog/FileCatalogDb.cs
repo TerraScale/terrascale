@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using Microsoft.Data.Sqlite;
 using SQLitePCL;
+using TerraScale.Server.Features.StorageMigration;
 
 namespace TerraScale.Server.Features.Files.Catalog;
 
@@ -330,6 +331,7 @@ public sealed partial class FileCatalogDb : IDisposable, IAsyncDisposable
     private SqliteConnection? _writeConnection;
     private int _initialized;
     private int _disposed;
+    private bool _autoVacuumChecked;
 
     public FileCatalogDb(ServerConfig serverConfig)
         : this(Path.Combine(serverConfig.DataDirectory, "files.sqlite"))
@@ -491,6 +493,11 @@ public sealed partial class FileCatalogDb : IDisposable, IAsyncDisposable
             }
 
             var conn = await EnsureWriteConnectionLockedAsync(cancellationToken);
+            if (!_autoVacuumChecked)
+            {
+                await EnsureIncrementalAutoVacuumAsync(conn, cancellationToken);
+            }
+
             var shouldTruncate = truncate || ShouldTruncateWal();
             var sql = shouldTruncate
                 ? "PRAGMA wal_checkpoint(TRUNCATE); PRAGMA incremental_vacuum(1000);"
@@ -634,6 +641,19 @@ public sealed partial class FileCatalogDb : IDisposable, IAsyncDisposable
         }
 
         return false;
+    }
+
+    private async ValueTask EnsureIncrementalAutoVacuumAsync(SqliteConnection conn, CancellationToken cancellationToken)
+    {
+        if (await SqliteVacuumGuard.TryConvertOrVacuumAsync(
+            conn,
+            DatabasePath,
+            runEvenIfIncremental: false,
+            restoreTempStoreMemory: true,
+            cancellationToken))
+        {
+            _autoVacuumChecked = true;
+        }
     }
 
     private async ValueTask ResetWriteConnectionLockedAsync()

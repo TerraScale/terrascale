@@ -296,7 +296,11 @@ public sealed partial class DocumentEngine
         PendingAdmission admission,
         CancellationToken cancellationToken)
     {
-        var bootstrapSql = admission.Fresh ? $"{SqliteAdapter.NewDatabasePragma}\n{DatabaseBootstrapSql}" : DatabaseBootstrapSql;
+        var bootstrapSql = admission.Fresh
+            ? CompactStorageEnabled
+                ? $"{SqliteAdapter.NewDatabasePragma}\n{DatabaseBootstrapSql}\n{StorageMigrationMetaTableSql}\nINSERT INTO _ts_meta (key, value) VALUES ('{StorageFormatVersionMetaKey}', '{CurrentStorageFormatVersion}') ON CONFLICT(key) DO UPDATE SET value = excluded.value;"
+                : $"{SqliteAdapter.NewDatabasePragma}\n{DatabaseBootstrapSql}"
+            : DatabaseBootstrapSql;
         var boot = await SqliteAdapter.ExecuteAsync(conn, transaction: null, bootstrapSql, [], cancellationToken).ConfigureAwait(false);
         return boot switch
         {
@@ -733,7 +737,7 @@ public sealed partial class DocumentEngine
             tx,
             $"SELECT {selectCols} FROM {table} t0 WHERE t0.id = @id LIMIT 1;",
             [("@id", id)],
-            reader => DocumentCodec.ReadRow(schema, reader),
+            reader => DocumentCodec.ReadRow(schema, reader, SqliteRaw.GetHandle(conn)),
             cancellationToken).ConfigureAwait(false);
 
         return query switch
@@ -773,6 +777,7 @@ public sealed partial class DocumentEngine
     private static void DeleteDatabaseFileSet(string path)
     {
         SchemaCatalogCache.Evict(path);
+        QueueStore.InvalidateDatabaseDicts(path);
         SqliteAdapter.ClearPool(path);
         DeleteFileIfExists(path);
         DeleteFileIfExists($"{path}-wal");

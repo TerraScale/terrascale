@@ -31,6 +31,7 @@ internal sealed partial class CompiledCollection
     private readonly int[]? _utf8FieldBuckets;
     private readonly int _utf8FieldBucketMask;
     private readonly HashSet<string>? _legacyJsonExpressionColumns;
+    private readonly HashSet<string>? _uniqueJsonColumns;
 
     public CollectionDefinition Schema { get; }
     internal byte[] NameUtf8 { get; }
@@ -166,6 +167,7 @@ internal sealed partial class CompiledCollection
         HasSearchableFields = HasFtsTable && CanSearch;
         HasCreatedAtIndex = storage.HasCreatedAtIndex;
         _legacyJsonExpressionColumns = storage.LegacyJsonExpressionColumns;
+        _uniqueJsonColumns = CollectUniqueJsonColumns(schema);
         HasRealFields = ContainsRealField(schema.Fields);
         HasUniqueGroups = OpLogApplier.HasUniqueGroups(schema);
         HasRefFields = ContainsRefField(schema.Fields);
@@ -195,20 +197,63 @@ internal sealed partial class CompiledCollection
         ExportHasExtraColumn = schema.Mode == CollectionMode.Hybrid;
     }
 
-    public bool HasLegacyExpressionIndexOnColumn(string sqlColumnName)
+    public bool HasLegacyExpressionIndexOnColumn(string sqlColumnName) =>
+        ContainsColumn(_legacyJsonExpressionColumns, sqlColumnName);
+
+    public bool IsCompressionBlockedForColumn(string sqlColumnName) =>
+        ContainsColumn(_legacyJsonExpressionColumns, sqlColumnName)
+        || ContainsColumn(_uniqueJsonColumns, sqlColumnName);
+
+    private static bool ContainsColumn(HashSet<string>? columns, string sqlColumnName)
     {
-        if (_legacyJsonExpressionColumns is null || _legacyJsonExpressionColumns.Count == 0)
+        if (columns is null || columns.Count == 0)
         {
             return false;
         }
 
-        if (_legacyJsonExpressionColumns.Contains(sqlColumnName))
+        if (columns.Contains(sqlColumnName))
         {
             return true;
         }
 
         return sqlColumnName.Length >= 2 && sqlColumnName[0] == '"' && sqlColumnName[^1] == '"'
-            && _legacyJsonExpressionColumns.Contains(sqlColumnName[1..^1]);
+            && columns.Contains(sqlColumnName[1..^1]);
+    }
+
+    private static HashSet<string>? CollectUniqueJsonColumns(CollectionDefinition schema)
+    {
+        if (schema.Mode == CollectionMode.Schemaless || schema.Fields.Count == 0)
+        {
+            return null;
+        }
+
+        HashSet<string>? uniqueIndexFields = null;
+        for (var i = 0; i < schema.Indexes.Count; i++)
+        {
+            var idx = schema.Indexes[i];
+            if (!idx.Unique) { continue; }
+            for (var j = 0; j < idx.Fields.Count; j++)
+            {
+                var fieldName = idx.Fields[j];
+                if (!fieldName.Contains('.', StringComparison.Ordinal))
+                {
+                    (uniqueIndexFields ??= new HashSet<string>(StringComparer.Ordinal)).Add(fieldName);
+                }
+            }
+        }
+
+        HashSet<string>? blocked = null;
+        for (var i = 0; i < schema.Fields.Count; i++)
+        {
+            var field = schema.Fields[i];
+            if (field.Type != FieldType.Json) { continue; }
+            if (field.Unique || (uniqueIndexFields is not null && uniqueIndexFields.Contains(field.Name)))
+            {
+                (blocked ??= new HashSet<string>(StringComparer.Ordinal)).Add(Identifiers.FieldColumn(field.Name));
+            }
+        }
+
+        return blocked;
     }
 
     internal bool TryGetFieldIndexUtf8(ReadOnlySpan<byte> nameUtf8, out int index)

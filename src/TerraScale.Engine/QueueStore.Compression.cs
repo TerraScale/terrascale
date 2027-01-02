@@ -18,6 +18,14 @@ internal readonly partial struct QueueStore
 
     private static readonly ConcurrentDictionary<string, QueueDictState> DbDictStates = new(StringComparer.Ordinal);
 
+    internal static void InvalidateDatabaseDicts(string dbPath)
+    {
+        if (DbDictStates.TryRemove(Path.GetFullPath(dbPath), out var old))
+        {
+            old.MarkInvalidated();
+        }
+    }
+
     private readonly record struct PendingQueueDict(string DictKey, ulong DictId, bool CreatedTable);
 
     private sealed partial class HandleState
@@ -33,9 +41,14 @@ internal readonly partial struct QueueStore
         private readonly Lock _lock = new();
         private bool _loaded;
         private bool _tableExists;
+        private volatile bool _invalidated;
         private readonly ConcurrentDictionary<string, ulong> _queueDicts = new(StringComparer.Ordinal);
         private readonly Dictionary<string, List<byte[]>> _samples = new(StringComparer.Ordinal);
         private readonly HashSet<string> _attempted = new(StringComparer.Ordinal);
+
+        public bool IsInvalidated => _invalidated;
+
+        public void MarkInvalidated() => _invalidated = true;
 
         public void EnsureLoadedRaw(sqlite3 db, bool forceTableCheck)
         {
@@ -47,14 +60,9 @@ internal readonly partial struct QueueStore
             lock (_lock)
             {
                 var hasTable = HasDictsTableRaw(db);
-                if (_loaded && hasTable == _tableExists)
-                {
-                    return;
-                }
-
                 if (!hasTable)
                 {
-                    if (_tableExists)
+                    if (_tableExists || forceTableCheck)
                     {
                         _queueDicts.Clear();
                         _samples.Clear();
@@ -64,6 +72,16 @@ internal readonly partial struct QueueStore
 
                     Volatile.Write(ref _loaded, true);
                     return;
+                }
+
+                if (_loaded && !forceTableCheck && _tableExists)
+                {
+                    return;
+                }
+
+                if (forceTableCheck)
+                {
+                    _queueDicts.Clear();
                 }
 
                 LoadAllFromDbLocked(db);
@@ -275,7 +293,7 @@ internal readonly partial struct QueueStore
 
     private QueueDictState ResolveDictState()
     {
-        if (_handleState.DictState is { } cached)
+        if (_handleState.DictState is { IsInvalidated: false } cached)
         {
             return cached;
         }

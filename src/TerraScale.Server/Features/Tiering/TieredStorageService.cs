@@ -5,6 +5,7 @@ using TerraScale.Engine.Replication;
 using TerraScale.Engine.Storage;
 using TerraScale.Server.Features.Backups;
 using TerraScale.Server.Features.Replication;
+using TerraScale.Server.Features.StorageMigration;
 using TerraScale.Server.Infrastructure;
 using TerraScale.Storage;
 
@@ -37,37 +38,20 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
     private readonly LiveDatabasePin _livePins;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<TieredStorageService> _logger;
+    private readonly StorageMigrationWorker? _storageMigration;
     private Action<string>? _evictedListener;
     private Func<string, CancellationToken, ValueTask<PeerConfirmationOutcome>>? _peerCatchUpChecker;
 
     public TieredStorageService(
-        TieredStorageConfig config,
-        ServerConfig serverConfig,
-        ObjectStoreClient s3,
-        SnapshotStreamCodec codec,
-        DocumentEngine engine,
-        TieredStorageStore store,
-        PrefixPurgeStore purges,
-        BackupStore backups,
-        PlatformEventBus bus,
-        LiveDatabasePin livePins,
-        TimeProvider timeProvider,
-        ILogger<TieredStorageService> logger)
+        TieredStorageConfig config, ServerConfig serverConfig, ObjectStoreClient s3, SnapshotStreamCodec codec,
+        DocumentEngine engine, TieredStorageStore store, PrefixPurgeStore purges, BackupStore backups,
+        PlatformEventBus bus, LiveDatabasePin livePins, TimeProvider timeProvider, ILogger<TieredStorageService> logger,
+        StorageMigrationWorker? storageMigration = null)
     {
         ArgumentNullException.ThrowIfNull(livePins);
-        _config = config;
-        _serverConfig = serverConfig;
-        _metadata = new SnapshotMetadataCache(serverConfig.DataDirectory);
-        _s3 = s3;
-        _codec = codec;
-        _engine = engine;
-        _store = store;
-        _purges = purges;
-        _backups = backups;
-        _bus = bus;
-        _livePins = livePins;
-        _timeProvider = timeProvider;
-        _logger = logger;
+        _config = config; _serverConfig = serverConfig; _metadata = new SnapshotMetadataCache(serverConfig.DataDirectory);
+        _s3 = s3; _codec = codec; _engine = engine; _store = store; _purges = purges; _backups = backups;
+        _bus = bus; _livePins = livePins; _timeProvider = timeProvider; _logger = logger; _storageMigration = storageMigration;
     }
 
     public TieredStorageConfig Config => _config;
@@ -764,8 +748,11 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
         }
     }
 
-    public ValueTask MarkHydratedHotAsync(string databaseKey, CancellationToken cancellationToken) =>
-        MarkHotLoggedAsync(databaseKey, cancellationToken);
+    public async ValueTask MarkHydratedHotAsync(string databaseKey, CancellationToken cancellationToken)
+    {
+        await MarkHotLoggedAsync(databaseKey, cancellationToken);
+        _storageMigration?.Enqueue(databaseKey);
+    }
 
     internal static TieredManifest? ParseManifest(string databaseKey, byte[] bytes)
     {

@@ -162,6 +162,8 @@ internal sealed partial class AppErrorWorker(
                     LogPruneFailed(logger, failure.Message);
                     break;
             }
+
+            await localStore.MigrateLegacyRowsAsync(cancellationToken).ConfigureAwait(false);
         }
 
         if (now >= _nextAlertAt)
