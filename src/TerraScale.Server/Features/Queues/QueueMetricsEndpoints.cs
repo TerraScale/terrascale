@@ -16,8 +16,10 @@ public readonly union ProjectQueuesResult(
     ApiForbidden,
     ApiNotFound,
     ApiConflict,
+    ApiUnprocessableEntity,
     ApiServiceUnavailable,
-    ApiInternalError);
+    ApiInternalError,
+    ApiGatewayTimeout);
 
 public readonly union ProjectQueueMetricsResult(
     ProjectQueueMetricsResponse,
@@ -26,8 +28,10 @@ public readonly union ProjectQueueMetricsResult(
     ApiForbidden,
     ApiNotFound,
     ApiConflict,
+    ApiUnprocessableEntity,
     ApiServiceUnavailable,
-    ApiInternalError);
+    ApiInternalError,
+    ApiGatewayTimeout);
 
 public readonly union QueueMetricsResult(
     QueueMetricsResponse,
@@ -36,8 +40,10 @@ public readonly union QueueMetricsResult(
     ApiForbidden,
     ApiNotFound,
     ApiConflict,
+    ApiUnprocessableEntity,
     ApiServiceUnavailable,
-    ApiInternalError);
+    ApiInternalError,
+    ApiGatewayTimeout);
 
 public readonly union QueueErrorsResult(
     QueueErrorsResponse,
@@ -46,8 +52,10 @@ public readonly union QueueErrorsResult(
     ApiForbidden,
     ApiNotFound,
     ApiConflict,
+    ApiUnprocessableEntity,
     ApiServiceUnavailable,
-    ApiInternalError);
+    ApiInternalError,
+    ApiGatewayTimeout);
 
 public sealed record ProjectQueuesRequest(
     [property: Description("Queues per page as an integer, 1-100 (default 50).")] string? Limit = null,
@@ -135,8 +143,10 @@ public sealed partial class GetProjectQueuesEndpoint(RequestAuth auth, ILogger<G
         ApiForbidden forbidden => forbidden,
         ApiNotFound notFound => notFound,
         ApiConflict conflict => conflict,
+        ApiUnprocessableEntity unprocessable => unprocessable,
         ApiServiceUnavailable unavailable => unavailable,
         ApiInternalError internalError => internalError,
+        ApiGatewayTimeout timeout => timeout,
     };
 }
 
@@ -196,8 +206,10 @@ public sealed partial class GetProjectQueueMetricsEndpoint(RequestAuth auth, ILo
         ApiForbidden forbidden => forbidden,
         ApiNotFound notFound => notFound,
         ApiConflict conflict => conflict,
+        ApiUnprocessableEntity unprocessable => unprocessable,
         ApiServiceUnavailable unavailable => unavailable,
         ApiInternalError internalError => internalError,
+        ApiGatewayTimeout timeout => timeout,
     };
 }
 
@@ -261,8 +273,10 @@ public sealed partial class GetQueueMetricsEndpoint(DatabaseAccess dbAccess, ILo
         ApiForbidden forbidden => forbidden,
         ApiNotFound notFound => notFound,
         ApiConflict conflict => conflict,
+        ApiUnprocessableEntity unprocessable => unprocessable,
         ApiServiceUnavailable unavailable => unavailable,
         ApiInternalError internalError => internalError,
+        ApiGatewayTimeout timeout => timeout,
     };
 }
 
@@ -309,8 +323,11 @@ public sealed partial class GetQueueErrorsEndpoint(DatabaseAccess dbAccess, Tena
 
         if (outcome is StorageFailure storage)
         {
-            QueueMetricsEndpointSupport.LogStorageFailure(logger, storage.Detail);
-            return new ApiInternalError("Queue storage is unavailable.", "storage_error");
+            if (storage.Kind is StorageFault)
+            {
+                QueueMetricsEndpointSupport.LogStorageFailure(logger, storage.Detail);
+            }
+            return ToResult(QueueEndpointSupport.MapStorageFailure(storage));
         }
 
         if (outcome is not QueueMessagesPage page)
@@ -363,8 +380,10 @@ public sealed partial class GetQueueErrorsEndpoint(DatabaseAccess dbAccess, Tena
         ApiForbidden forbidden => forbidden,
         ApiNotFound notFound => notFound,
         ApiConflict conflict => conflict,
+        ApiUnprocessableEntity unprocessable => unprocessable,
         ApiServiceUnavailable unavailable => unavailable,
         ApiInternalError internalError => internalError,
+        ApiGatewayTimeout timeout => timeout,
     };
 
     private sealed class ErrorAccumulator(int count, DateTimeOffset firstSeenAt, DateTimeOffset lastSeenAt, string exampleMessageId, string? exampleError)

@@ -1,5 +1,8 @@
 using TerraScale.Engine;
 using TerraScale.Engine.Replication;
+using TerraScale.Server.Features.Databases;
+using TerraScale.Server.Features.Tiering;
+using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Replication;
 
@@ -8,6 +11,7 @@ public sealed partial class OpLogCompactionWorker(
     ReplicationCoordinator coordinator,
     ReplicationConfig replicationConfig,
     PeerDiscovery discovery,
+    SystemStore systemStore,
     OpLogCompactionConfig config,
     OpLogCompactionReport report,
     CascadeSplitReport splits,
@@ -25,6 +29,8 @@ public sealed partial class OpLogCompactionWorker(
     private static readonly TimeSpan MinSleep = TimeSpan.FromSeconds(1);
 
     private static readonly TimeSpan PeerHeldRecheck = TimeSpan.FromMinutes(15);
+
+    private static readonly TimeSpan SilentPeerLimit = TimeSpan.FromSeconds(60);
 
     private readonly Lock _lock = new();
     private readonly Dictionary<string, DateTimeOffset> _due = new(StringComparer.Ordinal);
@@ -209,12 +215,8 @@ public sealed partial class OpLogCompactionWorker(
         var now = timeProvider.GetUtcNow();
         var scan = ReadScan(databaseKey, now);
         var peers = discovery.GetPeers();
-        var names = new string[peers.Count];
-        for (var i = 0; i < peers.Count; i++)
-        {
-            names[i] = peers[i].Node;
-        }
-
+        var replicaPeers = await ResolveReplicaPeersAsync(databaseKey, peers, cancellationToken);
+        var names = replicaPeers ?? PeerNames(peers);
         var advances = HoldAdvancesOf(databaseKey);
         var resolution = coordinator.OpLogHolds.Resolve(databaseKey, names, scan.RestoreEpoch, config.PeerHoldBound);
         var scanned = now - scan.LastFullScan >= config.FullRescanEvery ? 0 : scan.ScannedThrough;
@@ -222,12 +224,12 @@ public sealed partial class OpLogCompactionWorker(
         var maxBatches = standalone ? Math.Max(config.MaxBatches, 200) : config.MaxBatches;
         var plan = new OpLogCompactionPlan(scan.RestoreEpoch, resolution.Holds, now - config.Retention, now - config.DeletedRetention, scanned, config.BatchSize, maxBatches, config.BatchPause)
         {
-            SettledHorizon = ResolveSettledHorizon(names, resolution),
+            SettledHorizon = ResolveSettledHorizon(replicaPeers, peers.Count, resolution),
             CompactLiveWrites = standalone,
             Standalone = standalone,
         };
         var outcome = await engine.CompactOpLogAsync(databaseKey, plan, cancellationToken);
-        await PruneStalePeerCursorsAsync(databaseKey, now, cancellationToken);
+        await PruneStalePeerCursorsAsync(databaseKey, peers, now, cancellationToken);
         await CountSplitsOnceAsync(databaseKey, cancellationToken);
         _ = outcome switch
         {
@@ -238,14 +240,69 @@ public sealed partial class OpLogCompactionWorker(
         };
     }
 
-    private long ResolveSettledHorizon(IReadOnlyList<string> names, OpLogHoldResolution resolution)
+    private async ValueTask<string[]?> ResolveReplicaPeersAsync(string databaseKey, IReadOnlyList<PeerDescriptor> peers, CancellationToken cancellationToken)
     {
-        if (!coordinator.HearsEveryPeer() || resolution.Stale.Count > 0 || coordinator.GetTrackedPeerNodes() is not { } tracked)
+        if (PlatformReplication.IsStore(databaseKey))
+        {
+            return PlatformReplication.IsReplicatedStore(databaseKey) ? PeerNames(peers) : null;
+        }
+
+        if (!TieredStorageService.TryParseDatabaseKey(databaseKey, out var projectId, out var databaseName))
+        {
+            return null;
+        }
+
+        var lookup = await systemStore.GetDatabaseByNameAsync(projectId, databaseName, cancellationToken);
+        return lookup switch
+        {
+            DatabaseInfo info => FilterPeerNamesByRegions(peers, info.Regions),
+            SystemNotFound => null,
+            SystemStorageError => null,
+        };
+    }
+
+    private static string[] PeerNames(IReadOnlyList<PeerDescriptor> peers)
+    {
+        var names = new string[peers.Count];
+        for (var i = 0; i < peers.Count; i++)
+        {
+            names[i] = peers[i].Node;
+        }
+
+        return names;
+    }
+
+    private static string[] FilterPeerNamesByRegions(IReadOnlyList<PeerDescriptor> peers, IReadOnlyList<string>? regions)
+    {
+        if (regions is null || regions.Count == 0 || peers.Count == 0)
+        {
+            return PeerNames(peers);
+        }
+
+        var matched = new List<string>(peers.Count);
+        for (var i = 0; i < peers.Count; i++)
+        {
+            if (DatabaseRegions.AllowsRegion(regions, peers[i].Region))
+            {
+                matched.Add(peers[i].Node);
+            }
+        }
+
+        return matched.Count == 0 ? [] : [.. matched];
+    }
+
+    private long ResolveSettledHorizon(string[]? replicaPeers, int configuredPeerCount, OpLogHoldResolution resolution)
+    {
+        if (replicaPeers is null || resolution.Stale.Count > 0 || (discovery.IsConfigured && configuredPeerCount == 0))
         {
             return 0;
         }
 
-        tracked.UnionWith(names);
+        if (replicaPeers.Length == 0)
+        {
+            return long.MaxValue;
+        }
+
         var holds = new Dictionary<string, long>(resolution.Holds.Count, StringComparer.Ordinal);
         for (var i = 0; i < resolution.Holds.Count; i++)
         {
@@ -253,9 +310,10 @@ public sealed partial class OpLogCompactionWorker(
         }
 
         var settled = long.MaxValue;
-        foreach (var peer in tracked)
+        for (var i = 0; i < replicaPeers.Length; i++)
         {
-            if (!holds.TryGetValue(peer, out var seq) || seq <= 0)
+            var peer = replicaPeers[i];
+            if (discovery.IsSilentFor(peer, SilentPeerLimit) || !holds.TryGetValue(peer, out var seq) || seq <= 0)
             {
                 return 0;
             }
@@ -269,17 +327,23 @@ public sealed partial class OpLogCompactionWorker(
         return settled;
     }
 
-    private async ValueTask PruneStalePeerCursorsAsync(string databaseKey, DateTimeOffset now, CancellationToken cancellationToken)
+    private async ValueTask PruneStalePeerCursorsAsync(string databaseKey, IReadOnlyList<PeerDescriptor> peers, DateTimeOffset now, CancellationToken cancellationToken)
     {
-        if (coordinator.GetTrackedPeerNodes() is not { } tracked)
+        if (discovery.IsConfigured && peers.Count == 0)
         {
             return;
+        }
+
+        var activePeers = new HashSet<string>(peers.Count + 1, StringComparer.Ordinal) { replicationConfig.NodeId };
+        for (var i = 0; i < peers.Count; i++)
+        {
+            activePeers.Add(peers[i].Node);
         }
 
         var retention = config.PeerHoldBound > DocumentEngine.SettledOpRetention
             ? config.PeerHoldBound
             : DocumentEngine.SettledOpRetention;
-        var outcome = await engine.PruneStalePeerCursorsAsync(databaseKey, tracked, now - retention, cancellationToken);
+        var outcome = await engine.PruneStalePeerCursorsAsync(databaseKey, activePeers, now - retention, cancellationToken);
         if (outcome is StorageFailure failure && ShouldWarn($"cursors:{databaseKey}", now))
         {
             LogPassFailed(logger, databaseKey, failure.Detail);
@@ -578,7 +642,7 @@ public sealed partial class OpLogCompactionWorker(
         }
     }
 
-    [LoggerMessage(EventId = 7170, Level = LogLevel.Information, Message = "Op-log compaction removed {Removed} superseded ops from {Databases} databases in {Passes} passes; most from {DatabaseKey} ({DatabaseRemoved} removed, {Rows} rows left, horizon seq {Horizon} held by {HeldBy}); longest write-gate hold {GateHoldMs} ms")]
+    [LoggerMessage(EventId = 7170, Level = LogLevel.Information, Message = "Op-log compaction removed {Removed} ops from {Databases} databases in {Passes} passes; most from {DatabaseKey} ({DatabaseRemoved} removed, {Rows} rows left, horizon seq {Horizon} held by {HeldBy}); longest write-gate hold {GateHoldMs} ms")]
     private static partial void LogCompacted(ILogger logger, long removed, int databases, int passes, string databaseKey, long databaseRemoved, long rows, long horizon, string heldBy, long gateHoldMs);
 
     [LoggerMessage(EventId = 7171, Level = LogLevel.Information, Message = "Op-log compaction started: retention {RetentionSeconds} s, peer hold bound {BoundSeconds} s, interval {IntervalSeconds} s, batch {BatchSize} ops")]

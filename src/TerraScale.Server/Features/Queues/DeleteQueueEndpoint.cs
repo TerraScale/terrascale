@@ -11,8 +11,10 @@ public readonly union DeleteQueueResult(
     ApiForbidden,
     ApiNotFound,
     ApiConflict,
+    ApiUnprocessableEntity,
     ApiServiceUnavailable,
-    ApiInternalError);
+    ApiInternalError,
+    ApiGatewayTimeout);
 
 public sealed class DeleteQueueEndpoint(DatabaseAccess dbAccess, TenantDatabaseActivation activation, QueueService queues)
     : EndpointWithoutRequest<DeleteQueueResult>
@@ -70,7 +72,9 @@ public sealed class DeleteQueueEndpoint(DatabaseAccess dbAccess, TenantDatabaseA
         ApiForbidden forbidden => forbidden,
         ApiNotFound notFound => notFound,
         ApiConflict conflict => conflict,
+        ApiUnprocessableEntity unprocessable => unprocessable,
         ApiServiceUnavailable unavailable => unavailable,
         ApiInternalError internalError => internalError,
+        ApiGatewayTimeout timeout => timeout,
     };
 }

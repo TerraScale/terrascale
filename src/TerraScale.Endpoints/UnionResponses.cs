@@ -54,9 +54,11 @@ public sealed class EndpointResponseRegistry
             .Map<ApiConflict>()
             .Map<ApiPayloadTooLarge>()
             .Map<ApiUnsupportedMediaType>()
+            .Map<ApiUnprocessableEntity>()
             .Map<ApiRateLimited>()
             .Map<ApiServiceUnavailable>()
             .Map<ApiInternalError>()
+            .Map<ApiGatewayTimeout>()
             .MapGeneric(typeof(ApiCreated<>), static (closed, addProduces) =>
                 addProduces(closed.GetGenericArguments()[0], StatusCodes.Status201Created, "application/json"));
 

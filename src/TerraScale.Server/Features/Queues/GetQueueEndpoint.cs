@@ -11,8 +11,10 @@ public readonly union GetQueueResult(
     ApiForbidden,
     ApiNotFound,
     ApiConflict,
+    ApiUnprocessableEntity,
     ApiServiceUnavailable,
-    ApiInternalError);
+    ApiInternalError,
+    ApiGatewayTimeout);
 
 public sealed class GetQueueEndpoint(DatabaseAccess dbAccess, TenantReadView reads, QueueService queues)
     : EndpointWithoutRequest<GetQueueResult>
@@ -70,7 +72,9 @@ public sealed class GetQueueEndpoint(DatabaseAccess dbAccess, TenantReadView rea
         ApiForbidden forbidden => forbidden,
         ApiNotFound notFound => notFound,
         ApiConflict conflict => conflict,
+        ApiUnprocessableEntity unprocessable => unprocessable,
         ApiServiceUnavailable unavailable => unavailable,
         ApiInternalError internalError => internalError,
+        ApiGatewayTimeout timeout => timeout,
     };
 }

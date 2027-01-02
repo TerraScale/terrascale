@@ -162,7 +162,16 @@ internal static class QueueEndpointSupport
             StorageNodeRetiring => new ApiServiceUnavailable(DocumentEngine.LocalWritesSealedDetail, StorageFailureResult.NodeRetiringCode),
             StorageStrongUnavailable => new ApiServiceUnavailable(DocumentEngine.StrongUnavailableDetail, Consistency.StrongAuthority.UnavailableCode),
             StorageStrongUndecided => new ApiServiceUnavailable(DocumentEngine.StrongUndecidedDetail, Consistency.StrongAuthority.UndecidedCode),
-            StorageTimedOut or StorageWriteTimedOut or StorageTransactionTimedOut or StorageFault => new ApiInternalError("A storage error occurred. Retry the request.", "storage_error"),
+            StorageTimedOut timedOut => new ApiGatewayTimeout(
+                $"The request exceeded its {(long)timedOut.Budget.TotalMilliseconds} ms time budget and was stopped; nothing was written. The same request will time out again: narrow the filter, lower the limit or the includes, or index the filtered and sorted fields.",
+                StorageFailureResult.QueryTimeoutCode),
+            StorageWriteTimedOut timedOut => new ApiGatewayTimeout(
+                $"The write did not finish within its {(long)timedOut.Budget.TotalMilliseconds} ms write budget and was rolled back; nothing was applied. The batch is too large to apply in one transaction: split it into smaller batches with fewer or smaller documents.",
+                StorageFailureResult.WriteTimeoutCode),
+            StorageTransactionTimedOut timedOut => new ApiUnprocessableEntity(
+                $"The transaction needed more than its {(long)timedOut.Budget.TotalMilliseconds} ms of writer time and was rolled back; nothing was applied. The same request will run out of time again: split it into smaller transactions or remove the slow operations.",
+                StorageFailureResult.TransactionTimeoutCode),
+            StorageFault => new ApiInternalError("A storage error occurred. Retry the request.", "storage_error"),
         };
 
     public static ApiServiceUnavailable OwnerUnavailable() =>
@@ -274,7 +283,9 @@ public readonly union QueueApiError(
     ApiForbidden,
     ApiNotFound,
     ApiConflict,
+    ApiUnprocessableEntity,
     ApiServiceUnavailable,
-    ApiInternalError);
+    ApiInternalError,
+    ApiGatewayTimeout);
 
 internal readonly record struct QueueUnionAccess(AuthorizedDatabase? Database, QueueApiError? Error);

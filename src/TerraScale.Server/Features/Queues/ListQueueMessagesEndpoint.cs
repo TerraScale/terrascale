@@ -12,8 +12,10 @@ public readonly union ListQueueMessagesResult(
     ApiForbidden,
     ApiNotFound,
     ApiConflict,
+    ApiUnprocessableEntity,
     ApiServiceUnavailable,
-    ApiInternalError);
+    ApiInternalError,
+    ApiGatewayTimeout);
 
 public sealed record ListQueueMessagesRequest(
     [property: Description("Message state to browse: ready, delayed, in_flight or dead (default ready).")] string? State = null,
@@ -90,7 +92,9 @@ public sealed class ListQueueMessagesEndpoint(DatabaseAccess dbAccess, TenantRea
         ApiForbidden forbidden => forbidden,
         ApiNotFound notFound => notFound,
         ApiConflict conflict => conflict,
+        ApiUnprocessableEntity unprocessable => unprocessable,
         ApiServiceUnavailable unavailable => unavailable,
         ApiInternalError internalError => internalError,
+        ApiGatewayTimeout timeout => timeout,
     };
 }

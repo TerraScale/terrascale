@@ -12,8 +12,10 @@ public readonly union ListQueuesResult(
     ApiForbidden,
     ApiNotFound,
     ApiConflict,
+    ApiUnprocessableEntity,
     ApiServiceUnavailable,
-    ApiInternalError);
+    ApiInternalError,
+    ApiGatewayTimeout);
 
 public sealed record ListQueuesRequest(
     [property: Description("Queues per page as an integer, 1-100 (default 100).")] string? Limit = null,
@@ -82,7 +84,9 @@ public sealed class ListQueuesEndpoint(DatabaseAccess dbAccess, TenantReadView r
         ApiForbidden forbidden => forbidden,
         ApiNotFound notFound => notFound,
         ApiConflict conflict => conflict,
+        ApiUnprocessableEntity unprocessable => unprocessable,
         ApiServiceUnavailable unavailable => unavailable,
         ApiInternalError internalError => internalError,
+        ApiGatewayTimeout timeout => timeout,
     };
 }

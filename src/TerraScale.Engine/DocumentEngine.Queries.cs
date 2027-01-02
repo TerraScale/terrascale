@@ -780,20 +780,20 @@ public sealed partial class DocumentEngine
         var nextCursor = paged.LastKeys is not null ? QueryCompiler.EncodeCursor(plan.Keys, paged.LastKeys) : null;
         if (request.Include is { Count: > 0 } includes && paged.Docs.Count > 0)
         {
-            var hydrated = await HydrateIncludesAsync(scope, plan.Schema, paged.Docs, includes, schemas, cancellationToken, catalog).ConfigureAwait(false);
-            return hydrated switch
+            return await HydrateIncludesAsync(scope, plan.Schema, paged.Docs, includes, schemas, cancellationToken, catalog).ConfigureAwait(false) switch
             {
                 IReadOnlyList<StoredDocument> expanded => new QueryResponse(alreadyProjected ? expanded : ProjectSelect(expanded, request.Select, includes), total, request.Limit, request.Offset, nextCursor),
                 EngineValidationFailure v => v,
                 StorageFailure f => f,
             };
         }
-
         var items = alreadyProjected ? paged.Docs : ProjectSelect(paged.Docs, request.Select, request.Include);
         return new QueryResponse(items, total, request.Limit, request.Offset, nextCursor);
     }
 
     private static StorageFailure EnrichQueryTimeout(StorageFailure failure, string collection, QueryRequest req, string path, long started) => failure.Kind is StorageTimedOut t ? QueryTimedOut(t.Budget, collection, req, path, started) : failure;
-    private static StorageFailure QueryTimedOut(TimeSpan budget, string collection, QueryRequest req, string path, long started) => new($"The operation exceeded its {(long)budget.TotalMilliseconds} ms time budget and was stopped (collection={collection}, path={path}, elapsedMs={(long)System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds}, where={(req.Where is null ? "none" : $"{req.Where.Op}:{CountFilterNodes(req.Where)}")}, sort={(req.Sort is not { Count: > 0 } ? "default" : string.Join(',', req.Sort.Take(3).Select(static s => $"{s?.Field}:{(s?.Direction == SortDirection.Desc ? "desc" : "asc")}")))}, limit={req.Limit}, offset={req.Offset}, cursor={req.Cursor is not null}, includeTotal={req.IncludeTotal}, select={req.Select?.Count ?? 0}, include={req.Include?.Count ?? 0}).", new StorageTimedOut(budget));
+    private static StorageFailure QueryTimedOut(TimeSpan budget, string collection, QueryRequest req, string path, long started) => new($"The operation exceeded its {(long)budget.TotalMilliseconds} ms time budget and was stopped (collection={collection}, path={path}, elapsedMs={(long)System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds}, where={(req.Where is null ? "none" : $"{req.Where.Op}:{CountFilterNodes(req.Where)}")}, fields={FormatFilterFields(req.Where)}{(req.Where is { Op: FilterOperator.In or FilterOperator.NotIn, Value: { ValueKind: System.Text.Json.JsonValueKind.Array } arr } ? $", in={arr.GetArrayLength()}" : string.Empty)}, sort={(req.Sort is not { Count: > 0 } ? "default" : string.Join(',', req.Sort.Take(3).Select(static s => $"{s?.Field}:{(s?.Direction == SortDirection.Desc ? "desc" : "asc")}")))}, limit={req.Limit}, offset={req.Offset}, cursor={req.Cursor is not null}, includeTotal={req.IncludeTotal}, select={req.Select?.Count ?? 0}, include={req.Include?.Count ?? 0}).", new StorageTimedOut(budget));
     private static int CountFilterNodes(FilterNode? node, int depth = 0) { if (node is null || depth > 16) { return 0; } var n = 1; if (node.Children is { } c) { for (var i = 0; i < c.Count; i++) { n += CountFilterNodes(c[i], depth + 1); } } if (node.RelationFilter is { } r) { n += CountFilterNodes(r, depth + 1); } return n; }
+    private static string FormatFilterFields(FilterNode? root) { if (root is null) { return "none"; } var names = new List<string>(3); CollectFilterFields(root, names, 0); return names.Count == 0 ? "none" : string.Join(',', names); }
+    private static void CollectFilterFields(FilterNode? node, List<string> names, int depth) { if (node is null || depth > 16 || names.Count >= 3) { return; } if (node.Field is { } f && Identifiers.IsValidFieldPath(f) && !names.Contains(f, StringComparer.Ordinal)) { names.Add(f); } if (node.Fields is { } fs) { for (var i = 0; i < fs.Count && names.Count < 3; i++) { if (fs[i] is { } tf && Identifiers.IsValidFieldPath(tf) && !names.Contains(tf, StringComparer.Ordinal)) { names.Add(tf); } } } if (node.Children is { } c) { for (var i = 0; i < c.Count && names.Count < 3; i++) { CollectFilterFields(c[i], names, depth + 1); } } if (node.RelationFilter is { } r && names.Count < 3) { CollectFilterFields(r, names, depth + 1); } }
 }

@@ -75,23 +75,32 @@ public sealed partial class DocumentEngine
 
         using var rawLease = new FastRawLease(slot, entry);
         var deadline = BeginFastDeadline(rawLease.Handle, rawLease.State, SqliteAdapter.ReadCommandTimeout, cancellationToken);
+        var timedOut = false;
         var txStarted = false;
         try
         {
             if (command is BrowseQueueMessagesCommand or GetQueueMessageCommand)
             {
-                if (!TryBeginDeferredRaw(rawLease.Handle, rawLease.State, out var txFail)) { outcome = txFail; return true; }
+                if (!TryBeginDeferredRaw(rawLease.Handle, rawLease.State, out var txFail))
+                {
+                    if (deadline) { timedOut = EndFastDeadline(rawLease.State); deadline = false; }
+                    if (timedOut) { outcome = StorageFailure.TimedOut(SqliteAdapter.ReadCommandTimeout); return true; }
+                    cancellationToken.ThrowIfCancellationRequested();
+                    outcome = txFail;
+                    return true;
+                }
                 txStarted = true;
             }
             var store = new QueueStore(rawLease.Handle, rawLease.State, timeProvider.GetUtcNow().ToUnixTimeMilliseconds(), CompactStorageEnabled);
-            outcome = store.RunReadOnly(command);
+            var result = store.RunReadOnly(command);
+            if (deadline) { timedOut = EndFastDeadline(rawLease.State); deadline = false; }
+            outcome = timedOut ? StorageFailure.TimedOut(SqliteAdapter.ReadCommandTimeout) : result;
             return true;
         }
         catch (SqliteException ex)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            var primary = ex.SqliteErrorCode & 0xFF;
-            outcome = primary is raw.SQLITE_BUSY or raw.SQLITE_LOCKED ? StorageFailure.Busy(ex.Message) : new StorageFailure(ex.Message);
+            if (deadline) { timedOut = EndFastDeadline(rawLease.State); deadline = false; }
+            outcome = MapReadOnlyQueueSqliteException(ex, timedOut, cancellationToken);
             return true;
         }
         catch (JsonException)
@@ -101,9 +110,21 @@ public sealed partial class DocumentEngine
         }
         finally
         {
-            if (txStarted) { SqliteRaw.RollbackQuietlyRaw(rawLease.Handle, rawLease.State); }
             if (deadline) { EndFastDeadline(rawLease.State); }
+            if (txStarted) { SqliteRaw.RollbackQuietlyRaw(rawLease.Handle, rawLease.State); }
         }
+    }
+
+    private static StorageFailure MapReadOnlyQueueSqliteException(SqliteException ex, bool timedOut, CancellationToken cancellationToken)
+    {
+        if (timedOut) { return StorageFailure.TimedOut(SqliteAdapter.ReadCommandTimeout); }
+        cancellationToken.ThrowIfCancellationRequested();
+        var primary = ex.SqliteErrorCode & 0xFF;
+        return primary is raw.SQLITE_BUSY or raw.SQLITE_LOCKED
+            ? StorageFailure.Busy(ex.Message)
+            : primary == raw.SQLITE_INTERRUPT
+                ? StorageFailure.TimedOut(SqliteAdapter.ReadCommandTimeout)
+                : new StorageFailure(ex.Message);
     }
 
     private bool TryRunQueueFast(string databaseKey, QueueCommand command, CancellationToken cancellationToken, out QueueOutcome outcome)
@@ -344,24 +365,32 @@ public sealed partial class DocumentEngine
             {
                 using var rawLease = new FastRawLease(hot, entry);
                 var deadline = BeginFastDeadline(rawLease.Handle, rawLease.State, SqliteAdapter.ReadCommandTimeout, cancellationToken);
+                var timedOut = false;
                 var txStarted = false;
                 try
                 {
-                    if (!TryBeginDeferredRaw(rawLease.Handle, rawLease.State, out var txFail)) { return txFail; }
+                    if (!TryBeginDeferredRaw(rawLease.Handle, rawLease.State, out var txFail))
+                    {
+                        if (deadline) { timedOut = EndFastDeadline(rawLease.State); deadline = false; }
+                        if (timedOut) { return StorageFailure.TimedOut(SqliteAdapter.ReadCommandTimeout); }
+                        cancellationToken.ThrowIfCancellationRequested();
+                        return txFail;
+                    }
                     txStarted = true;
                     var store = new QueueStore(rawLease.Handle, rawLease.State, timeProvider.GetUtcNow().ToUnixTimeMilliseconds(), CompactStorageEnabled);
-                    return store.ReadNewestDeadLetters(queue, limit);
+                    var result = store.ReadNewestDeadLetters(queue, limit);
+                    if (deadline) { timedOut = EndFastDeadline(rawLease.State); deadline = false; }
+                    return timedOut ? StorageFailure.TimedOut(SqliteAdapter.ReadCommandTimeout) : result;
                 }
                 catch (SqliteException ex)
                 {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    var primary = ex.SqliteErrorCode & 0xFF;
-                    return primary is raw.SQLITE_BUSY or raw.SQLITE_LOCKED ? StorageFailure.Busy(ex.Message) : new StorageFailure(ex.Message);
+                    if (deadline) { timedOut = EndFastDeadline(rawLease.State); deadline = false; }
+                    return MapReadOnlyQueueSqliteException(ex, timedOut, cancellationToken);
                 }
                 finally
                 {
-                    if (txStarted) { SqliteRaw.RollbackQuietlyRaw(rawLease.Handle, rawLease.State); }
                     if (deadline) { EndFastDeadline(rawLease.State); }
+                    if (txStarted) { SqliteRaw.RollbackQuietlyRaw(rawLease.Handle, rawLease.State); }
                 }
             }
             hot.ReleaseRawSlot();

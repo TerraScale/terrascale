@@ -152,9 +152,12 @@ public sealed partial class DocumentEngine
         CancellationToken cancellationToken)
     {
         var liveCutoff = ResolveLiveCutoff(plan);
-        var cutoff = QueryCompiler.FormatTimestamp(liveCutoff);
         var limitless = ResolveWindow(state, plan, null);
         var scanned = Math.Min(plan.ScannedThrough, limitless.Horizon);
+        var oldestCutoff = !plan.CompactLiveWrites && limitless.SettledHorizon > 0 && state.LastSeq > SettledMinLastSeq && settledCutoff < liveCutoff
+            ? settledCutoff
+            : liveCutoff;
+        var cutoff = QueryCompiler.FormatTimestamp(oldestCutoff);
         var retained = await QueryOldestRetainedAsync(conn, tx, scanned, cutoff, cancellationToken).ConfigureAwait(false);
         var oldest = retained switch
         {

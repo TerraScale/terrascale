@@ -11,8 +11,10 @@ public readonly union ReplayQueueResult(
     ApiForbidden,
     ApiNotFound,
     ApiConflict,
+    ApiUnprocessableEntity,
     ApiServiceUnavailable,
-    ApiInternalError);
+    ApiInternalError,
+    ApiGatewayTimeout);
 
 public sealed class ReplayQueueMessageEndpoint(DatabaseAccess dbAccess, TenantDatabaseActivation activation, QueueService queues)
     : Endpoint<QueueReplayRequest, ReplayQueueResult>
@@ -80,7 +82,9 @@ public sealed class ReplayQueueMessageEndpoint(DatabaseAccess dbAccess, TenantDa
         ApiForbidden forbidden => forbidden,
         ApiNotFound notFound => notFound,
         ApiConflict conflict => conflict,
+        ApiUnprocessableEntity unprocessable => unprocessable,
         ApiServiceUnavailable unavailable => unavailable,
         ApiInternalError internalError => internalError,
+        ApiGatewayTimeout timeout => timeout,
     };
 }

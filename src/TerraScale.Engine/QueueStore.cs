@@ -42,6 +42,7 @@ internal readonly partial struct QueueStore
         );
         CREATE INDEX IF NOT EXISTS _ts_jobs_due ON _ts_jobs(queue,due) WHERE dead=0 AND lane IS NULL;
         CREATE INDEX IF NOT EXISTS _ts_jobs_lane ON _ts_jobs(queue,lane,seq) WHERE dead=0 AND lane IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS _ts_jobs_due_grouped ON _ts_jobs(queue,due,seq) WHERE dead=0 AND lane IS NOT NULL;
         CREATE UNIQUE INDEX IF NOT EXISTS _ts_jobs_id ON _ts_jobs(queue,id);
         CREATE INDEX IF NOT EXISTS _ts_jobs_leased ON _ts_jobs(queue,due,attempt) WHERE dead=0 AND lease IS NOT NULL;
         CREATE INDEX IF NOT EXISTS _ts_jobs_dead ON _ts_jobs(queue,due) WHERE dead=1;
@@ -65,6 +66,8 @@ internal readonly partial struct QueueStore
     private const string JobsLeasedIndexSql = "CREATE INDEX IF NOT EXISTS _ts_jobs_leased ON _ts_jobs(queue,due,attempt) WHERE dead=0 AND lease IS NOT NULL;";
     private const string JobsDeadIndexCheckSql = "SELECT 1 FROM sqlite_schema WHERE name='_ts_jobs_dead' AND type='index'";
     private const string JobsDeadIndexSql = "CREATE INDEX IF NOT EXISTS _ts_jobs_dead ON _ts_jobs(queue,due) WHERE dead=1;";
+    private const string JobsDueGroupedIndexCheckSql = "SELECT 1 FROM sqlite_schema WHERE name='_ts_jobs_due_grouped' AND type='index'";
+    private const string JobsDueGroupedIndexSql = "CREATE INDEX IF NOT EXISTS _ts_jobs_due_grouped ON _ts_jobs(queue,due,seq) WHERE dead=0 AND lane IS NOT NULL;";
     private const string MetaDeletedCheckSql = "SELECT 1 FROM pragma_table_info('_ts_queues') WHERE name='deleted'";
     private const string MetaDeletedMigrationSql = "ALTER TABLE _ts_queues ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0;";
     private const string MetaCountsCheckSql = "SELECT 1 FROM pragma_table_info('_ts_queues') WHERE name='jobs'";
@@ -379,12 +382,10 @@ internal readonly partial struct QueueStore
     internal void MarkCommitted()
     {
         PublishPendingDicts();
-        if (_handleState.CreatedInRawTx)
-        {
-            _handleState.Verified = true;
-            _handleState.BaseSchemaVerified = true;
-            _handleState.CreatedInRawTx = false;
-        }
+        if (!_handleState.CreatedInRawTx) { return; }
+        _handleState.Verified = true;
+        _handleState.BaseSchemaVerified = true;
+        _handleState.CreatedInRawTx = false;
     }
 
     internal bool MarkRolledBack()
@@ -402,8 +403,7 @@ internal readonly partial struct QueueStore
 
     internal bool EnsureSchema()
     {
-        if (_handleState.Verified) { return false; }
-        if (SchemaUnsaved) { return false; }
+        if (_handleState.Verified || SchemaUnsaved) { return false; }
         var sql = Schema;
         if (HasSchemaReadOnly())
         {
@@ -415,8 +415,9 @@ internal readonly partial struct QueueStore
             var hasIndex = CheckSchemaQuery(JobsIdIndexCheckSql);
             var hasLeasedIndex = CheckSchemaQuery(JobsLeasedIndexCheckSql);
             var hasDeadIndex = CheckSchemaQuery(JobsDeadIndexCheckSql);
+            var hasDueGroupedIndex = CheckSchemaQuery(JobsDueGroupedIndexCheckSql);
             var hasOptions = CheckSchemaQuery(OptionsCheckSql);
-            if (hasOptions && hasLabels && !legacyTenantIndex && hasDeleted && hasCounts && hasMsgMeta && hasIndex && hasLeasedIndex && hasDeadIndex)
+            if (hasOptions && hasLabels && !legacyTenantIndex && hasDeleted && hasCounts && hasMsgMeta && hasIndex && hasLeasedIndex && hasDeadIndex && hasDueGroupedIndex)
             {
                 _handleState.Verified = true;
                 _handleState.CreatedInTx = null;
@@ -425,14 +426,11 @@ internal readonly partial struct QueueStore
             }
             var sb = new StringBuilder();
             if (!hasLabels) { sb.Append(LabelMigration); }
-            if (legacyTenantIndex)
-            {
-                sb.Append("DROP INDEX _ts_jobs_tenant;");
-                if (CheckSchemaQuery("SELECT 1 FROM _ts_jobs WHERE tenant<>'' LIMIT 1")) { sb.Append(LabelIndexes); }
-            }
+            if (legacyTenantIndex) { sb.Append("DROP INDEX _ts_jobs_tenant;"); if (CheckSchemaQuery("SELECT 1 FROM _ts_jobs WHERE tenant<>'' LIMIT 1")) { sb.Append(LabelIndexes); } }
             if (!hasIndex) { sb.Append(JobsIdIndexSql); }
             if (!hasLeasedIndex) { sb.Append(JobsLeasedIndexSql); }
             if (!hasDeadIndex) { sb.Append(JobsDeadIndexSql); }
+            if (!hasDueGroupedIndex) { sb.Append(JobsDueGroupedIndexSql); }
             if (!hasDeleted) { sb.Append(MetaDeletedMigrationSql); }
             if (!hasCounts) { sb.Append(MetaCountsMigrationSql); }
             if (!hasMsgMeta) { sb.Append(MessageMetaMigrationSql); }

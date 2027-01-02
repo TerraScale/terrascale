@@ -63,7 +63,21 @@ public sealed partial class QueueService : IDisposable
         var outcome = await ExecuteCoreAsync(databaseKey, command, waitMs, cancellationToken).ConfigureAwait(false);
         if (outcome is StorageFailure failure && _logger is not null)
         {
-            LogQueueStorageFailure(_logger, databaseKey, failure.Detail);
+            switch (failure.Kind)
+            {
+                case StorageFault:
+                    LogQueueStorageFailure(_logger, databaseKey, failure.Detail);
+                    break;
+                case StorageContended:
+                    LogQueueStorageContended(_logger, databaseKey, failure.Detail);
+                    break;
+                case StorageTimedOut or StorageWriteTimedOut or StorageTransactionTimedOut:
+                    LogQueueStorageTimedOut(_logger, databaseKey, failure.Detail);
+                    break;
+                case StorageNodeRetiring or StorageStrongUnavailable or StorageStrongUndecided:
+                    LogQueueStorageUnavailable(_logger, databaseKey, failure.Detail);
+                    break;
+            }
         }
         _metrics?.Record(databaseKey, command, outcome);
         return outcome;
@@ -71,6 +85,15 @@ public sealed partial class QueueService : IDisposable
 
     [LoggerMessage(EventId = 7490, Level = LogLevel.Error, Message = "Queue storage failure on database {DatabaseKey}: {Detail}")]
     private static partial void LogQueueStorageFailure(ILogger logger, string databaseKey, string detail);
+
+    [LoggerMessage(EventId = 7491, Level = LogLevel.Debug, Message = "Queue storage contended on database {DatabaseKey}: {Detail}")]
+    private static partial void LogQueueStorageContended(ILogger logger, string databaseKey, string detail);
+
+    [LoggerMessage(EventId = 7492, Level = LogLevel.Warning, Message = "Queue storage timed out on database {DatabaseKey}: {Detail}")]
+    private static partial void LogQueueStorageTimedOut(ILogger logger, string databaseKey, string detail);
+
+    [LoggerMessage(EventId = 7493, Level = LogLevel.Warning, Message = "Queue storage unavailable on database {DatabaseKey}: {Detail}")]
+    private static partial void LogQueueStorageUnavailable(ILogger logger, string databaseKey, string detail);
 
     private async ValueTask<QueueOutcome> ExecuteCoreAsync(string databaseKey, QueueCommand command, int waitMs, CancellationToken cancellationToken)
     {

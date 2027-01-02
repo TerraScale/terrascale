@@ -145,6 +145,16 @@ public sealed record ApiUnsupportedMediaType(string Message = "The request media
         ApiErrors.WriteAsync(httpContext, StatusCodes.Status415UnsupportedMediaType, Code, Message);
 }
 
+public sealed record ApiUnprocessableEntity(string Message = "The request could not be processed.", string Code = "unprocessable_entity")
+    : IEndpointResponse<ApiUnprocessableEntity>
+{
+    static void IEndpointResponse<ApiUnprocessableEntity>.DescribeResponses(Action<Type?, int, string?> addProduces) =>
+        ApiErrors.Describe(addProduces, StatusCodes.Status422UnprocessableEntity);
+
+    public Task ExecuteAsync(HttpContext httpContext) =>
+        ApiErrors.WriteAsync(httpContext, StatusCodes.Status422UnprocessableEntity, Code, Message);
+}
+
 public sealed record ApiRateLimited(TimeSpan RetryAfter, string Message = "Too many requests.", string Code = "rate_limited")
     : IEndpointResponse<ApiRateLimited>
 {
@@ -187,6 +197,16 @@ public sealed record ApiInternalError(string Message = "An unexpected error occu
 
     public Task ExecuteAsync(HttpContext httpContext) =>
         ApiErrors.WriteAsync(httpContext, StatusCodes.Status500InternalServerError, Code, Message);
+}
+
+public sealed record ApiGatewayTimeout(string Message = "The request timed out.", string Code = "gateway_timeout")
+    : IEndpointResponse<ApiGatewayTimeout>
+{
+    static void IEndpointResponse<ApiGatewayTimeout>.DescribeResponses(Action<Type?, int, string?> addProduces) =>
+        ApiErrors.Describe(addProduces, StatusCodes.Status504GatewayTimeout);
+
+    public Task ExecuteAsync(HttpContext httpContext) =>
+        ApiErrors.WriteAsync(httpContext, StatusCodes.Status504GatewayTimeout, Code, Message);
 }
 
 internal static class ApiErrors
