@@ -680,6 +680,7 @@ public sealed partial class DbLeaseSlot
 
     private static bool IsRawEntryReusableForReturn(RawHotEntry entry) =>
         (entry.DbPtr != 0 || (!entry.Handle.IsInvalid && !entry.Handle.IsClosed))
+        && !entry.State.Interrupted
         && entry.State.CacheSizeKb == SqliteAdapter.CacheSizeKb;
 
     private static bool IsLiveEntryReusable(LiveConnectionEntry entry) =>

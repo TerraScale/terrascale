@@ -20,7 +20,9 @@ internal sealed class RawHandleState(int cacheSizeKb, bool isPooled, bool isExcl
     private PinnedStmt _mruStmt0, _mruStmt1, _mruStmt2, _mruStmt3;
     private Dictionary<string, PinnedStmt>? _collectionStmts;
     private int _opLogGen, _collectionGen;
-    private volatile bool _disposed, _deadlineTripped;
+    private volatile bool _disposed;
+    private bool _deadlineTripped;
+    public bool Interrupted { get; private set; }
     private long _deadlineTimestamp;
     private sqlite3? _registeredDb;
     private int _watchdogIndex = -1;
@@ -44,26 +46,37 @@ internal sealed class RawHandleState(int cacheSizeKb, bool isPooled, bool isExcl
 
     public void BeginDeadline(sqlite3 db, long budgetTicks, CancellationToken cancellationToken)
     {
-        _deadlineTripped = false; _activeToken = cancellationToken;
         if (Volatile.Read(ref _registeredDb) is null) { AttachWatchdogHandle(db); }
-        Volatile.Write(ref _deadlineTimestamp, Math.Max(1L, Stopwatch.GetTimestamp() + budgetTicks));
+        lock (_lock)
+        {
+            _deadlineTripped = false;
+            _activeToken = cancellationToken;
+            Volatile.Write(ref _deadlineTimestamp, Math.Max(1L, Stopwatch.GetTimestamp() + budgetTicks));
+        }
     }
 
     public bool EndDeadline()
     {
-        Volatile.Write(ref _deadlineTimestamp, 0);
-        _activeToken = default; var tripped = _deadlineTripped; _deadlineTripped = false;
-        return tripped;
+        lock (_lock)
+        {
+            Volatile.Write(ref _deadlineTimestamp, 0);
+            _activeToken = default;
+            return _deadlineTripped;
+        }
     }
 
     internal bool CheckWatchdog(long nowTimestamp)
     {
         if (_disposed || _registeredDb is not { IsClosed: false, IsInvalid: false } db) { Volatile.Write(ref _registeredDb, null); return false; }
-        var dl = Volatile.Read(ref _deadlineTimestamp);
-        if (dl > 0)
+        if (Volatile.Read(ref _deadlineTimestamp) == 0) { return true; }
+        lock (_lock)
         {
-            if (nowTimestamp >= dl) { _deadlineTripped = true; TryInterrupt(db); }
-            else { var token = _activeToken; if (token.IsCancellationRequested) { TryInterrupt(db); } }
+            var deadline = _deadlineTimestamp;
+            if (deadline == 0) { return true; }
+            if (nowTimestamp >= deadline) { _deadlineTripped = true; }
+            else if (!_activeToken.IsCancellationRequested) { return true; }
+            Interrupted = true;
+            TryInterrupt(db);
         }
         return true;
     }
