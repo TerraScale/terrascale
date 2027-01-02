@@ -18,8 +18,10 @@ public sealed partial class FileCatalogDb : IDisposable, IAsyncDisposable
     private const string ExistingDatabasePragmas =
         "PRAGMA journal_mode = WAL;";
 
+    private const long WalTruncateThresholdBytes = 4L * 1024 * 1024;
+
     private const string ConnectionPragmas =
-        "PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -32768; PRAGMA mmap_size = 268435456; PRAGMA wal_autocheckpoint = 4000; PRAGMA journal_size_limit = 67108864;";
+        "PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -32768; PRAGMA mmap_size = 268435456; PRAGMA wal_autocheckpoint = 500; PRAGMA journal_size_limit = 67108864;";
 
     private const string WriteOnlyPragmas =
         "PRAGMA recursive_triggers = OFF;";
@@ -488,7 +490,8 @@ public sealed partial class FileCatalogDb : IDisposable, IAsyncDisposable
             }
 
             var conn = await EnsureWriteConnectionLockedAsync(cancellationToken);
-            var sql = truncate
+            var shouldTruncate = truncate || ShouldTruncateWal();
+            var sql = shouldTruncate
                 ? "PRAGMA wal_checkpoint(TRUNCATE); PRAGMA incremental_vacuum(1000);"
                 : "PRAGMA wal_checkpoint(PASSIVE); PRAGMA incremental_vacuum(1000);";
             await ExecuteNonQueryAsync(conn, null, sql, cancellationToken);
@@ -639,6 +642,23 @@ public sealed partial class FileCatalogDb : IDisposable, IAsyncDisposable
         {
             _writeConnection = null;
             await conn.DisposeAsync();
+        }
+    }
+
+    private bool ShouldTruncateWal()
+    {
+        try
+        {
+            var wal = new FileInfo($"{DatabasePath}-wal");
+            return wal.Exists && wal.Length >= WalTruncateThresholdBytes;
+        }
+        catch (IOException)
+        {
+            return false;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return false;
         }
     }
 

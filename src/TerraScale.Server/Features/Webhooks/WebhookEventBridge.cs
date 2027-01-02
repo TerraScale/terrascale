@@ -34,7 +34,10 @@ public sealed partial class WebhookEventBridge(
     });
     private readonly Lock _subscriptionGate = new();
     private readonly List<IDisposable> _subscriptions = [];
+    private const int ContentionWarnThreshold = 3;
+
     private readonly ConcurrentDictionary<string, byte> _knownDatabases = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, int> _contentionStreaks = new(StringComparer.Ordinal);
     private static readonly TimeSpan SystemScanNudge = TimeSpan.FromMinutes(1);
 
     private int _knownDatabasesSeeded;
@@ -357,7 +360,7 @@ public sealed partial class WebhookEventBridge(
 
     private string[] SkipBilling(SystemStorageError error)
     {
-        LogStorageFailed(logger, error.Message);
+        ReportStorageFailure("list_projects", SystemStore.SystemDb, error.Message);
         return [];
     }
 
@@ -373,7 +376,7 @@ public sealed partial class WebhookEventBridge(
         var hooks = loaded switch
         {
             IReadOnlyList<WebhookRecord> records => records,
-            WebhookStorageFailure failure => SkipHooks(failure),
+            WebhookStorageFailure failure => SkipHooks(projectId, failure),
         };
         if (!hooks.Any(hook => hook.Receives(eventType, database)))
         {
@@ -397,10 +400,11 @@ public sealed partial class WebhookEventBridge(
     {
         var deliveries = new List<NewWebhookDelivery>();
         AddDeliveries(deliveries, hooks, projectId, database, eventId, eventType, payload, occurredAt);
+        var target = database is { Length: > 0 } ? SystemStore.ResolveEngineKey(projectId, database) : projectId;
         return await PersistDeliveriesAsync(deliveries, cancellationToken) switch
         {
             WebhookDeliveriesInserted inserted => inserted.Inserted,
-            WebhookStorageFailure failure => LogQueueFailure(failure),
+            WebhookStorageFailure failure => LogQueueFailure(target, failure),
         };
     }
 
@@ -467,16 +471,33 @@ public sealed partial class WebhookEventBridge(
         return inserted;
     }
 
-    private int LogQueueFailure(WebhookStorageFailure failure)
+    private int LogQueueFailure(string databaseKey, WebhookStorageFailure failure)
     {
-        LogStorageFailed(logger, failure.Message);
+        ReportStorageFailure("queue_deliveries", databaseKey, failure.Message);
         return 0;
     }
 
-    private WebhookRecord[] SkipHooks(WebhookStorageFailure failure)
+    private WebhookRecord[] SkipHooks(string projectId, WebhookStorageFailure failure)
     {
-        LogStorageFailed(logger, failure.Message);
+        ReportStorageFailure("load_hooks", projectId, failure.Message);
         return [];
+    }
+
+    private void ClearContention(string databaseKey) => _contentionStreaks.TryRemove(databaseKey, out _);
+
+    private void ReportStorageFailure(string operation, string databaseKey, string detail, bool contended = false)
+    {
+        if (contended)
+        {
+            var streak = _contentionStreaks.AddOrUpdate(databaseKey, 1, static (_, count) => count + 1);
+            if (streak < ContentionWarnThreshold)
+            {
+                LogStorageDeferred(logger, operation, databaseKey, detail);
+                return;
+            }
+        }
+
+        LogStorageFailed(logger, operation, databaseKey, detail);
     }
 
     private static bool AnySubscribes(IReadOnlyList<WebhookRecord> hooks, IReadOnlyList<string> eventTypes)
@@ -525,6 +546,12 @@ public sealed partial class WebhookEventBridge(
     [LoggerMessage(EventId = 7616, Level = LogLevel.Error, Message = "Webhook outbox rejected {Rejected} invalid deliveries; first: {Rejection}")]
     private static partial void LogDeliveriesRejected(ILogger logger, int rejected, string rejection);
 
-    [LoggerMessage(EventId = 7613, Level = LogLevel.Warning, Message = "Webhook event storage failure: {Detail}")]
-    private static partial void LogStorageFailed(ILogger logger, string detail);
+    [LoggerMessage(EventId = 7613, Level = LogLevel.Warning, Message = "Webhook event storage failure during {Operation} for {DatabaseKey}: {Detail}")]
+    private static partial void LogStorageFailed(ILogger logger, string operation, string databaseKey, string detail);
+
+    [LoggerMessage(EventId = 7662, Level = LogLevel.Debug, Message = "Webhook outbox deferred during {Operation} for {DatabaseKey}: {Detail}")]
+    private static partial void LogStorageDeferred(ILogger logger, string operation, string databaseKey, string detail);
+
+    [LoggerMessage(EventId = 7663, Level = LogLevel.Debug, Message = "Webhook outbox waiting for fork database {DatabaseKey} to finish preparing")]
+    private static partial void LogForkPreparing(ILogger logger, string databaseKey);
 }

@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using Microsoft.Data.Sqlite;
 using SQLitePCL;
 using TerraScale.Engine.Storage;
 
@@ -44,7 +45,10 @@ public sealed partial class DocumentEngine
         return rested;
     }
 
-    private static SqliteCheckpointOutcome? CheckpointOnKeptConnection(DbLeaseSlot slot)
+    private const int IncrementalVacuumBusyTimeoutMs = 50;
+    private const string IncrementalVacuumPragma = "PRAGMA incremental_vacuum(256);";
+
+    private static SqliteCheckpointOutcome? CheckpointOnKeptConnection(DbLeaseSlot slot, bool tryIncrementalVacuum)
     {
         if (!slot.TryAcquireRawSlot())
         {
@@ -58,12 +62,89 @@ public sealed partial class DocumentEngine
         }
 
         var rc = raw.sqlite3_wal_checkpoint_v2(kept.Handle, null, raw.SQLITE_CHECKPOINT_PASSIVE, out var logFrames, out var doneFrames);
+        var baseCode = rc & 0xFF;
+        var errorDetail = baseCode is raw.SQLITE_OK or raw.SQLITE_BUSY or raw.SQLITE_LOCKED
+            ? null
+            : raw.sqlite3_errmsg(kept.Handle).utf8_to_string();
+        if (tryIncrementalVacuum && baseCode == raw.SQLITE_OK && logFrames == doneFrames)
+        {
+            TryIncrementalVacuumRaw(kept.Handle);
+        }
+
         slot.ReturnRawLive(kept);
-        return rc switch
+        return baseCode switch
         {
             raw.SQLITE_OK => new SqliteCheckpointed(logFrames == doneFrames),
             raw.SQLITE_BUSY or raw.SQLITE_LOCKED => new SqliteBusy("The write-ahead log is in use."),
-            _ => new SqliteStorageFailure($"Checkpoint failed with code {rc}."),
+            _ => new SqliteStorageFailure(
+                string.IsNullOrWhiteSpace(errorDetail)
+                    ? $"Checkpoint failed with code {rc}."
+                    : $"Checkpoint failed with code {rc}: {errorDetail}"),
         };
+    }
+
+    private static void TryIncrementalVacuumRaw(sqlite3 db)
+    {
+        if (raw.sqlite3_get_autocommit(db) == 0)
+        {
+            return;
+        }
+
+        if (ReadPragmaInt64(db, "PRAGMA auto_vacuum;") != 2
+            || ReadPragmaInt64(db, "PRAGMA freelist_count;") <= 0)
+        {
+            return;
+        }
+
+        _ = raw.sqlite3_busy_timeout(db, IncrementalVacuumBusyTimeoutMs);
+        try
+        {
+            _ = raw.sqlite3_exec(db, IncrementalVacuumPragma);
+        }
+        finally
+        {
+            _ = raw.sqlite3_busy_timeout(db, SqliteAdapter.BusyTimeoutMilliseconds);
+        }
+    }
+
+    private static async ValueTask<SqliteOpenOutcome> OpenExistingTrackedAsync(DbLeaseSlot slot, CancellationToken cancellationToken)
+    {
+        if (slot.State != HotState.Hot || !File.Exists(slot.Path))
+        {
+            slot.ExitReader();
+            return new SqliteStorageFailure($"Database file '{slot.Path}' does not exist.");
+        }
+
+        slot.WakeUp();
+        SqliteOpenOutcome opened;
+        try
+        {
+            opened = await SqliteAdapter.OpenDirectAsync(slot.Path, cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            slot.ExitReader();
+            throw;
+        }
+
+        return opened switch
+        {
+            SqliteConnection conn => slot.Track(conn),
+            SqliteBusy b => ExitReader(slot, b),
+            SqliteStorageFailure f => ExitReader(slot, f),
+        };
+    }
+
+    private static long ReadPragmaInt64(sqlite3 db, string pragma)
+    {
+        if (raw.sqlite3_prepare_v2(db, pragma, out var stmt) != raw.SQLITE_OK)
+        {
+            return 0;
+        }
+
+        using (stmt)
+        {
+            return raw.sqlite3_step(stmt) == raw.SQLITE_ROW ? raw.sqlite3_column_int64(stmt, 0) : 0;
+        }
     }
 }

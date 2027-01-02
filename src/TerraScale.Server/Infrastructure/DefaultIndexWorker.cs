@@ -121,6 +121,11 @@ public sealed partial class DefaultIndexWorker(
             _pending.Remove(databaseKey);
         }
 
+        if (!engine.DatabaseExists(databaseKey))
+        {
+            return Succeeded(databaseKey);
+        }
+
         try
         {
             return await ReconcileAsync(databaseKey, stoppingToken) switch
@@ -309,6 +314,11 @@ public sealed partial class DefaultIndexWorker(
 
     private TimeSpan ScheduleRetry(string databaseKey, StepFailed failed, CancellationToken stoppingToken)
     {
+        if (!engine.DatabaseExists(databaseKey))
+        {
+            return TimeSpan.Zero;
+        }
+
         int attempt;
         lock (_stateLock)
         {
@@ -331,15 +341,28 @@ public sealed partial class DefaultIndexWorker(
 
         var delay = RetrySchedule[attempt - 1];
         LogStepFailed(logger, databaseKey, attempt, RetrySchedule.Length, (long)delay.TotalMinutes, failed.Detail);
-        _ = RetryLaterAsync(databaseKey, delay, stoppingToken);
+        _ = RetryLaterAsync(databaseKey, attempt, delay, stoppingToken);
         return TimeSpan.Zero;
     }
 
-    private async Task RetryLaterAsync(string databaseKey, TimeSpan delay, CancellationToken stoppingToken)
+    private async Task RetryLaterAsync(string databaseKey, int attempt, TimeSpan delay, CancellationToken stoppingToken)
     {
         try
         {
             await Task.Delay(delay, timeProvider, stoppingToken);
+            lock (_stateLock)
+            {
+                if (!_failedAttempts.TryGetValue(databaseKey, out var current) || current != attempt)
+                {
+                    return;
+                }
+            }
+
+            if (!engine.DatabaseExists(databaseKey))
+            {
+                return;
+            }
+
             Enqueue(databaseKey);
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)

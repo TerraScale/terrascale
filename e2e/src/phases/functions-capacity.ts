@@ -305,7 +305,7 @@ export async function functionsCapacityPhase(_ctx: Context, step: Step): Promise
 
     await step("functions capacity: memory pressure of the server container stops functions and they restore when it clears", async () => {
       await level(0, 60_000);
-      fs.writeFileSync(pressureFile, "some avg10=14.50 avg60=3.00 avg300=1.00 total=100\nfull avg10=2.00 avg60=0.00 avg300=0.00 total=10\n");
+      fs.writeFileSync(pressureFile, "some avg10=14.50 avg60=3.00 avg300=1.00 total=100\nfull avg10=12.00 avg60=2.00 avg300=1.00 total=50\n");
       await level(2, 10_000);
       equal((await run(projectId(), "pro", "whoami", 5_000)).body["reason"], "guard_stopped", "memory pressure stops new invocations");
       fs.writeFileSync(pressureFile, "some avg10=0.10 avg60=3.00 avg300=1.00 total=100\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=10\n");

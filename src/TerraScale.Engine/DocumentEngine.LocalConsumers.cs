@@ -73,7 +73,7 @@ public sealed partial class DocumentEngine
         {
             SqliteConnection conn => await RunReadLocalConsumerAsync(conn, databaseKey, consumer, cancellationToken).ConfigureAwait(false),
             DatabaseNotLocal notLocal => notLocal,
-            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }
@@ -93,7 +93,7 @@ public sealed partial class DocumentEngine
         {
             SqliteConnection conn => await RunReadLocalConsumerAndPullOpLogAsync(conn, databaseKey, consumer, resolveAfterSeq, Math.Max(1, limit), maxPayloadBytes, cancellationToken).ConfigureAwait(false),
             DatabaseNotLocal notLocal => notLocal,
-            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }
@@ -107,7 +107,7 @@ public sealed partial class DocumentEngine
         {
             SqliteConnection conn => await RunAdvanceLocalConsumerAsync(conn, advance, cancellationToken).ConfigureAwait(false),
             DatabaseNotLocal notLocal => notLocal,
-            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }
@@ -120,7 +120,7 @@ public sealed partial class DocumentEngine
         {
             SqliteConnection conn => await RunRetireLocalConsumerAsync(conn, databaseKey, consumer, cancellationToken).ConfigureAwait(false),
             DatabaseNotLocal notLocal => notLocal,
-            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }
@@ -130,7 +130,7 @@ public sealed partial class DocumentEngine
         await using (conn)
         {
             var deleted = await SqliteAdapter.ExecuteAsync(conn, null, RetireLocalConsumerSql, [("@consumer", consumer)], cancellationToken).ConfigureAwait(false);
-            return MapReplicationWriteFailure(deleted) is { } failure ? failure : new LocalConsumerRetired(databaseKey, consumer);
+            return MapLocalConsumerWriteFailure(deleted) is { } failure ? failure : new LocalConsumerRetired(databaseKey, consumer);
         }
     }
 
@@ -155,7 +155,7 @@ public sealed partial class DocumentEngine
                     long restoreEpoch => new LocalConsumerPosition(databaseKey, consumer, marks.Count > 0 ? marks[0] : null, restoreEpoch),
                     StorageFailure failure => failure,
                 },
-                SqliteBusy b => new StorageFailure(b.Detail),
+                SqliteBusy b => StorageFailure.Busy(b.Detail),
                 SqliteStorageFailure f => new StorageFailure(f.Detail),
             };
         }
@@ -188,7 +188,7 @@ public sealed partial class DocumentEngine
                     long restoreEpoch => new LocalConsumerPosition(databaseKey, consumer, marks.Count > 0 ? marks[0] : null, restoreEpoch),
                     StorageFailure failure => failure,
                 },
-                SqliteBusy b => new StorageFailure(b.Detail),
+                SqliteBusy b => StorageFailure.Busy(b.Detail),
                 SqliteStorageFailure f => new StorageFailure(f.Detail),
             };
             if (readOutcome is not LocalConsumerPosition position)
@@ -238,7 +238,7 @@ public sealed partial class DocumentEngine
             };
             return written switch
             {
-                LocalConsumerAdvanced advanced => MapReplicationWriteFailure(await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false)) is { } failure
+                LocalConsumerAdvanced advanced => MapLocalConsumerWriteFailure(await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false)) is { } failure
                     ? failure
                     : advanced,
                 LocalConsumerMoved moved => await RollbackConsumerAsync(tx, moved).ConfigureAwait(false),
@@ -259,7 +259,7 @@ public sealed partial class DocumentEngine
         if (advance.Expected is null || !_foreignConsumersForgotten.ContainsKey(forgetKey))
         {
             var forgotten = await SqliteAdapter.ExecuteAsync(conn, tx, ForgetForeignConsumersSql, [("@node", nodeId)], cancellationToken).ConfigureAwait(false);
-            if (MapReplicationWriteFailure(forgotten) is { } forgetFailure)
+            if (MapLocalConsumerWriteFailure(forgotten) is { } forgetFailure)
             {
                 return forgetFailure;
             }
@@ -296,8 +296,18 @@ public sealed partial class DocumentEngine
             SqliteUniqueViolation u => new StorageFailure(u.Detail),
             SqliteForeignKeyViolation fk => new StorageFailure(fk.Detail),
             SqliteConstraintViolation c => new StorageFailure(c.Detail),
-            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }
+
+    private static StorageFailure? MapLocalConsumerWriteFailure(SqliteWriteOutcome outcome) => outcome switch
+    {
+        int => null,
+        SqliteUniqueViolation u => new StorageFailure(u.Detail),
+        SqliteForeignKeyViolation fk => new StorageFailure(fk.Detail),
+        SqliteConstraintViolation c => new StorageFailure(c.Detail),
+        SqliteBusy b => StorageFailure.Busy(b.Detail),
+        SqliteStorageFailure f => new StorageFailure(f.Detail),
+    };
 }

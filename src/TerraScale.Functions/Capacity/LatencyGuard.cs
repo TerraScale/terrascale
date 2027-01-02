@@ -6,6 +6,8 @@ public sealed record OperationBaseline(double P95Ms, double P99Ms, int Windows);
 
 public sealed record LatencyBaseline(OperationBaseline? Read, OperationBaseline? Write, DateTimeOffset UpdatedAt);
 
+public sealed record PressureReading(double? SomeAvg10, double? FullAvg10, double? MemoryUtilization);
+
 public sealed record GuardSnapshot(
     GuardLevel Level,
     LatencyBaseline? Baseline,
@@ -13,12 +15,17 @@ public sealed record GuardSnapshot(
     int WindowsOverMargin,
     double? PressureSomeAvg10,
     DateTimeOffset? LevelSince,
-    IReadOnlyList<GuardEvent> Events);
+    IReadOnlyList<GuardEvent> Events,
+    double? PressureFullAvg10 = null,
+    double? MemoryUtilization = null);
 
 public sealed class LatencyGuard
 {
     public const int MinSamples = 20;
     public const int MinTailSamples = 100;
+    public const int PressureTripTicks = 3;
+    public const int PressureClearTicks = 3;
+    public const double PressureSomeMinMemoryRatio = 0.55;
     private const int BaselineWindows = 10;
     private const int KeptEvents = 32;
     private readonly Lock gate = new();
@@ -30,8 +37,11 @@ public sealed class LatencyGuard
     private LatencyBaseline? baseline;
     private LatencyWindow? lastWindow;
     private int windowsOver;
-    private double? pressure;
+    private PressureReading? pressure;
     private bool pressureHigh;
+    private bool stoppedByPressure;
+    private int pressureHighTicks;
+    private int pressureLowTicks;
     private long levelSince;
     private long insideSince;
     private DateTimeOffset? levelSinceAt;
@@ -65,23 +75,59 @@ public sealed class LatencyGuard
     {
         lock (gate)
         {
-            return new GuardSnapshot(level, baseline, lastWindow, windowsOver, pressure, levelSinceAt, [.. events]);
+            return new GuardSnapshot(
+                level,
+                baseline,
+                lastWindow,
+                windowsOver,
+                pressure?.SomeAvg10,
+                levelSinceAt,
+                [.. events],
+                pressure?.FullAvg10,
+                pressure?.MemoryUtilization);
         }
     }
 
-    public GuardEvent? OnPressure(double? someAvg10, GuardMargin margin)
+    public GuardEvent? OnPressure(PressureReading? reading, GuardMargin margin)
     {
         ArgumentNullException.ThrowIfNull(margin);
         lock (gate)
         {
-            pressure = someAvg10;
-            pressureHigh = someAvg10 is { } value && value > margin.PressurePercent;
-            if (pressureHigh && level != GuardLevel.Stopped)
+            pressure = reading;
+            if (reading is not null && IsPressureHigh(reading, margin))
             {
-                return StepLocked(GuardLevel.Stopped, $"memory pressure of the server container is {someAvg10:0.##} percent (some avg10), above {margin.PressurePercent:0.##} percent");
+                pressureHighTicks++;
+                pressureLowTicks = 0;
+                if (pressureHighTicks >= PressureTripTicks)
+                {
+                    pressureHigh = true;
+                    if (level != GuardLevel.Stopped)
+                    {
+                        stoppedByPressure = true;
+                        insideSince = time.GetTimestamp();
+                        return StepLocked(GuardLevel.Stopped, PressureReason(reading, margin));
+                    }
+                }
+
+                return null;
             }
 
-            return pressureHigh ? null : RestoreLocked();
+            if (reading is null || IsPressureLow(reading, margin))
+            {
+                pressureLowTicks++;
+                pressureHighTicks = 0;
+                if (pressureHigh && pressureLowTicks >= PressureClearTicks)
+                {
+                    pressureHigh = false;
+                    insideSince = time.GetTimestamp();
+                }
+
+                return null;
+            }
+
+            pressureHighTicks = 0;
+            pressureLowTicks = 0;
+            return null;
         }
     }
 
@@ -110,6 +156,7 @@ public sealed class LatencyGuard
             {
                 windowsOver++;
                 insideSince = time.GetTimestamp();
+                stoppedByPressure = false;
                 return level == GuardLevel.Stopped ? null : StepLocked(GuardLevel.Stopped, $"{severe} is above twice the release margin");
             }
 
@@ -117,6 +164,7 @@ public sealed class LatencyGuard
             {
                 windowsOver++;
                 insideSince = time.GetTimestamp();
+                stoppedByPressure = false;
                 return windowsOver >= 2 && level == GuardLevel.Normal
                     ? StepLocked(GuardLevel.Halved, $"{breach} is above the release margin for {windowsOver} windows in a row")
                     : null;
@@ -146,8 +194,38 @@ public sealed class LatencyGuard
         }
 
         var target = level == GuardLevel.Stopped ? GuardLevel.Halved : GuardLevel.Normal;
-        return StepLocked(target, $"database latency stayed inside the release margin for {RestoreInterval.TotalSeconds:0} s");
+        var reason = level == GuardLevel.Stopped && stoppedByPressure
+            ? $"memory pressure stayed within limit and database latency stayed inside the release margin for {RestoreInterval.TotalSeconds:0} s"
+            : $"database latency stayed inside the release margin for {RestoreInterval.TotalSeconds:0} s";
+        if (level == GuardLevel.Stopped)
+        {
+            stoppedByPressure = false;
+        }
+
+        return StepLocked(target, reason);
     }
+
+    private static bool IsPressureHigh(PressureReading reading, GuardMargin margin) =>
+        (reading.FullAvg10 is { } full && full > margin.PressurePercent)
+        || (reading.SomeAvg10 is { } some
+            && some > margin.PressurePercent
+            && reading.MemoryUtilization is { } utilization
+            && utilization >= PressureSomeMinMemoryRatio);
+
+    private static bool IsPressureLow(PressureReading reading, GuardMargin margin)
+    {
+        var clearPercent = margin.PressurePercent / 2;
+        var fullLow = reading.FullAvg10 is not { } full || full <= clearPercent;
+        var someLow = reading.MemoryUtilization is not >= PressureSomeMinMemoryRatio
+            || reading.SomeAvg10 is not { } some
+            || some <= clearPercent;
+        return fullLow && someLow;
+    }
+
+    private static string PressureReason(PressureReading reading, GuardMargin margin) =>
+        reading.FullAvg10 is { } full && full > margin.PressurePercent
+            ? $"memory pressure of the server container is {full:0.##} percent (full avg10), above {margin.PressurePercent:0.##} percent"
+            : $"memory pressure of the server container is {reading.SomeAvg10:0.##} percent (some avg10) at {(reading.MemoryUtilization ?? 0) * 100:0.#} percent container memory, above {margin.PressurePercent:0.##} percent";
 
     private static string? Breach(LatencyWindow window, LatencyBaseline reference, GuardMargin margin, int multiple) =>
         Breach("read", window.Read, reference.Read, margin, multiple) ?? Breach("write", window.Write, reference.Write, margin, multiple);

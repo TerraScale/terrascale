@@ -7,6 +7,8 @@ public sealed record CapacityOptions
 {
     public const string TestVariable = "TS_FUNCTIONS_CAPACITY_TEST";
 
+    public const string DefaultPressurePath = "/sys/fs/cgroup/memory.pressure";
+
     public TimeSpan Tick { get; init; } = TimeSpan.FromSeconds(1);
 
     public TimeSpan GuardWindow { get; init; } = TimeSpan.FromSeconds(30);
@@ -17,7 +19,7 @@ public sealed record CapacityOptions
 
     public TimeSpan RatioWindow { get; init; } = TimeSpan.FromMinutes(15);
 
-    public string PressurePath { get; init; } = "/sys/fs/cgroup/memory.pressure";
+    public string PressurePath { get; init; } = DefaultPressurePath;
 
     public bool TestHooks { get; init; }
 
@@ -42,7 +44,7 @@ public sealed record CapacityOptions
             TestHooks = true,
             GuardWindow = Seconds("TS_FUNCTIONS_GUARD_WINDOW_SECONDS", 30),
             GuardRestore = Seconds("TS_FUNCTIONS_GUARD_RESTORE_SECONDS", 60),
-            PressurePath = Environment.GetEnvironmentVariable("TS_FUNCTIONS_PRESSURE_PATH") is { Length: > 0 } path ? path : "/sys/fs/cgroup/memory.pressure",
+            PressurePath = Environment.GetEnvironmentVariable("TS_FUNCTIONS_PRESSURE_PATH") is { Length: > 0 } path ? path : DefaultPressurePath,
             Limits = TestLimits(sized),
         };
     }
@@ -91,31 +93,113 @@ public sealed class CapacitySettings(CapacityOptions options)
 
 public sealed class PressureReader(CapacityOptions options)
 {
-    public double? SomeAvg10()
+    private const string GroupRoot = "/sys/fs/cgroup";
+    private const string OwnGroupPath = "/proc/self/cgroup";
+    private const string OwnGroupPrefix = "0::";
+
+    public PressureReading? Read()
     {
+        var isCustom = !string.Equals(options.PressurePath, CapacityOptions.DefaultPressurePath, StringComparison.Ordinal);
+        var groupDir = isCustom ? Path.GetDirectoryName(options.PressurePath) : OwnGroupDirectory();
+        var pressurePath = isCustom
+            ? options.PressurePath
+            : ResolvePressurePath(groupDir ?? GroupRoot);
+        double? some = null;
+        double? full = null;
         try
         {
-            foreach (var line in File.ReadLines(options.PressurePath))
+            foreach (var line in File.ReadLines(pressurePath))
             {
-                if (!line.StartsWith("some ", StringComparison.Ordinal))
+                if (line.StartsWith("some ", StringComparison.Ordinal))
                 {
-                    continue;
+                    some = ParseAvg10(line);
                 }
-
-                foreach (var field in line.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+                else if (line.StartsWith("full ", StringComparison.Ordinal))
                 {
-                    if (field.StartsWith("avg10=", StringComparison.Ordinal)
-                        && double.TryParse(field.AsSpan(6), NumberStyles.Float, CultureInfo.InvariantCulture, out var value))
-                    {
-                        return value;
-                    }
+                    full = ParseAvg10(line);
                 }
             }
         }
         catch (IOException)
         {
+            return null;
         }
         catch (UnauthorizedAccessException)
+        {
+            return null;
+        }
+
+        if (some is null && full is null)
+        {
+            return null;
+        }
+
+        var utilization = isCustom
+            ? ReadMemoryUtilization(groupDir)
+            : ReadMemoryUtilization(groupDir) ?? (string.Equals(groupDir, GroupRoot, StringComparison.Ordinal) ? null : ReadMemoryUtilization(GroupRoot));
+        return new PressureReading(some, full, utilization);
+    }
+
+    private static string ResolvePressurePath(string groupDir)
+    {
+        var candidate = Path.Combine(groupDir, "memory.pressure");
+        return File.Exists(candidate) ? candidate : CapacityOptions.DefaultPressurePath;
+    }
+
+    private static string OwnGroupDirectory()
+    {
+        try
+        {
+            var own = File.Exists(OwnGroupPath)
+                ? File.ReadLines(OwnGroupPath).FirstOrDefault(static line => line.StartsWith(OwnGroupPrefix, StringComparison.Ordinal))
+                : null;
+            return Path.Combine(GroupRoot, own?[OwnGroupPrefix.Length..].Trim('/') ?? string.Empty);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return GroupRoot;
+        }
+    }
+
+    private static double? ParseAvg10(string line)
+    {
+        foreach (var field in line.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (field.StartsWith("avg10=", StringComparison.Ordinal)
+                && double.TryParse(field.AsSpan(6), NumberStyles.Float, CultureInfo.InvariantCulture, out var value))
+            {
+                return value;
+            }
+        }
+
+        return null;
+    }
+
+    private static double? ReadMemoryUtilization(string? directory)
+    {
+        if (string.IsNullOrEmpty(directory))
+        {
+            return null;
+        }
+
+        try
+        {
+            var currentPath = Path.Combine(directory, "memory.current");
+            var maxPath = Path.Combine(directory, "memory.max");
+            if (!File.Exists(currentPath) || !File.Exists(maxPath))
+            {
+                return null;
+            }
+
+            if (long.TryParse(File.ReadAllText(currentPath).AsSpan().Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var current)
+                && long.TryParse(File.ReadAllText(maxPath).AsSpan().Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var max)
+                && current >= 0
+                && max > 0)
+            {
+                return (double)current / max;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
         }
 

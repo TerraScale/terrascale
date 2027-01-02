@@ -61,7 +61,7 @@ internal static partial class QueryCompiler
 
         if (node.Op is FilterOperator.Contains or FilterOperator.StartsWith or FilterOperator.EndsWith or FilterOperator.IContains)
         {
-            return CompileText(node.Op, expr, val, parameters, counter);
+            return CompileText(node.Op, expr, type, val, parameters, counter);
         }
 
         if (node.Op == FilterOperator.ArrayContains)
@@ -383,6 +383,7 @@ internal static partial class QueryCompiler
     private static CompileFragmentOutcome CompileText(
         FilterOperator op,
         string expr,
+        FieldType? type,
         JsonElement val,
         List<(string Name, object? Value)> parameters,
         Counter counter)
@@ -410,9 +411,70 @@ internal static partial class QueryCompiler
         }
         if (op == FilterOperator.StartsWith)
         {
+            if (type is not (FieldType.Whole or FieldType.Real or FieldType.Bool)
+                && parameters.Count < QueryLimits.MaxParameters
+                && TryComputePrefixUpperBound(text, out var upperBound))
+            {
+                var pEnd = counter.NextParam();
+                parameters.Add((pEnd, upperBound));
+                if (expr.StartsWith(JsonExtractPrefix, StringComparison.Ordinal))
+                {
+                    var jsonType = $"{JsonTypePrefix}{expr[JsonExtractPrefix.Length..]}";
+                    return new CompiledSql($"({expr} >= {pName} AND {expr} < {pEnd} AND {jsonType} = 'text')");
+                }
+
+                return new CompiledSql($"({expr} >= {pName} AND {expr} < {pEnd})");
+            }
+
             return new CompiledSql($"substr({expr}, 1, length({pName})) = {pName}");
         }
         return new CompiledSql($"(length({expr}) >= length({pName}) AND substr({expr}, length({expr}) - length({pName}) + 1) = {pName})");
+    }
+
+    private static bool TryComputePrefixUpperBound(string prefix, out string upperBound)
+    {
+        Span<int> scalars = prefix.Length <= 128 ? stackalloc int[prefix.Length] : new int[prefix.Length];
+        var count = 0;
+        for (var i = 0; i < prefix.Length; )
+        {
+            if (!Rune.TryGetRuneAt(prefix, i, out var rune))
+            {
+                upperBound = string.Empty;
+                return false;
+            }
+
+            scalars[count++] = rune.Value;
+            i += rune.Utf16SequenceLength;
+        }
+
+        for (var i = count - 1; i >= 0; i--)
+        {
+            var codePoint = scalars[i];
+            if (codePoint >= 0x10FFFF)
+            {
+                continue;
+            }
+
+            scalars[i] = codePoint == 0xD7FF ? 0xE000 : codePoint + 1;
+            var utf16Len = 0;
+            for (var j = 0; j <= i; j++)
+            {
+                utf16Len += scalars[j] <= 0xFFFF ? 1 : 2;
+            }
+
+            Span<char> chars = utf16Len <= 256 ? stackalloc char[utf16Len] : new char[utf16Len];
+            var pos = 0;
+            for (var j = 0; j <= i; j++)
+            {
+                pos += new Rune(scalars[j]).EncodeToUtf16(chars[pos..]);
+            }
+
+            upperBound = new string(chars[..pos]);
+            return true;
+        }
+
+        upperBound = string.Empty;
+        return false;
     }
 
     private static CompileFragmentOutcome CompileArrayContains(

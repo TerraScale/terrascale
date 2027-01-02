@@ -254,7 +254,8 @@ public sealed partial class StrongAuthority
         {
             DatabaseInfo database when IsOutdated(database) => RepairLater(database),
             DatabaseInfo database when state.Matches(database) => await KeepAsync(state, database, cancellationToken).ConfigureAwait(false),
-            DatabaseInfo or SystemNotFound => await ForgetAsync(state, cancellationToken).ConfigureAwait(false),
+            DatabaseInfo database => await ForgetAsync(state, ForgetReason(state, database), cancellationToken).ConfigureAwait(false),
+            SystemNotFound => await ForgetAsync(state, "the database was deleted", cancellationToken).ConfigureAwait(false),
             SystemStorageError => state.Regions is not null,
         };
     }
@@ -272,14 +273,19 @@ public sealed partial class StrongAuthority
         return true;
     }
 
-    private async ValueTask<bool> ForgetAsync(StrongDatabase state, CancellationToken cancellationToken)
+    private static string ForgetReason(StrongDatabase state, DatabaseInfo database) =>
+        !string.Equals(state.DatabaseId, database.Id, StringComparison.Ordinal) ? "the database was deleted"
+        : !database.IsStrong ? "the database changed its consistency"
+        : "the database consistency epoch changed";
+
+    private async ValueTask<bool> ForgetAsync(StrongDatabase state, string reason, CancellationToken cancellationToken)
     {
         if (!_replication.IsQueueNodeReady)
         {
             return false;
         }
 
-        StepDown(state, "the database was deleted or changed its consistency");
+        StepDown(state, reason, expected: true);
         if (_owners is not null && (state.Log?.Entry ?? state.Entry)?.Includes(_config.Node) == true
             && !await _owners.RemoveAsync(state.Key, cancellationToken).ConfigureAwait(false))
         {

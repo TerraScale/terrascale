@@ -42,11 +42,6 @@ public sealed class InternalMetricsEndpoint(
             return RequestAuth.ErrorResult(StatusCodes.Status401Unauthorized, "unauthorized", "Peer or console credentials are required.");
         }
 
-        if (services.GetService<ObjectStoreHealthProbe>() is { IsEnabled: true } objectStorage)
-        {
-            await objectStorage.CheckAsync(cancellationToken);
-        }
-
         var uploads = services.GetRequiredService<ObjectUploadBudget>().Usage;
         var report = new SaturationReport(
             config.Region,
@@ -235,12 +230,13 @@ public sealed class InternalMetricsEndpoint(
 
     private ObjectStorageSaturation ObjectStorageStats()
     {
-        if (services.GetService<ObjectStoreHealthProbe>() is not { } probe || !probe.IsEnabled)
+        if (services.GetService<ObjectStoreHealthProbe>() is not { IsEnabled: true } probe)
         {
             return new ObjectStorageSaturation("disabled", null, null);
         }
 
-        var status = probe.Last switch
+        var shutdownToken = services.GetService<IHostApplicationLifetime>()?.ApplicationStopping ?? CancellationToken.None;
+        var status = probe.PeekAndRefresh(shutdownToken) switch
         {
             null => new ObjectStorageSaturation("unknown", null, null),
             { } last => last switch

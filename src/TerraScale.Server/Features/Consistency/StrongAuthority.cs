@@ -334,7 +334,7 @@ public sealed partial class StrongAuthority : IStrongCommits, IServerInitializer
 
     private bool AllowsHere(StrongDatabase state) => DatabaseRegions.AllowsRegion(state.Regions ?? [], _config.Region);
 
-    private void StepDown(StrongDatabase state, string reason)
+    private void StepDown(StrongDatabase state, string reason, bool expected = false)
     {
         if (!state.Serving)
         {
@@ -344,7 +344,14 @@ public sealed partial class StrongAuthority : IStrongCommits, IServerInitializer
         state.Serving = false;
         state.Leased = false;
         state.Proven = false;
-        LogSteppedDown(_logger, state.EngineKey, state.Mode, state.Entry?.Term ?? 0, reason);
+        if (expected)
+        {
+            LogSteppedDownExpected(_logger, state.EngineKey, state.Mode, state.Entry?.Term ?? 0, reason);
+        }
+        else
+        {
+            LogSteppedDown(_logger, state.EngineKey, state.Mode, state.Entry?.Term ?? 0, reason);
+        }
     }
 
     private void BeginStop()
@@ -369,7 +376,10 @@ public sealed partial class StrongAuthority : IStrongCommits, IServerInitializer
     [LoggerMessage(7601, LogLevel.Information, "Database {DatabaseKey} ({Mode}) is served here at term {Term} with backup {Backup}")]
     private static partial void LogServing(ILogger logger, string databaseKey, string mode, long term, string backup);
 
-    [LoggerMessage(7602, LogLevel.Warning, "Database {DatabaseKey} ({Mode}) stopped being served here at term {Term}: {Reason}")]
+    [LoggerMessage(7660, LogLevel.Information, "Database {DatabaseKey} ({Mode}) stopped being served here at term {Term}: {Reason}")]
+    private static partial void LogSteppedDownExpected(ILogger logger, string databaseKey, string mode, long term, string reason);
+
+    [LoggerMessage(7661, LogLevel.Warning, "Database {DatabaseKey} ({Mode}) stopped being served here at term {Term}: {Reason}")]
     private static partial void LogSteppedDown(ILogger logger, string databaseKey, string mode, long term, string reason);
 
     [LoggerMessage(7603, LogLevel.Warning, "Database {DatabaseKey} ({Mode}) could not be taken over: {Reason}")]

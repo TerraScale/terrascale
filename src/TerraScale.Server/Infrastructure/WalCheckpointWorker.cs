@@ -15,6 +15,7 @@ public sealed partial class WalCheckpointWorker(
 
     private static readonly TimeSpan ShutdownBudget = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan QuietFor = TimeSpan.FromSeconds(5);
+    private const int MaxLoggedFailures = 5;
 
     public static TimeSpan ReadInterval() =>
         int.TryParse(Environment.GetEnvironmentVariable(IntervalVariable), NumberStyles.Integer, CultureInfo.InvariantCulture, out var seconds) && seconds >= 0
@@ -86,7 +87,18 @@ public sealed partial class WalCheckpointWorker(
             }
             else if (report.Failed > 0)
             {
-                LogCheckpointFailures(logger, report.Failed, report.Checked);
+                LogCheckpointFailures(logger, report.Failed, report.Total);
+                var shown = Math.Min(report.Failures.Count, MaxLoggedFailures);
+                for (var i = 0; i < shown; i++)
+                {
+                    var failure = report.Failures[i];
+                    LogCheckpointFailureDetail(logger, failure.DatabaseKey, failure.Detail);
+                }
+
+                if (report.Failures.Count > shown)
+                {
+                    LogCheckpointMoreFailures(logger, report.Failures.Count - shown);
+                }
             }
             else
             {
@@ -105,8 +117,14 @@ public sealed partial class WalCheckpointWorker(
     [LoggerMessage(Level = LogLevel.Debug, Message = "Passive WAL checkpoint over {Checked} databases ({Busy} incomplete), WAL {Before} -> {After} bytes")]
     private static partial void LogCheckpoint(ILogger logger, int @checked, int busy, long before, long after);
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "Passive WAL checkpoint failed on {Failed} of {Total} databases")]
+    [LoggerMessage(EventId = 9030, Level = LogLevel.Warning, Message = "Passive WAL checkpoint failed on {Failed} of {Total} databases")]
     private static partial void LogCheckpointFailures(ILogger logger, int failed, int total);
+
+    [LoggerMessage(EventId = 9031, Level = LogLevel.Warning, Message = "Passive WAL checkpoint failed on database {DatabaseKey}: {Detail}")]
+    private static partial void LogCheckpointFailureDetail(ILogger logger, string databaseKey, string detail);
+
+    [LoggerMessage(EventId = 9032, Level = LogLevel.Warning, Message = "Passive WAL checkpoint had {Count} additional failures not listed above")]
+    private static partial void LogCheckpointMoreFailures(ILogger logger, int count);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Shutdown WAL checkpoint truncated {Checked} databases ({Busy} busy, {Failed} failed), WAL {Before} -> {After} bytes")]
     private static partial void LogShutdownCheckpoint(ILogger logger, int @checked, int busy, int failed, long before, long after);

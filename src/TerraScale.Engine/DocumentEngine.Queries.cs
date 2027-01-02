@@ -202,11 +202,12 @@ public sealed partial class DocumentEngine
                     if (rawHot.Slot.Catalog is { } fastCatalog && BeginFastDeadline(rawHot.Handle, rawHot.State, SqliteAdapter.ReadCommandTimeout, cancellationToken))
                     {
                         var ended = false;
+                        var started = System.Diagnostics.Stopwatch.GetTimestamp();
                         try
                         {
                             var result = ExecuteQueryHotSync(rawHot.Handle, rawHot.State, fastCatalog, collectionName, request);
                             ended = true;
-                            if (EndFastDeadline(rawHot.State)) { return ValueTask.FromResult<QueryDocumentsOutcome>(StorageFailure.TimedOut(SqliteAdapter.ReadCommandTimeout)); }
+                            if (EndFastDeadline(rawHot.State)) { return ValueTask.FromResult<QueryDocumentsOutcome>(QueryTimedOut(SqliteAdapter.ReadCommandTimeout, collectionName, request, "fast_hot", started)); }
                             if (result is StorageFailure && cancellationToken.IsCancellationRequested) { return ValueTask.FromCanceled<QueryDocumentsOutcome>(cancellationToken); }
                             return ValueTask.FromResult(result);
                         }
@@ -239,6 +240,8 @@ public sealed partial class DocumentEngine
                     if (BeginFastDeadline(rawHot.Handle, rawHot.State, SqliteAdapter.ReadCommandTimeout, cancellationToken))
                     {
                         var ended = false;
+                        var usedFastSimple = false;
+                        var started = System.Diagnostics.Stopwatch.GetTimestamp();
                         try
                         {
                             DirectJsonReadOutcome direct;
@@ -249,6 +252,7 @@ public sealed partial class DocumentEngine
                                 && fastCompiled.Schema.Fields.Count > 0
                                 && fastCompiled.TryMatchSimpleQuery(request, out var plan, out var filterCount, out var v0, out var v1, out var v2, out var v3))
                             {
+                                usedFastSimple = true;
                                 direct = WriteFastSimpleQueryJsonSync(rawHot.Handle, rawHot.State, fastCompiled, plan, request, filterCount, v0, v1, v2, v3, destination);
                             }
                             else
@@ -262,7 +266,7 @@ public sealed partial class DocumentEngine
                                 };
                             }
                             ended = true;
-                            if (EndFastDeadline(rawHot.State)) { return ValueTask.FromResult<DirectJsonReadOutcome>(StorageFailure.TimedOut(SqliteAdapter.ReadCommandTimeout)); }
+                            if (EndFastDeadline(rawHot.State)) { return ValueTask.FromResult<DirectJsonReadOutcome>(QueryTimedOut(SqliteAdapter.ReadCommandTimeout, collectionName, request, usedFastSimple ? "fast_simple" : "fast_json", started)); }
                             if (direct is StorageFailure && cancellationToken.IsCancellationRequested) { return ValueTask.FromCanceled<DirectJsonReadOutcome>(cancellationToken); }
                             return ValueTask.FromResult(direct);
                         }
@@ -350,10 +354,11 @@ public sealed partial class DocumentEngine
     {
         using (hot)
         {
+            var started = System.Diagnostics.Stopwatch.GetTimestamp();
             return await WithinDeadlineAsync<QueryDocumentsOutcome>(
                 hot.Connection, SqliteAdapter.ReadCommandTimeout,
                 token => LoadAndQueryAsync(databaseKey, new ReadScope(hot.Connection, null, token), collectionName, request, token),
-                static budget => StorageFailure.TimedOut(budget), cancellationToken).ConfigureAwait(false);
+                budget => QueryTimedOut(budget, collectionName, request, "hot_conn", started), cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -367,12 +372,13 @@ public sealed partial class DocumentEngine
         }
 
         var openOutcome = await OpenHotExistingAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
         return openOutcome switch
         {
             HotConnectionScope connScope when singleStatement => await RunSingleReadAsync<QueryDocumentsOutcome>(
-                connScope, scope => LoadAndQueryAsync(databaseKey, scope, collectionName, request, scope.Token), static failure => failure, useDeadline: true, cancellationToken).ConfigureAwait(false),
+                connScope, scope => LoadAndQueryAsync(databaseKey, scope, collectionName, request, scope.Token), failure => EnrichQueryTimeout(failure, collectionName, request, "slow_single", started), useDeadline: true, cancellationToken).ConfigureAwait(false),
             HotConnectionScope connScope => await RunReadAsync<QueryDocumentsOutcome>(
-                connScope, scope => LoadAndQueryAsync(databaseKey, scope, collectionName, request, scope.Token), static failure => failure, cancellationToken).ConfigureAwait(false),
+                connScope, scope => LoadAndQueryAsync(databaseKey, scope, collectionName, request, scope.Token), failure => EnrichQueryTimeout(failure, collectionName, request, "slow_tx", started), cancellationToken).ConfigureAwait(false),
             DatabaseAbsent => new QueryResponse([], request.IncludeTotal ? 0 : -1, request.Limit, request.Offset),
             SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
@@ -784,4 +790,8 @@ public sealed partial class DocumentEngine
         var items = alreadyProjected ? paged.Docs : ProjectSelect(paged.Docs, request.Select, request.Include);
         return new QueryResponse(items, total, request.Limit, request.Offset, nextCursor);
     }
+
+    private static StorageFailure EnrichQueryTimeout(StorageFailure failure, string collection, QueryRequest req, string path, long started) => failure.Kind is StorageTimedOut t ? QueryTimedOut(t.Budget, collection, req, path, started) : failure;
+    private static StorageFailure QueryTimedOut(TimeSpan budget, string collection, QueryRequest req, string path, long started) => new($"The operation exceeded its {(long)budget.TotalMilliseconds} ms time budget and was stopped (collection={collection}, path={path}, elapsedMs={(long)System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds}, where={(req.Where is null ? "none" : $"{req.Where.Op}:{CountFilterNodes(req.Where)}")}, sort={(req.Sort is not { Count: > 0 } ? "default" : string.Join(',', req.Sort.Take(3).Select(static s => $"{s?.Field}:{(s?.Direction == SortDirection.Desc ? "desc" : "asc")}")))}, limit={req.Limit}, offset={req.Offset}, cursor={req.Cursor is not null}, includeTotal={req.IncludeTotal}, select={req.Select?.Count ?? 0}, include={req.Include?.Count ?? 0}).", new StorageTimedOut(budget));
+    private static int CountFilterNodes(FilterNode? node, int depth = 0) { if (node is null || depth > 16) { return 0; } var n = 1; if (node.Children is { } c) { for (var i = 0; i < c.Count; i++) { n += CountFilterNodes(c[i], depth + 1); } } if (node.RelationFilter is { } r) { n += CountFilterNodes(r, depth + 1); } return n; }
 }

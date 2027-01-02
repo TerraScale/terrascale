@@ -55,13 +55,27 @@ public sealed partial class DocumentEngine
         IReadOnlySet<DeclaredIndexKey> blocked,
         CancellationToken cancellationToken = default)
     {
-        if (!Identifiers.IsValidDatabaseKey(databaseKey) || _hot.TryEnterReader(databaseKey) is not { } slot)
+        if (!Identifiers.IsValidDatabaseKey(databaseKey)
+            || _pendingRemoteDeletes.ContainsKey(databaseKey)
+            || _hot.TryEnterReader(databaseKey) is not { } slot)
         {
             return new DefaultIndexDatabaseCold(databaseKey);
         }
 
+        if (slot.State != HotState.Hot || !File.Exists(slot.Path))
+        {
+            slot.ExitReader();
+            return new DefaultIndexDatabaseCold(databaseKey);
+        }
+
         var rowCounts = new Dictionary<string, long>(StringComparer.Ordinal);
-        var opened = await OpenTrackedAsync(slot, cancellationToken).ConfigureAwait(false);
+        var opened = await OpenExistingTrackedAsync(slot, cancellationToken).ConfigureAwait(false);
+        if (opened is SqliteStorageFailure
+            && (slot.State != HotState.Hot || !File.Exists(slot.Path) || _pendingRemoteDeletes.ContainsKey(databaseKey)))
+        {
+            return new DefaultIndexDatabaseCold(databaseKey);
+        }
+
         var surveyed = opened switch
         {
             SqliteConnection conn => await SurveyDefaultIndexesAsync(conn, databaseKey, maxRows, blocked, rowCounts, cancellationToken).ConfigureAwait(false),
@@ -105,15 +119,19 @@ public sealed partial class DocumentEngine
         await using (lease)
         {
             var started = timeProvider.GetTimestamp();
-            if (!_hot.IsHot(databaseKey))
+            if (!_hot.IsHot(databaseKey)
+                || _pendingRemoteDeletes.ContainsKey(databaseKey)
+                || _hot.Peek(databaseKey) is not { State: HotState.Hot } slot
+                || !File.Exists(slot.Path))
             {
                 return new DefaultIndexDatabaseCold(databaseKey);
             }
 
-            var opened = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+            var opened = await OpenExistingLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
             return opened switch
             {
                 SqliteConnection conn => await ApplyDefaultIndexStepAsync(conn, databaseKey, maxRows, blocked, rowCounts, started, cancellationToken).ConfigureAwait(false),
+                DatabaseAbsent => new DefaultIndexDatabaseCold(databaseKey),
                 SqliteBusy b => new StorageFailure(b.Detail),
                 SqliteStorageFailure f => new StorageFailure(f.Detail),
             };

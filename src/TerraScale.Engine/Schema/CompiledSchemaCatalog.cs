@@ -461,11 +461,19 @@ internal sealed class CompiledCollection
                 || (sortCount > 1 && !TryMatchSimpleSort(sorts[1], out s1, out sort1Desc))) { return false; }
         }
 
+        if (request.IncludeTotal && filterCount > 0 && ShouldUseCatalogCountPath(f0, f1, f2, f3, filterCount, opFlags, sortCount, s0)) { return false; }
         var flags = (uint)filterCount | ((uint)sortCount << 3) | ((request.Offset == 0 ? 1u : 0u) << 5)
             | (opFlags << 6) | ((sort0Desc ? 1u : 0u) << 18) | ((sort1Desc ? 1u : 0u) << 19);
         plan = GetOrCreateSimpleQueryPlan(new SimpleQueryPlanKey(f0, f1, f2, f3, s0, s1, flags, request.IncludeTotal));
         return true;
     }
+
+    private bool ShouldUseCatalogCountPath(int f0, int f1, int f2, int f3, int filterCount, uint opFlags, int sortCount, int s0) =>
+        (NativeFunctions.AreRegistered && sortCount > 0 && s0 != -1 && s0 != -2 && (s0 == -3 ? !QueryCompiler.HasDeclaredIndex(Schema, "updatedAt") : !IsFieldIndexed(s0)))
+        || !(IsSimpleSeek(f0, opFlags & 0x7u) || (filterCount > 1 && IsSimpleSeek(f1, (opFlags >> 3) & 0x7u)) || (filterCount > 2 && IsSimpleSeek(f2, (opFlags >> 6) & 0x7u)) || (filterCount > 3 && IsSimpleSeek(f3, (opFlags >> 9) & 0x7u)));
+    private bool IsSimpleSeek(int f, uint op) => op != 1u && IsFieldIndexed(f);
+    private bool IsFieldIndexed(int f) =>
+        f == -1 || Schema.Fields[f] is { Unique: true } or { Type: FieldType.Ref } || Schema.Indexes.Any(i => i.Fields is [var first, ..] && string.Equals(first, Schema.Fields[f].Name, StringComparison.Ordinal));
 
     private CompiledSimpleQueryPlan GetOrCreateSimpleQueryPlan(SimpleQueryPlanKey key)
     {

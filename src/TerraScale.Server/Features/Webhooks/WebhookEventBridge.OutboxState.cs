@@ -25,8 +25,8 @@ public sealed partial class WebhookEventBridge
             var started = read switch
             {
                 LocalConsumerPosition position => await ResolveStartedAtAsync(position, cancellationToken),
-                DatabaseNotLocal => Failed(SystemNotLocal),
-                TerraScale.Engine.StorageFailure failure => Failed(failure.Detail),
+                DatabaseNotLocal => Failed("start_outbox", SystemStore.SystemDb, SystemNotLocal),
+                TerraScale.Engine.StorageFailure failure => Failed("start_outbox", SystemStore.SystemDb, failure.Detail, failure.Kind is StorageContended),
             };
             return started && await ResumeOutboxAsync(cancellationToken);
         }
@@ -55,8 +55,8 @@ public sealed partial class WebhookEventBridge
         return found switch
         {
             OpLogStart start => await CreateSystemCursorAsync(position, start.AfterSeq, cancellationToken),
-            DatabaseNotLocal => Failed(SystemNotLocal),
-            TerraScale.Engine.StorageFailure failure => Failed(failure.Detail),
+            DatabaseNotLocal => Failed("resolve_start", SystemStore.SystemDb, SystemNotLocal),
+            TerraScale.Engine.StorageFailure failure => Failed("resolve_start", SystemStore.SystemDb, failure.Detail, failure.Kind is StorageContended),
         };
     }
 
@@ -69,8 +69,8 @@ public sealed partial class WebhookEventBridge
         {
             LocalConsumerAdvanced => true,
             LocalConsumerMoved => false,
-            DatabaseNotLocal => Failed(SystemNotLocal),
-            TerraScale.Engine.StorageFailure failure => Failed(failure.Detail),
+            DatabaseNotLocal => Failed("create_system_cursor", SystemStore.SystemDb, SystemNotLocal),
+            TerraScale.Engine.StorageFailure failure => Failed("create_system_cursor", SystemStore.SystemDb, failure.Detail, failure.Kind is StorageContended),
         };
     }
 
@@ -81,7 +81,7 @@ public sealed partial class WebhookEventBridge
         var applied = listed switch
         {
             IReadOnlyList<WebhookRecord> hooks => ApplyHooks(hooks),
-            WebhookStorageFailure failure => Failed(failure.Message),
+            WebhookStorageFailure failure => Failed("resume_hooks", SystemStore.SystemDb, failure.Message),
         };
         if (!applied)
         {
@@ -104,7 +104,7 @@ public sealed partial class WebhookEventBridge
             reloaded = listed switch
             {
                 IReadOnlyList<WebhookRecord> hooks => ApplyHooks(hooks),
-                WebhookStorageFailure failure => Failed(failure.Message),
+                WebhookStorageFailure failure => Failed("reload_hooks", SystemStore.SystemDb, failure.Message),
             };
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -231,9 +231,9 @@ public sealed partial class WebhookEventBridge
             .OrderBy(static entry => entry.Id, StringComparer.Ordinal)
             .Select(static entry => string.Create(CultureInfo.InvariantCulture, $"{entry.Id}#{entry.Hlc}")));
 
-    private bool Failed(string detail)
+    private bool Failed(string operation, string databaseKey, string detail, bool contended = false)
     {
-        LogStorageFailed(logger, detail);
+        ReportStorageFailure(operation, databaseKey, detail, contended);
         return false;
     }
 

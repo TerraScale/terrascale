@@ -445,7 +445,7 @@ public sealed partial class DocumentEngine
         {
             IReadOnlyList<OpLogStats> found when found.Count > 0 => found[0],
             IReadOnlyList<OpLogStats> => new OpLogStats(0, 0),
-            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }
@@ -456,7 +456,7 @@ public sealed partial class DocumentEngine
         SqliteUniqueViolation u => new StorageFailure(u.Detail),
         SqliteForeignKeyViolation fk => new StorageFailure(fk.Detail),
         SqliteConstraintViolation c => new StorageFailure(c.Detail),
-        SqliteBusy b => new StorageFailure(b.Detail),
+        SqliteBusy b => StorageFailure.Busy(b.Detail),
         SqliteStorageFailure f => new StorageFailure(f.Detail),
     };
 }

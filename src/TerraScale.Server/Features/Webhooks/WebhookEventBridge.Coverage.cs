@@ -297,14 +297,14 @@ public sealed partial class WebhookEventBridge
 
         if (await DropRecordedAsync(deliveries, time.GetUtcNow() + ReplayMargin, cancellationToken) is { } dropFailure)
         {
-            return Failed(dropFailure.Message);
+            return Failed("drop_recorded", origin, dropFailure.Message);
         }
 
         var queued = await PersistDeliveriesAsync(deliveries, cancellationToken);
         return queued switch
         {
             WebhookDeliveriesInserted inserted => CoveredQueued(inserted, origin),
-            WebhookStorageFailure failure => Failed(failure.Message),
+            WebhookStorageFailure failure => Failed("queue_covered", origin, failure.Message),
         };
     }
 

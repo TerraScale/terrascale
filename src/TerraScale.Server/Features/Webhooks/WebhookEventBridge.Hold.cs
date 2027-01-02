@@ -69,7 +69,7 @@ public sealed partial class WebhookEventBridge
     {
         if (await DropRecordedAsync(deliveries, _bridgeStartedAt, cancellationToken) is { } dropFailure)
         {
-            return RetryLater(dropFailure.Message);
+            return RetryLater("drop_recorded", position.DatabaseKey, dropFailure.Message);
         }
 
         var cutoff = time.GetUtcNow() - WebhookTakeover.Grace;
@@ -92,7 +92,7 @@ public sealed partial class WebhookEventBridge
                 var queued = await PersistDeliveriesAsync(deliveries, cancellationToken);
                 if (queued is WebhookStorageFailure failed)
                 {
-                    return RetryLater(failed.Message);
+                    return RetryLater("persist_deliveries", position.DatabaseKey, failed.Message);
                 }
             }
 
@@ -119,7 +119,7 @@ public sealed partial class WebhookEventBridge
         List<NewWebhookDelivery> fresh = held is null ? deliveries : [.. deliveries.Where(delivery => Ulid.Parse(delivery.Id).Time > cutoff)];
         if (await EnqueueScannedAsync(fresh, cancellationToken) is { } freshFailure)
         {
-            return RetryLater(freshFailure.Message);
+            return RetryLater("enqueue_fresh", position.DatabaseKey, freshFailure.Message);
         }
 
         if (!ahead && held is { } boundary && boundary > 0)
@@ -347,7 +347,7 @@ public sealed partial class WebhookEventBridge
 
         if (syncFailure is { } failed)
         {
-            LogStorageFailed(logger, failed.Message);
+            ReportStorageFailure("sync_deliveries", batch[0].DatabaseKey, failed.Message);
             DropInflightAndNotify(batch);
             if (!cancellationToken.IsCancellationRequested)
             {
@@ -391,20 +391,23 @@ public sealed partial class WebhookEventBridge
             switch (advanced)
             {
                 case LocalConsumerAdvanced:
+                    ClearContention(item.DatabaseKey);
                     CompleteInflightSuccess(item);
                     _pins.Release(item.DatabaseKey, IsHeldNeeded);
                     break;
                 case LocalConsumerMoved:
+                    ClearContention(item.DatabaseKey);
                     ClearInflightKey(item.DatabaseKey);
                     MarkDirty(item.DatabaseKey);
                     _pins.Release(item.DatabaseKey, IsHeldNeeded);
                     break;
                 case DatabaseNotLocal:
+                    ClearContention(item.DatabaseKey);
                     ClearInflightKey(item.DatabaseKey);
                     _pins.Release(item.DatabaseKey, IsHeldNeeded);
                     break;
                 case TerraScale.Engine.StorageFailure failure:
-                    LogStorageFailed(logger, failure.Detail);
+                    ReportStorageFailure("advance_cursor", item.DatabaseKey, failure.Detail, failure.Kind is StorageContended);
                     ClearInflightKey(item.DatabaseKey);
                     (retry ??= []).Add(item.DatabaseKey);
                     break;

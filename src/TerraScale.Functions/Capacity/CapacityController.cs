@@ -124,7 +124,7 @@ public sealed partial class CapacityController(
         var health = pool.Health;
         var working = settings.Current.Limits;
         var margin = working.Margin;
-        Announce(guard.OnPressure(pressure.SomeAvg10(), margin));
+        Announce(guard.OnPressure(pressure.Read(), margin));
         var grants = admission.Grants;
         if (admission.Running > 0 || grants != grantsSeen)
         {

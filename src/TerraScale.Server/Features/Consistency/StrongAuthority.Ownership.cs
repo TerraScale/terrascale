@@ -650,7 +650,7 @@ public sealed partial class StrongAuthority
                     return false;
                 }
 
-                StepDown(state, $"handing over to {backup}");
+                StepDown(state, $"handing over to {backup}", expected: true);
                 var answer = await _peers.PostAsync(peer, "take-over", new StrongTakeOverRequest(state.Key, current, state.Revision, state.Index), StrongPeerClient.TakeOverTimeout, cancellationToken).ConfigureAwait(false);
                 if (answer is { Ok: true, Entry: { } next })
                 {

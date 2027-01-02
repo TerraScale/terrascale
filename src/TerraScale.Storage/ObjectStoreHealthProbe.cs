@@ -24,6 +24,8 @@ public sealed class ObjectStoreHealthProbe(ObjectStoreClient client, TimeProvide
     private readonly Lock _state = new();
     private StorageProbeResult? _cached;
     private DateTimeOffset _expiresAt = DateTimeOffset.MinValue;
+    private int _refreshing;
+    private int _disposed;
 
     public bool IsEnabled => client.IsEnabled;
 
@@ -38,6 +40,26 @@ public sealed class ObjectStoreHealthProbe(ObjectStoreClient client, TimeProvide
                 return _cached;
             }
         }
+    }
+
+    public StorageProbeResult? PeekAndRefresh(CancellationToken shutdownToken = default)
+    {
+        if (!client.IsEnabled)
+        {
+            return new StorageProbeDisabled();
+        }
+
+        if (Fresh() is { } fresh)
+        {
+            return fresh;
+        }
+
+        if (Volatile.Read(ref _disposed) == 0 && Interlocked.Exchange(ref _refreshing, 1) == 0)
+        {
+            _ = Task.Run(() => RefreshInBackgroundAsync(shutdownToken), CancellationToken.None);
+        }
+
+        return Last;
     }
 
     public async ValueTask<StorageProbeResult> CheckAsync(CancellationToken cancellationToken = default)
@@ -76,7 +98,29 @@ public sealed class ObjectStoreHealthProbe(ObjectStoreClient client, TimeProvide
         }
     }
 
-    public void Dispose() => _gate.Dispose();
+    public void Dispose()
+    {
+        Volatile.Write(ref _disposed, 1);
+        _gate.Dispose();
+    }
+
+    private async Task RefreshInBackgroundAsync(CancellationToken shutdownToken)
+    {
+        try
+        {
+            if (Volatile.Read(ref _disposed) == 0 && !shutdownToken.IsCancellationRequested)
+            {
+                await CheckAsync(shutdownToken).ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+        }
+        finally
+        {
+            Volatile.Write(ref _refreshing, 0);
+        }
+    }
 
     private StorageProbeResult? Fresh()
     {

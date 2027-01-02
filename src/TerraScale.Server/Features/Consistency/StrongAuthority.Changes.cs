@@ -275,7 +275,7 @@ public sealed partial class StrongAuthority
         Note(database);
         foreach (var state in _databases.Values.Where(state => string.Equals(state.DatabaseId, database.Id, StringComparison.Ordinal) && !state.Matches(database)))
         {
-            await ForgetAsync(state, cancellationToken).ConfigureAwait(false);
+            await ForgetAsync(state, ForgetReason(state, database), cancellationToken).ConfigureAwait(false);
         }
 
         if (database.IsStrong && DatabaseRegions.AllowsRegion(database.Regions, _config.Region))

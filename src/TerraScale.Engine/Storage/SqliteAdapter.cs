@@ -85,7 +85,7 @@ internal static partial class SqliteAdapter
 
     private const int MaxCachedCommands = 64;
 
-    public const long DefaultMmapSizeBytes = 67108864;
+    public static readonly long DefaultMmapSizeBytes = OperatingSystem.IsLinux() && IntPtr.Size == 8 ? 536870912L : 67108864L;
 
     public const int DefaultWalAutoCheckpoint = 0;
     internal const int BusyTimeoutMilliseconds = 5000;
@@ -102,7 +102,7 @@ internal static partial class SqliteAdapter
 
     private static readonly ConcurrentDictionary<string, HandleBucket> PooledHandleBuckets = new(StringComparer.Ordinal);
 
-    public const string NewDatabasePragma = "PRAGMA auto_vacuum = NONE;";
+    public const string NewDatabasePragma = "PRAGMA auto_vacuum = INCREMENTAL;";
 
     private const string WriterPragmas = "PRAGMA mmap_size = 0;";
 

@@ -211,6 +211,11 @@ public sealed partial class WebhookEventBridge
             }
 
             var step = await AdvanceSafelyAsync(key, cancellationToken);
+            if (step is OutboxDone or OutboxMore)
+            {
+                ClearContention(key);
+            }
+
             NoteProgress(key, step, time.GetUtcNow());
             _ = step switch
             {
@@ -310,7 +315,7 @@ public sealed partial class WebhookEventBridge
             LocalConsumerBatch { Batch: { } batch } combined => await ApplyBatchAsync(combined.Position, batch, projectId, database, project, usedAhead, rewinding: false, cancellationToken),
             LocalConsumerBatch combined => await ScanProjectDatabaseAsync(combined.Position, projectId, database, project, cancellationToken),
             DatabaseNotLocal => new OutboxDone(),
-            TerraScale.Engine.StorageFailure failure => RetryLater(failure.Detail),
+            TerraScale.Engine.StorageFailure failure => RetryLater("read_oplog", databaseKey, failure.Detail, failure.Kind is StorageContended),
         };
     }
 
@@ -341,7 +346,7 @@ public sealed partial class WebhookEventBridge
         {
             OpLogBatch batch => await ApplyBatchAsync(position, batch, projectId, database, project, ahead is not null, rewind is not null, cancellationToken),
             DatabaseNotLocal => new OutboxDone(),
-            TerraScale.Engine.StorageFailure failure => RetryLater(failure.Detail),
+            TerraScale.Engine.StorageFailure failure => RetryLater("scan_oplog", position.DatabaseKey, failure.Detail, failure.Kind is StorageContended),
         };
     }
 
@@ -383,7 +388,8 @@ public sealed partial class WebhookEventBridge
             var found = await systemStore.GetDatabaseByNameAsync(projectId, database, cancellationToken);
             if (found is not DatabaseInfo db || !DatabaseReadiness.IsReady(db))
             {
-                return RetryLater(DatabaseReadiness.Message);
+                LogForkPreparing(logger, position.DatabaseKey);
+                return new OutboxRetry();
             }
             if (db.ForkNode == engine.NodeId)
             {
@@ -416,8 +422,8 @@ public sealed partial class WebhookEventBridge
         return read switch
         {
             LocalConsumerPosition position => await ScanSystemAsync(position, cancellationToken),
-            DatabaseNotLocal => RetryLater(SystemNotLocal),
-            TerraScale.Engine.StorageFailure failure => RetryLater(failure.Detail),
+            DatabaseNotLocal => RetryLater("read_system_cursor", SystemStore.SystemDb, SystemNotLocal),
+            TerraScale.Engine.StorageFailure failure => RetryLater("read_system_cursor", SystemStore.SystemDb, failure.Detail, failure.Kind is StorageContended),
         };
     }
 
@@ -472,7 +478,7 @@ public sealed partial class WebhookEventBridge
         return read switch
         {
             ChangeFeedPage page => await ApplyDatabaseEntriesAsync(position, page, ahead is not null, rewind is not null, cancellationToken),
-            TerraScale.Engine.StorageFailure failure => RetryLater(failure.Detail),
+            TerraScale.Engine.StorageFailure failure => RetryLater("scan_system", position.DatabaseKey, failure.Detail, failure.Kind is StorageContended),
         };
     }
 
@@ -539,7 +545,7 @@ public sealed partial class WebhookEventBridge
             LocalConsumerAdvanced => hasMore ? new OutboxMore() : new OutboxDone(),
             LocalConsumerMoved => new OutboxMore(),
             DatabaseNotLocal => new OutboxDone(),
-            TerraScale.Engine.StorageFailure failure => RetryLater(failure.Detail),
+            TerraScale.Engine.StorageFailure failure => RetryLater("advance_cursor", position.DatabaseKey, failure.Detail, failure.Kind is StorageContended),
         };
     }
 
@@ -551,7 +557,7 @@ public sealed partial class WebhookEventBridge
             LocalConsumerPosition { Mark: null } => new OutboxDone(),
             LocalConsumerPosition => await DeleteCursorAsync(databaseKey, cancellationToken),
             DatabaseNotLocal => new OutboxDone(),
-            TerraScale.Engine.StorageFailure failure => RetryLater(failure.Detail),
+            TerraScale.Engine.StorageFailure failure => RetryLater("read_cursor", databaseKey, failure.Detail, failure.Kind is StorageContended),
         };
     }
 
@@ -563,13 +569,13 @@ public sealed partial class WebhookEventBridge
         {
             LocalConsumerRetired => new OutboxDone(),
             DatabaseNotLocal => new OutboxDone(),
-            TerraScale.Engine.StorageFailure failure => RetryLater(failure.Detail),
+            TerraScale.Engine.StorageFailure failure => RetryLater("retire_cursor", databaseKey, failure.Detail, failure.Kind is StorageContended),
         };
     }
 
-    private OutboxStep RetryLater(string detail)
+    private OutboxStep RetryLater(string operation, string databaseKey, string detail, bool contended = false)
     {
-        LogStorageFailed(logger, detail);
+        ReportStorageFailure(operation, databaseKey, detail, contended);
         return new OutboxRetry();
     }
 
