@@ -375,6 +375,9 @@ public sealed class DatabaseRegionProxyMiddleware(
             {
                 case RegionProxied:
                     return;
+                case RegionProxyDeferred:
+                    lastError = "peer deferred request";
+                    break;
                 case RegionProxyTimedOut timedOut when !context.Response.HasStarted:
                     context.Response.Headers.RetryAfter = "5";
                     await WriteUnavailableAsync(

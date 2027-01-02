@@ -8,13 +8,17 @@ namespace TerraScale.Server.Features.Databases;
 
 public readonly record struct RegionProxied(int StatusCode);
 
+public readonly record struct RegionProxyDeferred(int StatusCode);
+
 public readonly record struct RegionProxyTransportFailed(string Reason, bool Connected);
 
 public readonly record struct RegionProxyTimedOut(string Node, TimeSpan Limit);
 
-public readonly union RegionProxyOutcome(RegionProxied, RegionProxyTransportFailed, RegionProxyTimedOut);
+public readonly union RegionProxyOutcome(RegionProxied, RegionProxyDeferred, RegionProxyTransportFailed, RegionProxyTimedOut);
 public sealed partial class RegionProxyClient : IDisposable
 {
+    public const string NothingWrittenHeader = "X-TerraScale-Nothing-Written";
+
     private static readonly HashSet<string> HopByHopHeaders = new(StringComparer.OrdinalIgnoreCase)
     {
         "Connection",
@@ -41,6 +45,7 @@ public sealed partial class RegionProxyClient : IDisposable
         "Date",
         "CDN-Cache-Control",
         DatabaseRegions.RegionsHeader,
+        NothingWrittenHeader,
     };
 
     private readonly HttpClient _http;
@@ -92,7 +97,8 @@ public sealed partial class RegionProxyClient : IDisposable
         PeerDescriptor peer,
         IReadOnlyList<string>? regions,
         CancellationToken readBudget,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool deferRetryableUnavailable = false)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(peer);
@@ -111,7 +117,10 @@ public sealed partial class RegionProxyClient : IDisposable
         using var upstreamRequest = new HttpRequestMessage(new HttpMethod(context.Request.Method), targetUri);
         if (HasRequestBody(context.Request))
         {
-            upstreamRequest.Content = new StreamContent(context.Request.Body);
+            var body = deferRetryableUnavailable && context.Request.Body.CanSeek
+                ? new LeaveOpenReadStream(context.Request.Body)
+                : context.Request.Body;
+            upstreamRequest.Content = new StreamContent(body);
         }
 
         CopyRequestHeaders(context.Request, upstreamRequest);
@@ -137,6 +146,15 @@ public sealed partial class RegionProxyClient : IDisposable
         {
             LogUpstreamHeadersTimedOut(_logger, peer.Node, context.Request.Method, ReadLimit.TotalSeconds);
             return new RegionProxyTimedOut(peer.Node, ReadLimit);
+        }
+
+        if (deferRetryableUnavailable
+            && upstreamResponse.StatusCode == System.Net.HttpStatusCode.ServiceUnavailable
+            && HasNothingWrittenHeader(upstreamResponse))
+        {
+            var deferredStatus = (int)upstreamResponse.StatusCode;
+            upstreamResponse.Dispose();
+            return new RegionProxyDeferred(deferredStatus);
         }
 
         using (upstreamResponse)
@@ -367,6 +385,41 @@ public sealed partial class RegionProxyClient : IDisposable
         }
 
         return tokens;
+    }
+
+    private static bool HasNothingWrittenHeader(HttpResponseMessage response) =>
+        response.Headers.TryGetValues(NothingWrittenHeader, out var values)
+        && values.Any(static value => string.Equals(value, "1", StringComparison.Ordinal));
+
+    private sealed class LeaveOpenReadStream(Stream inner) : Stream
+    {
+        public override bool CanRead => inner.CanRead;
+        public override bool CanSeek => inner.CanSeek;
+        public override bool CanWrite => false;
+        public override long Length => inner.Length;
+        public override long Position
+        {
+            get => inner.Position;
+            set => inner.Position = value;
+        }
+
+        public override void Flush()
+        {
+        }
+
+        public override Task FlushAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+        public override int Read(byte[] buffer, int offset, int count) => inner.Read(buffer, offset, count);
+        public override int Read(Span<byte> buffer) => inner.Read(buffer);
+        public override int ReadByte() => inner.ReadByte();
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) => inner.ReadAsync(buffer, offset, count, cancellationToken);
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) => inner.ReadAsync(buffer, cancellationToken);
+        public override long Seek(long offset, SeekOrigin origin) => inner.Seek(offset, origin);
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override void CopyTo(Stream destination, int bufferSize) => inner.CopyTo(destination, bufferSize);
+        public override Task CopyToAsync(Stream destination, int bufferSize, CancellationToken cancellationToken) => inner.CopyToAsync(destination, bufferSize, cancellationToken);
+        protected override void Dispose(bool disposing) => base.Dispose(disposing);
+        public override ValueTask DisposeAsync() => base.DisposeAsync();
     }
 
     private static HashSet<string>? CollectConnectionTokens(System.Net.Http.Headers.HttpResponseHeaders headers)

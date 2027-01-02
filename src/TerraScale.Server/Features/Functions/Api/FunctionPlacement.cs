@@ -72,7 +72,7 @@ public sealed class FunctionPlacement(
             {
                 case RegionProxied:
                     return new AnsweredElsewhere();
-                case RegionProxyTransportFailed { Connected: false }:
+                case RegionProxyTransportFailed { Connected: false } or RegionProxyDeferred:
                     break;
                 case RegionProxyTransportFailed or RegionProxyTimedOut:
                     return new FunctionProblem(

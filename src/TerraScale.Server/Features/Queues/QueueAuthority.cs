@@ -361,7 +361,7 @@ public sealed partial class QueueAuthority : IHostedLifecycleService, IDisposabl
             {
                 RegionProxied => Results.Empty,
                 RegionProxyTransportFailed { Connected: false } when RegionProxyClient.HasRequestBody(request) => NothingStored(context, database, waited),
-                RegionProxyTransportFailed or RegionProxyTimedOut => UnavailableWithRetry(context, database),
+                RegionProxyDeferred or RegionProxyTransportFailed or RegionProxyTimedOut => UnavailableWithRetry(context, database),
             };
         }
         finally

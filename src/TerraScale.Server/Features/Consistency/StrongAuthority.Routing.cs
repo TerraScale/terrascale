@@ -9,10 +9,11 @@ public sealed partial class StrongAuthority
     public const string HopHeader = "X-TerraScale-Strong-Hop";
 
     private const int RetryAfterSeconds = 1;
-    private static readonly TimeSpan ReadTransitionBudget = TimeSpan.FromMilliseconds(2500);
-    private const int ReadRetryInitialDelayMs = 150;
+    private const long MaxRetryableWriteBodyBytes = 256 * 1024;
+    private static readonly TimeSpan ReadTransitionBudget = TimeSpan.FromMilliseconds(3500);
+    private const int ReadRetryInitialDelayMs = 75;
     private const int ReadRetryStepDelayMs = 75;
-    private const int ReadRetryMaxDelayMs = 300;
+    private const int ReadRetryMaxDelayMs = 250;
 
     internal async ValueTask<StrongRoute> RouteAsync(HttpContext context, DatabaseInfo database, CancellationToken cancellationToken, bool atHome = false)
     {
@@ -58,21 +59,21 @@ public sealed partial class StrongAuthority
             ForgetHop(context);
         }
 
-        var canRetryRead = IsSafeToRepeat(context.Request)
-            && !context.Request.Headers.ContainsKey(HopHeader)
-            && _discovery.GetPeers().Count > 0;
-        var deadline = canRetryRead ? _time.GetTimestamp() + (long)(ReadTransitionBudget.TotalSeconds * _time.TimestampFrequency) : 0;
+        var isSafeRead = IsSafeToRepeat(context.Request) && !RegionProxyClient.HasRequestBody(context.Request);
+        var forwarded = context.Request.Headers.ContainsKey(HopHeader);
+        var canRetry = !forwarded && _discovery.GetPeers().Count > 0;
+        var deadline = canRetry ? _time.GetTimestamp() + (long)(ReadTransitionBudget.TotalSeconds * _time.TimestampFrequency) : 0;
         var delayMs = ReadRetryInitialDelayMs;
         var retrying = false;
 
         while (true)
         {
-            if (await TryRouteAsync(context, database, state, retrying, cancellationToken).ConfigureAwait(false) is { } resolved)
+            if (await TryRouteAsync(context, database, state, isSafeRead, forwarded, retrying, cancellationToken).ConfigureAwait(false) is { } resolved)
             {
                 return resolved;
             }
 
-            if (!canRetryRead || context.Response.HasStarted || cancellationToken.IsCancellationRequested)
+            if (!canRetry || context.Response.HasStarted || cancellationToken.IsCancellationRequested)
             {
                 return new StrongNotServed(Unavailable(context));
             }
@@ -95,7 +96,14 @@ public sealed partial class StrongAuthority
         }
     }
 
-    private async ValueTask<StrongRoute?> TryRouteAsync(HttpContext context, DatabaseInfo database, StrongDatabase state, bool retrying, CancellationToken cancellationToken)
+    private async ValueTask<StrongRoute?> TryRouteAsync(
+        HttpContext context,
+        DatabaseInfo database,
+        StrongDatabase state,
+        bool isSafeRead,
+        bool forwarded,
+        bool retrying,
+        CancellationToken cancellationToken)
     {
         if (await CanReadAsync(state, cancellationToken).ConfigureAwait(false))
         {
@@ -105,7 +113,7 @@ public sealed partial class StrongAuthority
         if ((state.Entry is null || retrying) && await FindOwnerAsync(state, cancellationToken).ConfigureAwait(false) is null)
         {
             if (IsChanging(database) || IsOutdated(database)) { return new StrongModeChanged(); }
-            return await ForwardToRegionAsync(context, state, cancellationToken).ConfigureAwait(false);
+            return await ForwardToRegionAsync(context, state, isSafeRead, forwarded, cancellationToken).ConfigureAwait(false);
         }
 
         if (IsChanging(database) || IsOutdated(database)) { return new StrongModeChanged(); }
@@ -114,7 +122,6 @@ public sealed partial class StrongAuthority
             return await ServeHereAsync(context, state, cancellationToken).ConfigureAwait(false);
         }
 
-        var forwarded = context.Request.Headers.ContainsKey(HopHeader);
         if (forwarded || state.Entry?.Owner == _config.Node)
         {
             await FindOwnerAsync(state, cancellationToken).ConfigureAwait(false);
@@ -133,7 +140,7 @@ public sealed partial class StrongAuthority
                 break;
             }
 
-            switch (await ForwardAsync(context, state, peer, cancellationToken).ConfigureAwait(false))
+            switch (await ForwardAsync(context, state, peer, isSafeRead, forwarded, cancellationToken).ConfigureAwait(false))
             {
                 case StrongForwarded:
                     return new StrongForwarded();
@@ -170,6 +177,7 @@ public sealed partial class StrongAuthority
             }
         }
 
+        RewindBodyIfSeekable(context.Request);
         return new StrongServedHere();
     }
 
@@ -201,16 +209,21 @@ public sealed partial class StrongAuthority
             StrongStoreUnreachable => null,
         };
 
-    private async ValueTask<StrongRoute?> ForwardToRegionAsync(HttpContext context, StrongDatabase state, CancellationToken cancellationToken)
+    private async ValueTask<StrongRoute?> ForwardToRegionAsync(
+        HttpContext context,
+        StrongDatabase state,
+        bool isSafeRead,
+        bool forwarded,
+        CancellationToken cancellationToken)
     {
-        if (AllowsHere(state) || context.Request.Headers.ContainsKey(HopHeader))
+        if (AllowsHere(state) || forwarded)
         {
             return null;
         }
 
         foreach (var peer in DatabaseRegionProxyMiddleware.SelectTargetPeers(_discovery, state.Regions ?? []))
         {
-            switch (await ForwardAsync(context, state, peer, cancellationToken).ConfigureAwait(false))
+            switch (await ForwardAsync(context, state, peer, isSafeRead, forwarded, cancellationToken).ConfigureAwait(false))
             {
                 case StrongForwarded:
                     return new StrongForwarded();
@@ -226,15 +239,40 @@ public sealed partial class StrongAuthority
         return null;
     }
 
-    private async ValueTask<StrongRoute> ForwardAsync(HttpContext context, StrongDatabase state, PeerDescriptor peer, CancellationToken cancellationToken)
+    private async ValueTask<StrongRoute> ForwardAsync(
+        HttpContext context,
+        StrongDatabase state,
+        PeerDescriptor peer,
+        bool isSafeRead,
+        bool forwarded,
+        CancellationToken cancellationToken)
     {
         var asked = state.Entry is { } entry && string.Equals(entry.Owner, peer.Node, StringComparison.Ordinal) ? entry : null;
+        if (!forwarded && !isSafeRead && !context.Request.Body.CanSeek && !context.WebSockets.IsWebSocketRequest
+            && (context.Request.ContentLength is >= 0 and <= MaxRetryableWriteBodyBytes
+                || (context.Request.ContentLength is null
+                    && context.Request.ContentType is { } contentType
+                    && contentType.StartsWith("application/json", StringComparison.OrdinalIgnoreCase))))
+        {
+            context.Request.EnableBuffering(bufferThreshold: (int)MaxRetryableWriteBodyBytes);
+        }
+
+        var canReplay = isSafeRead || !RegionProxyClient.HasRequestBody(context.Request) || context.Request.Body.CanSeek;
+        var canDefer = !forwarded && canReplay;
+        RewindBodyIfSeekable(context.Request);
+
         using var readBudget = _proxy.StartReadBudget(context.Request);
         context.Request.Headers[HopHeader] = string.Create(System.Globalization.CultureInfo.InvariantCulture, $"epoch={state.Epoch}");
         RegionProxyOutcome outcome;
         try
         {
-            outcome = await _proxy.ForwardAsync(context, peer, state.Regions, readBudget?.Token ?? CancellationToken.None, cancellationToken).ConfigureAwait(false);
+            outcome = await _proxy.ForwardAsync(
+                context,
+                peer,
+                state.Regions,
+                readBudget?.Token ?? CancellationToken.None,
+                cancellationToken,
+                deferRetryableUnavailable: canDefer).ConfigureAwait(false);
         }
         finally
         {
@@ -244,7 +282,8 @@ public sealed partial class StrongAuthority
         return outcome switch
         {
             RegionProxied proxied => Forwarded(state, asked, proxied.StatusCode),
-            RegionProxyTransportFailed failed => AfterTransportFailure(context, state, asked, failed.Connected),
+            RegionProxyDeferred => Deferred(context, state, asked),
+            RegionProxyTransportFailed failed => AfterTransportFailure(context, state, asked, failed.Connected, isSafeRead, canReplay),
             RegionProxyTimedOut => new StrongNotServed(Unavailable(context)),
         };
     }
@@ -259,7 +298,20 @@ public sealed partial class StrongAuthority
         return new StrongForwarded();
     }
 
-    private static StrongRoute AfterTransportFailure(HttpContext context, StrongDatabase state, StrongOwner? asked, bool connected)
+    private static StrongRoute Deferred(HttpContext context, StrongDatabase state, StrongOwner? asked)
+    {
+        state.Forget(asked);
+        RewindBodyIfSeekable(context.Request);
+        return new StrongServedHere();
+    }
+
+    private static StrongRoute AfterTransportFailure(
+        HttpContext context,
+        StrongDatabase state,
+        StrongOwner? asked,
+        bool connected,
+        bool isSafeRead,
+        bool canReplay)
     {
         if (context.Response.HasStarted)
         {
@@ -267,7 +319,19 @@ public sealed partial class StrongAuthority
             return new StrongForwarded();
         }
 
-        if (!connected || IsSafeToRepeat(context.Request))
+        if (!connected)
+        {
+            state.Forget(asked);
+            if (canReplay)
+            {
+                RewindBodyIfSeekable(context.Request);
+                return new StrongServedHere();
+            }
+
+            return new StrongNotServed(Unavailable(context));
+        }
+
+        if (isSafeRead)
         {
             return new StrongServedHere();
         }
@@ -280,6 +344,14 @@ public sealed partial class StrongAuthority
         return new StrongNotServed(RequestAuth.ErrorResult(StatusCodes.Status503ServiceUnavailable, UndecidedCode, TerraScale.Engine.DocumentEngine.StrongUndecidedDetail));
     }
 
+    private static void RewindBodyIfSeekable(HttpRequest request)
+    {
+        if (request.Body.CanSeek && request.Body.Position != 0)
+        {
+            request.Body.Position = 0;
+        }
+    }
+
     private static bool IsSafeToRepeat(HttpRequest request) => HttpMethods.IsGet(request.Method) || HttpMethods.IsHead(request.Method);
 
     internal static void ForgetHop(HttpContext context) => context.Request.Headers.Remove(HopHeader);
@@ -287,6 +359,11 @@ public sealed partial class StrongAuthority
     internal static IResult Unavailable(HttpContext context)
     {
         context.Response.Headers.RetryAfter = RetryAfterSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        if (context.Request.Headers.ContainsKey(HopHeader))
+        {
+            context.Response.Headers[RegionProxyClient.NothingWrittenHeader] = "1";
+        }
+
         return RequestAuth.ErrorResult(
             StatusCodes.Status503ServiceUnavailable,
             UnavailableCode,
