@@ -31,10 +31,7 @@ public sealed partial class DocumentEngine
             return failedTable;
         }
 
-        if (FtsIndex.HasSearchableFields(schema))
-        {
-            statements.Add(SchemaCompiler.BuildCreateFtsSql(schema.Name));
-        }
+        statements.Add(SchemaCompiler.BuildCreateFtsSql(schema.Name));
         if (AddIndexStatements(statements, schema, schema.Indexes) is { } failedIndex)
         {
             return failedIndex;
@@ -153,35 +150,8 @@ public sealed partial class DocumentEngine
         SqliteConnection conn,
         SqliteTransaction tx,
         string collectionName,
-        CancellationToken cancellationToken)
-    {
-        var defRead = await SqliteAdapter.ScalarAsync(
-            conn,
-            tx,
-            "SELECT definition FROM _ts_collections WHERE name = @name LIMIT 1;",
-            [("@name", collectionName)],
-            cancellationToken).ConfigureAwait(false);
-        switch (defRead)
-        {
-            case SqliteScalarValue { Value: string json }
-                when EngineJson.ParseSchema(json) is CollectionDefinition schema && !FtsIndex.HasSearchableFields(schema):
-                return 0;
-            case SqliteScalarValue:
-                break;
-            case SqliteUniqueViolation u:
-                return u;
-            case SqliteForeignKeyViolation fk:
-                return fk;
-            case SqliteConstraintViolation c:
-                return c;
-            case SqliteBusy b:
-                return b;
-            case SqliteStorageFailure f:
-                return f;
-        }
-
-        return FromWrite(await SqliteAdapter.ExecuteAsync(conn, tx, SchemaCompiler.BuildCreateFtsSql(collectionName), [], cancellationToken).ConfigureAwait(false));
-    }
+        CancellationToken cancellationToken) =>
+        FromWrite(await SqliteAdapter.ExecuteAsync(conn, tx, SchemaCompiler.BuildCreateFtsSql(collectionName), [], cancellationToken).ConfigureAwait(false));
 
     internal static async ValueTask<SchemaDdlOutcome> ApplyAddFieldDdlAsync(
         SqliteConnection conn,

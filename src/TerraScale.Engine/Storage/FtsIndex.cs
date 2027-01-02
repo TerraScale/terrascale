@@ -249,13 +249,10 @@ internal static class FtsIndex
         CollectionDefinition schema,
         CancellationToken cancellationToken)
     {
-        if (!HasSearchableFields(schema))
-        {
-            return await SqliteAdapter.ExecuteAsync(conn, tx, SchemaCompiler.BuildDropFtsSql(schema.Name), [], cancellationToken).ConfigureAwait(false);
-        }
         var recreate = $"{SchemaCompiler.BuildDropFtsSql(schema.Name)} {SchemaCompiler.BuildCreateFtsSql(schema.Name)}";
         var reset = await SqliteAdapter.ExecuteAsync(conn, tx, recreate, [], cancellationToken).ConfigureAwait(false);
         if (reset is not int) { return reset; }
+        if (!HasSearchableFields(schema)) { return 0; }
         return await ReindexRowsAsync(conn, tx, schema, cancellationToken).ConfigureAwait(false);
     }
 
@@ -271,12 +268,7 @@ internal static class FtsIndex
     {
         if (!HasSearchableFields(schema))
         {
-            if (rowids is not null || repairSetNull)
-            {
-                return 0;
-            }
-
-            return await SqliteAdapter.ExecuteAsync(conn, tx, SchemaCompiler.BuildDropFtsSql(schema.Name), [], cancellationToken).ConfigureAwait(false);
+            return 0;
         }
 
         if (rowids is null && !repairSetNull)
