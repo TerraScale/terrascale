@@ -471,6 +471,7 @@ public sealed partial class ReplicationCoordinator
             _index.AddBehind(databaseKey, run.Unanswered[i]);
         }
 
+        RecordCatchUp(databaseKey, caughtUp: false);
         return run.Unanswered.Exists(_discovery.IsReachable) ? new GateCatchingUp(databaseKey) : new GateUnavailable(databaseKey);
     }
 

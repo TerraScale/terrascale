@@ -34,6 +34,9 @@ func hostTsFiles(ptr unsafe.Pointer, length uint32) uint32
 //go:wasmimport terrascale ts_queues
 func hostTsQueues(ptr unsafe.Pointer, length uint32) uint32
 
+//go:wasmimport terrascale ts_jobs
+func hostTsJobs(ptr unsafe.Pointer, length uint32) uint32
+
 //go:wasmimport terrascale ts_secrets
 func hostTsSecrets(ptr unsafe.Pointer, length uint32) uint32
 
@@ -517,6 +520,14 @@ func handle() int32 {
 		}
 		return writeOutput(map[string]any{"status": 200, "directive": dir}, nil)
 
+	case method == "POST" && path == "/jobs":
+		var payload map[string]any
+		if err := json.Unmarshal(body, &payload); err != nil {
+			return writeJSON(400, map[string]any{"error": "invalid_json"})
+		}
+		reply, _ := callHost(hostTsJobs, payload, nil)
+		return replyJSON(reply)
+
 	case method == "POST" && path == "/queue/send":
 		var payload struct {
 			Queue        string `json:"queue"`
@@ -694,6 +705,11 @@ func onCron() int32 {
 		return failWith("cron insert failed")
 	}
 	return writeOutput(map[string]any{"status": 200}, nil)
+}
+
+//go:wasmexport on_job
+func onJob() int32 {
+	return writeOutput(map[string]any{}, nil)
 }
 
 //go:wasmexport on_queue_message

@@ -84,6 +84,12 @@ public sealed record StrongLogLife(string EngineKey, long Life);
 
 public sealed record StrongLogLivesRequest(string Node, IReadOnlyList<StrongLogLife> Logs);
 
+public readonly record struct StrongPingRefused;
+
+public readonly record struct StrongPingSilent;
+
+public readonly union StrongProbeOutcome(StrongPing, StrongPingRefused, StrongPingSilent);
+
 public sealed record StrongPing(string Incarnation, bool Accepts, int Waiting = 0);
 
 public sealed record StrongKnown(StrongOwner? Entry, StrongOwner? Candidate);

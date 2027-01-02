@@ -106,6 +106,7 @@ public sealed partial class AppJobStore
             Children:
             [
                 new FilterNode(FilterOperator.Eq, "state", SucceededState),
+                new FilterNode(FilterOperator.IsNull, "dedupe"),
                 new FilterNode(FilterOperator.Lt, "finished_at", JsonSerializer.SerializeToElement(succeededCutoffMs)),
             ]);
 
@@ -120,6 +121,7 @@ public sealed partial class AppJobStore
             Children:
             [
                 new FilterNode(FilterOperator.In, "state", FailedOrCancelledStates),
+                new FilterNode(FilterOperator.IsNull, "dedupe"),
                 new FilterNode(FilterOperator.Lt, "finished_at", JsonSerializer.SerializeToElement(failedCutoffMs)),
             ]);
 

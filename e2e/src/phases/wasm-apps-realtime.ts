@@ -16,6 +16,7 @@ import {
   type WasmFixtures,
 } from "../wasm-fixtures.ts";
 import { WasmServices } from "../wasm-services.ts";
+import { ServerClock } from "../server-clock.ts";
 
 function buildRealtimeManifest(name: string, streamUrl: string): JsonObject {
   return {
@@ -228,6 +229,40 @@ export async function wasmAppsRealtimePhase(_ctx: Context, step: Step, fixturePr
       }
       ok(requests >= 5, `expected at least 5 concurrent requests during deploy, got ${requests}`);
       equal(failures, 0, `deploy with open streams had ${failures} failed requests out of ${requests}`);
+    });
+
+    await step("a job key is remembered after the finished job is a day old, and finished jobs without a key are deleted", async () => {
+      const clock = ServerClock.create();
+      try {
+        await server.restart({ ...services.env, ...clock.env });
+        const jobs = (request: JsonObject) =>
+          sendToApp(http.baseUrl, origin, "POST", "/jobs", { body: JSON.stringify(request), headers: { "Content-Type": "application/json" } });
+        const schedule = async (dedupeKey?: string): Promise<JsonObject> =>
+          obj(parseJsonReply(await jobs({ op: "schedule", export: "on_job", payload: {}, ...(dedupeKey === undefined ? {} : { dedupeKey }) }), 200, "schedule a job")["result"], "scheduled");
+        const stateOf = async (id: string): Promise<unknown> => {
+          const reply = await jobs({ op: "get", id });
+          return reply.status === 404 ? "deleted" : obj(parseJsonReply(reply, 200, "get a job")["result"], "job")["state"];
+        };
+        const reaches = async (id: string, state: string): Promise<void> => {
+          const deadline = Date.now() + 45_000;
+          while ((await stateOf(id)) !== state) {
+            ok(Date.now() < deadline, `job ${id} is ${String(await stateOf(id))}, not ${state}`);
+            await new Promise((resolve) => setTimeout(resolve, 150));
+          }
+        };
+        const keyed = str((await schedule("order-1"))["id"], "keyed job");
+        const plain = str((await schedule())["id"], "job without a key");
+        await reaches(keyed, "succeeded");
+        await reaches(plain, "succeeded");
+        clock.advance(25 * 3_600);
+        await reaches(str((await schedule())["id"], "job of the next day"), "succeeded");
+        await reaches(plain, "deleted");
+        equal(await stateOf(keyed), "succeeded", "the finished job with a key stays");
+        const again = await schedule("order-1");
+        equal([again["id"], again["deduplicated"]], [keyed, true], "the same key does not run again");
+      } finally {
+        clock.remove();
+      }
     });
   } finally {
     await server.stop();

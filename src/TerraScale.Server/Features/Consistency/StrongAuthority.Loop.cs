@@ -16,7 +16,7 @@ public sealed partial class StrongAuthority
 
     private readonly ConcurrentDictionary<string, NodeHealth> _nodes = new(StringComparer.Ordinal);
 
-    private readonly record struct NodeHealth(bool Reachable, string Incarnation, long DownSince);
+    private readonly record struct NodeHealth(bool Reachable, string Incarnation, long DownSince, bool Refuses = false);
 
     private async Task RunAsync(CancellationToken cancellationToken)
     {
@@ -76,19 +76,40 @@ public sealed partial class StrongAuthority
 
     private async Task ProbeAsync(string node, CancellationToken cancellationToken)
     {
-        var answer = _discovery.Find(node) is { } peer ? await _peers.PingAsync(peer, cancellationToken).ConfigureAwait(false) : null;
+        StrongProbeOutcome answer = _discovery.Find(node) is { } peer ? await _peers.ProbeAsync(peer, cancellationToken).ConfigureAwait(false) : new StrongPingSilent();
         var now = _time.GetTimestamp();
-        _nodes.AddOrUpdate(
-            node,
-            static (_, arg) => arg.Answer is { } up ? new NodeHealth(true, up.Incarnation, 0) : new NodeHealth(false, string.Empty, arg.Now),
-            static (_, previous, arg) => arg.Answer is { } up
-                ? new NodeHealth(true, up.Incarnation, 0)
-                : previous.Reachable ? previous with { Reachable = false, DownSince = arg.Now } : previous,
-            (Answer: answer, Now: now));
+        NodeHealth? previous = _nodes.TryGetValue(node, out var known) ? known : null;
+        _nodes[node] = answer switch
+        {
+            StrongPing up => new NodeHealth(true, up.Incarnation, 0),
+            StrongPingRefused => Down(previous, now, refuses: true),
+            StrongPingSilent => Down(previous, now, refuses: false),
+        };
     }
 
-    private bool IsSilent(string node, TimeSpan limit) =>
-        _nodes.TryGetValue(node, out var health) && !health.Reachable && _time.GetElapsedTime(health.DownSince) >= limit;
+    private static NodeHealth Down(NodeHealth? previous, long now, bool refuses) =>
+        previous is { Reachable: false } down && down.Refuses == refuses
+            ? down
+            : new NodeHealth(false, previous?.Incarnation ?? string.Empty, now, refuses);
+
+    private bool IsAway(StrongDatabase state, string owner) =>
+        _nodes.TryGetValue(owner, out var health)
+        && !health.Reachable
+        && _time.GetElapsedTime(health.DownSince) >= OwnerSilentFor
+        && (!health.Refuses || Volatile.Read(ref state.OwnerFails));
+
+    private void NoteOwnerAnswer(StrongDatabase state, bool served)
+    {
+        if (served)
+        {
+            Volatile.Write(ref state.OwnerFailsSince, 0);
+            Volatile.Write(ref state.OwnerFails, false);
+        }
+        else if (Interlocked.CompareExchange(ref state.OwnerFailsSince, _time.GetTimestamp(), 0) is not 0 and var since && _time.GetElapsedTime(since) >= OwnerSilentFor)
+        {
+            Volatile.Write(ref state.OwnerFails, true);
+        }
+    }
 
     private async Task TickQuietlyAsync(StrongDatabase state, CancellationToken cancellationToken)
     {
@@ -128,6 +149,7 @@ public sealed partial class StrongAuthority
 
         if (state.Serving)
         {
+            NoteOwnerAnswer(state, served: true);
             await TickOwnerAsync(state, cancellationToken).ConfigureAwait(false);
             return;
         }
@@ -172,7 +194,7 @@ public sealed partial class StrongAuthority
                 await GiveUpWhenStuckAsync(state, cancellationToken).ConfigureAwait(false);
             }
         }
-        else if (entry.Includes(_config.Node) && IsSilent(entry.Owner, OwnerSilentFor)
+        else if (entry.Includes(_config.Node) && IsAway(state, entry.Owner)
             && _time.GetElapsedTime(Volatile.Read(ref state.PromisedAt)) >= Promise)
         {
             await TakeOverAsync(state, release: null, cancellationToken).ConfigureAwait(false);

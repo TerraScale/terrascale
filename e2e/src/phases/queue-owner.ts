@@ -57,6 +57,7 @@ export class TcpForwarder {
   readonly targetPort: number;
   #server: net.Server;
   #blocked = false;
+  #muted = false;
   #sockets = new Set<net.Socket>();
   #dropAfterSubstring: string | null = null;
   #onDropFire: (() => void) | null = null;
@@ -103,7 +104,7 @@ export class TcpForwarder {
         }
       });
       upstream.on("data", (chunk: Buffer) => {
-        if (this.#blocked || droppedForRule) {
+        if (this.#blocked || this.#muted || droppedForRule) {
           return;
         }
         client.write(chunk);
@@ -131,6 +132,14 @@ export class TcpForwarder {
   setBlocked(blocked: boolean): void {
     this.#blocked = blocked;
     if (blocked) {
+      for (const s of [...this.#sockets]) s.destroy();
+      this.#sockets.clear();
+    }
+  }
+
+  setMuted(muted: boolean): void {
+    this.#muted = muted;
+    if (!muted) {
       for (const s of [...this.#sockets]) s.destroy();
       this.#sockets.clear();
     }

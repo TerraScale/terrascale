@@ -288,8 +288,13 @@ public sealed partial class StrongAuthority
         };
     }
 
-    private static StrongRoute Forwarded(StrongDatabase state, StrongOwner? asked, int statusCode)
+    private StrongRoute Forwarded(StrongDatabase state, StrongOwner? asked, int statusCode)
     {
+        if (asked is not null)
+        {
+            NoteOwnerAnswer(state, served: statusCode != StatusCodes.Status503ServiceUnavailable);
+        }
+
         if (statusCode == StatusCodes.Status503ServiceUnavailable && !state.Serving)
         {
             state.Forget(asked);
@@ -298,8 +303,13 @@ public sealed partial class StrongAuthority
         return new StrongForwarded();
     }
 
-    private static StrongRoute Deferred(HttpContext context, StrongDatabase state, StrongOwner? asked)
+    private StrongRoute Deferred(HttpContext context, StrongDatabase state, StrongOwner? asked)
     {
+        if (asked is not null)
+        {
+            NoteOwnerAnswer(state, served: false);
+        }
+
         state.Forget(asked);
         RewindBodyIfSeekable(context.Request);
         return new StrongServedHere();

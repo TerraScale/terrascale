@@ -1,48 +1,41 @@
 name: CI
+
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
     inputs:
       verify_only:
         description: Run all checks and image proof without publishing or deploying
         type: boolean
-        default: false
-      publish_only:
-        description: Publish and mirror the multi-arch OCIR image without calling orch.terrascale.tech/api/deploy
-        type: boolean
-        default: false
-      deploy_older:
-        description: Deploy this commit even if main has a newer one by then (only in the first attempt of this run)
-        type: boolean
-        default: false
+        default: true
+
 permissions:
   contents: read
+
+concurrency:
+  group: terrascale-branch-checks-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  verify:
+  image-amd64:
+    name: image (amd64)
     runs-on: ubuntu-24.04
     env:
       TS_SINGLE_FILE_ANALYSIS: 'false'
-      DcpDir: /unused
-      AspireDashboardDir: /unused
     timeout-minutes: 12
-    concurrency:
-      group: terrascale-verify-${{ github.ref }}-${{ inputs.verify_only || false }}
-      cancel-in-progress: true
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Prepare Podman and pull the base image
+        id: podman
+        background: true
+        run: bash .github/scripts/prepare-podman.sh "amd64"
       - name: Select the SDK and name the caches
         id: keys
         uses: ./.github/actions/compile-cache
         with:
-          packages: solution
-          compile: verify
+          packages: image
+          compile: image
       - parallel:
-          - name: Set up Bun
-            uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-            with:
-              bun-version: '1.4.5'
           - name: Restore packages
             id: packages
             uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -57,36 +50,48 @@ jobs:
               path: ${{ runner.temp }}/compile
               key: ${{ steps.keys.outputs.compile-key }}
               restore-keys: ${{ steps.keys.outputs.compile-prefix }}
-      - name: Verify policies, Release build with analyzers
+          - name: Restore the published server
+            id: published
+            uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+            with:
+              path: ${{ runner.temp }}/publish
+              key: ${{ steps.keys.outputs.publish-key }}
+      - name: Publish the server for linux/amd64
+        if: steps.published.outputs.cache-hit != 'true'
         env:
           DOTNET_TieredPGO: '0'
           DOTNET_TC_CallCountingDelayMs: '0'
-        run: bash scripts/verify.sh --skip-sdks --skip-packages
-      - name: Drop the package archives that a restore never reads
-        if: steps.packages.outputs.cache-hit != 'true'
-        run: find ~/.nuget/packages -name '*.nupkg' -delete
-      - name: Save packages
-        if: steps.packages.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: ${{ steps.keys.outputs.packages-path }}
-          key: ${{ steps.keys.outputs.packages-key }}
-      - name: Save compiled projects
-        if: steps.compiled.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: ${{ runner.temp }}/compile
-          key: ${{ steps.keys.outputs.compile-key }}
-  packages:
+          RESTORED: ${{ steps.packages.outputs.cache-hit }}
+        run: |
+          options=(-m:1)
+          [[ $RESTORED != true ]] || options+=(--no-restore)
+          bash .github/scripts/publish-native.sh "${options[@]}"
+          bash .github/scripts/write-openapi.sh "$RUNNER_TEMP/publish"
+      - name: Wait for the base image
+        wait: podman
+      - name: Build linux/amd64 image once
+        id: build
+        env:
+          CACHE_HIT: ${{ steps.published.outputs.cache-hit }}
+        run: bash .github/scripts/build-image.sh "amd64"
+      - name: Prove the image with data (register, project, database, write, read, SIGTERM, restart, read)
+        id: prove
+        env:
+          IMAGE: ${{ steps.build.outputs.image }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+          ARCH: amd64
+        run: |
+          set -euo pipefail
+          bash .github/scripts/prove-image.sh "$IMAGE"
+          echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
+          echo "proven linux/${ARCH} image ${DIGEST} (revision ${GITHUB_SHA})" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  e2e-upgrade:
+    name: e2e (upgrade)
     runs-on: ubuntu-24.04
     env:
       TS_SINGLE_FILE_ANALYSIS: 'false'
-    timeout-minutes: 12
-    concurrency:
-      group: terrascale-packages-${{ github.ref }}-${{ inputs.verify_only || false }}
-      cancel-in-progress: true
+    timeout-minutes: 18
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -94,9 +99,14 @@ jobs:
         id: keys
         uses: ./.github/actions/compile-cache
         with:
-          packages: packages
-          compile: verify
+          packages: e2e
+          compile: e2e
       - parallel:
+          - name: Set up Bun
+            uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+            with:
+              bun-version: '1.4.5'
+              no-cache: true
           - name: Restore packages
             id: packages
             uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -105,35 +115,180 @@ jobs:
               key: ${{ steps.keys.outputs.packages-key }}
               restore-keys: ${{ steps.keys.outputs.packages-prefix }}
           - name: Restore compiled projects
+            id: compiled
             uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
             with:
               path: ${{ runner.temp }}/compile
               key: ${{ steps.keys.outputs.compile-key }}
               restore-keys: ${{ steps.keys.outputs.compile-prefix }}
-      - name: Verify the .NET SDK and CLI packages and the samples
+      - name: Build what this part runs
         env:
           DOTNET_TieredPGO: '0'
           DOTNET_TC_CallCountingDelayMs: '0'
-        run: bash scripts/verify.sh --only-packages
-      - name: Drop the package archives that a restore never reads
-        if: steps.packages.outputs.cache-hit != 'true'
-        run: find ~/.nuget/packages -name '*.nupkg' -delete
-      - name: Save packages
-        if: steps.packages.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+          PART: upgrade
+          RESTORED: ${{ steps.packages.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          options=(-m:1)
+          (cd sdk/ts && bun install --frozen-lockfile && bun run build) &
+          sdk_pid=$!
+          (cd e2e && bun install --frozen-lockfile) &
+          e2e_pid=$!
+          runner=src/TerraScale.Functions.Runner/TerraScale.Functions.Runner.csproj
+          projects=(src/TerraScale.Server/TerraScale.Server.csproj)
+          [[ $PART != apps ]] || projects+=(tools/TerraScale.Cli/TerraScale.Cli.csproj)
+          [[ $PART != functions ]] || projects+=("$runner")
+          for project in "${projects[@]}"; do
+            [[ -f ${project%/*}/obj/project.assets.json ]] || RESTORED=false
+          done
+          [[ $RESTORED != true ]] || options+=(--no-restore)
+          [[ $PART != apps || $RESTORED == true ]] || dotnet restore "$runner"
+          jq -n '{solution: {path: "TerraScale.slnx", projects: $ARGS.positional}}' --args "${projects[@]}" > e2e.slnf
+          dotnet build e2e.slnf -c Release -warnaserror "${options[@]}" -p:RunAnalyzers=false -p:CustomAfterMicrosoftCommonTargets="$PWD/.github/scripts/CompileCache.targets"
+          wait "$sdk_pid"
+          wait "$e2e_pid"
+      - name: Restore the newest server that went live
+        id: live
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
-          path: ${{ steps.keys.outputs.packages-path }}
-          key: ${{ steps.keys.outputs.packages-key }}
+          path: ${{ runner.temp }}/live-server
+          key: live-server-linux-x64-newest
+          restore-keys: live-server-linux-x64-
+      - name: Build the server of main because no live one is in the cache
+        if: steps.live.outputs.cache-matched-key == ''
+        run: |
+          set -euo pipefail
+          git fetch --quiet --depth 1 origin main
+          git worktree add --quiet --detach "$RUNNER_TEMP/main" FETCH_HEAD
+          cd "$RUNNER_TEMP/main"
+          env -u TS_COMPILE_CACHE dotnet build src/TerraScale.Server/TerraScale.Server.csproj -c Release -m:1 -p:RunAnalyzers=false -o "$RUNNER_TEMP/live-server"
+      - name: Run critical E2E
+        working-directory: e2e
+        env:
+          PART: upgrade
+          APPS: apps,app_payments,wasm_apps,wasm_apps_realtime,wasm_verticals
+          REPLICATION: replication,retirement,tiering_backups,resting_backups,kept_changes,quiet_databases,restored_deletions
+          ALERTS: usage_alerts,response_sizes,slow_uploads
+          QUEUES: queue_replication,queue_catch_up,queue_stop,queue_follow,queue_features,queue_owner,strong_consistency,regional_consistency,queues_realtime
+          CONSISTENCY: consistency_changes,consistency_model,user_pools
+          FUNCTIONS: functions_runtime,functions_runtime_calls,functions_api,functions_javascript,functions_regions,functions_capacity
+          UPGRADE: beside_live
+          LIVE_SERVER: ${{ runner.temp }}/live-server/TerraScale.Server
+        run: |
+          if [[ $UPGRADE != beside_live ]]; then
+            echo "::error title=Wrong test group::Only beside_live may be in UPGRADE. The deploy repeats those steps and then goes on even when the job e2e (upgrade) failed, so the failure of any other phase there would be lost."
+            exit 1
+          fi
+          [[ -z $LIVE_SERVER ]] || export TS_PREVIOUS_SERVER_BIN=$LIVE_SERVER
+          case "$PART" in
+            main) bun run e2e --except "$APPS,$REPLICATION,$ALERTS,$QUEUES,$CONSISTENCY,$FUNCTIONS,$UPGRADE" ;;
+            functions) bun run e2e --filter "$FUNCTIONS" ;;
+            apps) bun run e2e --filter "$APPS" ;;
+            replication) bun run e2e --filter "$REPLICATION" ;;
+            alerts) bun run e2e --filter "$ALERTS" ;;
+            queues) bun run e2e --filter "$QUEUES" ;;
+            consistency) bun run e2e --filter "$CONSISTENCY" ;;
+            upgrade) bun run e2e --filter "$UPGRADE" ;;
+            *) exit 2 ;;
+          esac
+
+  e2e-replication:
+    name: e2e (replication)
+    runs-on: ubuntu-24.04
+    env:
+      TS_SINGLE_FILE_ANALYSIS: 'false'
+    timeout-minutes: 18
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Select the SDK and name the caches
+        id: keys
+        uses: ./.github/actions/compile-cache
+        with:
+          packages: e2e
+          compile: e2e
+      - parallel:
+          - name: Set up Bun
+            uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+            with:
+              bun-version: '1.4.5'
+              no-cache: true
+          - name: Restore packages
+            id: packages
+            uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+            with:
+              path: ${{ steps.keys.outputs.packages-path }}
+              key: ${{ steps.keys.outputs.packages-key }}
+              restore-keys: ${{ steps.keys.outputs.packages-prefix }}
+          - name: Restore compiled projects
+            id: compiled
+            uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+            with:
+              path: ${{ runner.temp }}/compile
+              key: ${{ steps.keys.outputs.compile-key }}
+              restore-keys: ${{ steps.keys.outputs.compile-prefix }}
+      - name: Build what this part runs
+        env:
+          DOTNET_TieredPGO: '0'
+          DOTNET_TC_CallCountingDelayMs: '0'
+          PART: replication
+          RESTORED: ${{ steps.packages.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          options=(-m:1)
+          (cd sdk/ts && bun install --frozen-lockfile && bun run build) &
+          sdk_pid=$!
+          (cd e2e && bun install --frozen-lockfile) &
+          e2e_pid=$!
+          runner=src/TerraScale.Functions.Runner/TerraScale.Functions.Runner.csproj
+          projects=(src/TerraScale.Server/TerraScale.Server.csproj)
+          [[ $PART != apps ]] || projects+=(tools/TerraScale.Cli/TerraScale.Cli.csproj)
+          [[ $PART != functions ]] || projects+=("$runner")
+          for project in "${projects[@]}"; do
+            [[ -f ${project%/*}/obj/project.assets.json ]] || RESTORED=false
+          done
+          [[ $RESTORED != true ]] || options+=(--no-restore)
+          [[ $PART != apps || $RESTORED == true ]] || dotnet restore "$runner"
+          jq -n '{solution: {path: "TerraScale.slnx", projects: $ARGS.positional}}' --args "${projects[@]}" > e2e.slnf
+          dotnet build e2e.slnf -c Release -warnaserror "${options[@]}" -p:RunAnalyzers=false -p:CustomAfterMicrosoftCommonTargets="$PWD/.github/scripts/CompileCache.targets"
+          wait "$sdk_pid"
+          wait "$e2e_pid"
+      - name: Run critical E2E
+        working-directory: e2e
+        env:
+          PART: replication
+          APPS: apps,app_payments,wasm_apps,wasm_apps_realtime,wasm_verticals
+          REPLICATION: replication,retirement,tiering_backups,resting_backups,kept_changes,quiet_databases,restored_deletions
+          ALERTS: usage_alerts,response_sizes,slow_uploads
+          QUEUES: queue_replication,queue_catch_up,queue_stop,queue_follow,queue_features,queue_owner,strong_consistency,regional_consistency,queues_realtime
+          CONSISTENCY: consistency_changes,consistency_model,user_pools
+          FUNCTIONS: functions_runtime,functions_runtime_calls,functions_api,functions_javascript,functions_regions,functions_capacity
+          UPGRADE: beside_live
+          LIVE_SERVER: ''
+        run: |
+          if [[ $UPGRADE != beside_live ]]; then
+            echo "::error title=Wrong test group::Only beside_live may be in UPGRADE. The deploy repeats those steps and then goes on even when the job e2e (upgrade) failed, so the failure of any other phase there would be lost."
+            exit 1
+          fi
+          [[ -z $LIVE_SERVER ]] || export TS_PREVIOUS_SERVER_BIN=$LIVE_SERVER
+          case "$PART" in
+            main) bun run e2e --except "$APPS,$REPLICATION,$ALERTS,$QUEUES,$CONSISTENCY,$FUNCTIONS,$UPGRADE" ;;
+            functions) bun run e2e --filter "$FUNCTIONS" ;;
+            apps) bun run e2e --filter "$APPS" ;;
+            replication) bun run e2e --filter "$REPLICATION" ;;
+            alerts) bun run e2e --filter "$ALERTS" ;;
+            queues) bun run e2e --filter "$QUEUES" ;;
+            consistency) bun run e2e --filter "$CONSISTENCY" ;;
+            upgrade) bun run e2e --filter "$UPGRADE" ;;
+            *) exit 2 ;;
+          esac
+
   single-file:
     runs-on: ubuntu-24.04
     env:
       DcpDir: /unused
       AspireDashboardDir: /unused
     timeout-minutes: 12
-    concurrency:
-      group: terrascale-single-file-${{ github.ref }}-${{ inputs.verify_only || false }}
-      cancel-in-progress: true
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -167,27 +322,14 @@ jobs:
           set -euo pipefail
           git ls-files 'src/*.csproj' | jq -Rn '{solution: {path: "TerraScale.slnx", projects: [inputs]}}' > src.slnf
           dotnet build src.slnf -c Release -warnaserror -p:CustomAfterMicrosoftCommonTargets="$PWD/.github/scripts/CompileCache.targets"
-      - name: Save compiled projects
-        if: steps.compiled.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: ${{ runner.temp }}/compile
-          key: ${{ steps.keys.outputs.compile-key }}
-  e2e:
-    name: e2e (${{ matrix.part }})
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [main, functions, apps, replication, alerts, queues, consistency]
+
+  e2e-main:
+    name: e2e (main)
     runs-on: ubuntu-24.04
     env:
       TS_SINGLE_FILE_ANALYSIS: 'false'
     timeout-minutes: 18
-    concurrency:
-      group: terrascale-e2e-${{ matrix.part }}-${{ github.ref }}-${{ inputs.verify_only || false }}
-      cancel-in-progress: true
-    steps: &e2e-steps
+    steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: Select the SDK and name the caches
@@ -200,7 +342,8 @@ jobs:
           - name: Set up Bun
             uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
             with:
-              bun-version: ${{ matrix.part == 'apps' && '1.5.0' || '1.4.5' }}
+              bun-version: '1.4.5'
+              no-cache: true
           - name: Restore packages
             id: packages
             uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -215,20 +358,11 @@ jobs:
               path: ${{ runner.temp }}/compile
               key: ${{ steps.keys.outputs.compile-key }}
               restore-keys: ${{ steps.keys.outputs.compile-prefix }}
-      - name: Install the independent checker of XML signatures
-        if: matrix.part == 'apps'
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends xmlsec1
-      - name: Set up Rust for the WebAssembly apps
-        if: matrix.part == 'apps'
-        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
-        with:
-          toolchain: 1.99.1
-          targets: wasm32-wasip1
       - name: Build what this part runs
         env:
           DOTNET_TieredPGO: '0'
           DOTNET_TC_CallCountingDelayMs: '0'
-          PART: ${{ matrix.part }}
+          PART: main
           RESTORED: ${{ steps.packages.outputs.cache-hit }}
         run: |
           set -euo pipefail
@@ -250,63 +384,18 @@ jobs:
           dotnet build e2e.slnf -c Release -warnaserror "${options[@]}" -p:RunAnalyzers=false -p:CustomAfterMicrosoftCommonTargets="$PWD/.github/scripts/CompileCache.targets"
           wait "$sdk_pid"
           wait "$e2e_pid"
-      - if: inputs.verify_only && matrix.part == 'apps'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: guest-server
-          path: src/TerraScale.Server/bin/Release/net11.0/
-          retention-days: 1
-          if-no-files-found: error
-      - name: Drop the package archives that a restore never reads
-        if: steps.packages.outputs.cache-hit != 'true' && matrix.part == 'apps'
-        run: find ~/.nuget/packages -name '*.nupkg' -delete
-      - name: Save packages
-        if: steps.packages.outputs.cache-hit != 'true' && matrix.part == 'apps'
-        background: true
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: ${{ steps.keys.outputs.packages-path }}
-          key: ${{ steps.keys.outputs.packages-key }}
-      - name: Save compiled projects
-        if: steps.compiled.outputs.cache-hit != 'true' && matrix.part == 'apps'
-        background: true
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: ${{ runner.temp }}/compile
-          key: ${{ steps.keys.outputs.compile-key }}
-      - name: Restore the newest server that went live
-        id: live
-        if: matrix.part == 'upgrade'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: ${{ runner.temp }}/live-server
-          key: live-server-linux-x64-newest
-          restore-keys: live-server-linux-x64-
-      - name: Build the server of main because no live one is in the cache
-        if: matrix.part == 'upgrade' && steps.live.outputs.cache-matched-key == ''
-        run: |
-          set -euo pipefail
-          git fetch --quiet --depth 1 origin main
-          git worktree add --quiet --detach "$RUNNER_TEMP/main" FETCH_HEAD
-          cd "$RUNNER_TEMP/main"
-          env -u TS_COMPILE_CACHE dotnet build src/TerraScale.Server/TerraScale.Server.csproj -c Release -m:1 -p:RunAnalyzers=false -o "$RUNNER_TEMP/live-server"
-      - name: Install the NATS version of production
-        if: matrix.part == 'queues' || matrix.part == 'consistency'
-        run: bash .github/scripts/install-nats.sh
       - name: Run critical E2E
         working-directory: e2e
         env:
-          PART: ${{ matrix.part }}
+          PART: main
           APPS: apps,app_payments,wasm_apps,wasm_apps_realtime,wasm_verticals
-          REPLICATION: replication,retirement,tiering_backups,resting_backups,quiet_databases,restored_deletions
+          REPLICATION: replication,retirement,tiering_backups,resting_backups,kept_changes,quiet_databases,restored_deletions
           ALERTS: usage_alerts,response_sizes,slow_uploads
           QUEUES: queue_replication,queue_catch_up,queue_stop,queue_follow,queue_features,queue_owner,strong_consistency,regional_consistency,queues_realtime
           CONSISTENCY: consistency_changes,consistency_model,user_pools
           FUNCTIONS: functions_runtime,functions_runtime_calls,functions_api,functions_javascript,functions_regions,functions_capacity
           UPGRADE: beside_live
-          LIVE_SERVER: ${{ matrix.part == 'upgrade' && format('{0}/live-server/TerraScale.Server', runner.temp) || '' }}
+          LIVE_SERVER: ''
         run: |
           if [[ $UPGRADE != beside_live ]]; then
             echo "::error title=Wrong test group::Only beside_live may be in UPGRADE. The deploy repeats those steps and then goes on even when the job e2e (upgrade) failed, so the failure of any other phase there would be lost."
@@ -324,184 +413,301 @@ jobs:
             upgrade) bun run e2e --filter "$UPGRADE" ;;
             *) exit 2 ;;
           esac
-  e2e-upgrade:
-    name: e2e (${{ matrix.part }})
-    strategy:
-      matrix:
-        part: [upgrade]
+
+  packages:
+    needs: image-amd64
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     env:
       TS_SINGLE_FILE_ANALYSIS: 'false'
-    timeout-minutes: 18
-    concurrency:
-      group: terrascale-e2e-${{ matrix.part }}-${{ github.ref }}-${{ inputs.verify_only || false }}
-      cancel-in-progress: true
-    outputs:
-      beside: ${{ steps.live.outputs.cache-matched-key }}
-    steps: *e2e-steps
-  sdks:
-    runs-on: ubuntu-24.04
-    env:
-      CARGO_INCREMENTAL: "0"
-    timeout-minutes: 15
-    concurrency:
-      group: terrascale-sdks-${{ github.ref }}-${{ inputs.verify_only || false }}
-      cancel-in-progress: true
+    timeout-minutes: 12
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+      - name: Select the SDK and name the caches
+        id: keys
+        uses: ./.github/actions/compile-cache
         with:
-          node-version: 24
+          packages: packages
+          compile: verify
+      - parallel:
+          - name: Restore packages
+            id: packages
+            uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+            with:
+              path: ${{ steps.keys.outputs.packages-path }}
+              key: ${{ steps.keys.outputs.packages-key }}
+              restore-keys: ${{ steps.keys.outputs.packages-prefix }}
+          - name: Restore compiled projects
+            uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+            with:
+              path: ${{ runner.temp }}/compile
+              key: ${{ steps.keys.outputs.compile-key }}
+              restore-keys: ${{ steps.keys.outputs.compile-prefix }}
+      - name: Verify the .NET SDK and CLI packages and the samples
+        env:
+          DOTNET_TieredPGO: '0'
+          DOTNET_TC_CallCountingDelayMs: '0'
+        run: bash scripts/verify.sh --only-packages
+
+  verify:
+    needs: e2e-upgrade
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    env:
+      TS_SINGLE_FILE_ANALYSIS: 'false'
+      DcpDir: /unused
+      AspireDashboardDir: /unused
+    timeout-minutes: 12
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Select the SDK and name the caches
+        id: keys
+        uses: ./.github/actions/compile-cache
+        with:
+          packages: solution
+          compile: verify
       - parallel:
           - name: Set up Bun
             uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
             with:
               bun-version: '1.4.5'
-          - name: Set up Go
-            uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
-            with:
-              go-version: '1.26'
-              cache: true
-              cache-dependency-path: sdk/go/go.mod
-          - name: Set up Rust
-            uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
-            with:
-              toolchain: 1.99.1
-              targets: wasm32-wasip1
-              components: clippy
-          - name: Restore Cargo
-            id: cargo
+              no-cache: true
+          - name: Restore packages
+            id: packages
             uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
             with:
-              path: |
-                ~/.cargo/registry/index/
-                ~/.cargo/registry/cache/
-                ~/.cargo/git/db/
-                sdk/rust/target/
-                sdk/guest-rust/target/
-              key: cargo-${{ runner.os }}-${{ runner.arch }}-1.99.1-${{ hashFiles('sdk/rust/Cargo.toml', 'sdk/rust/Cargo.lock', 'sdk/rust/.cargo/config.toml', 'sdk/guest-rust/Cargo.toml', 'sdk/guest-rust/Cargo.lock') }}
-              restore-keys: |
-                cargo-${{ runner.os }}-${{ runner.arch }}-1.99.1-
-
-      - name: Rebuild the bundled QuickJS engine and verify its digest
-        run: |
-          docker run --rm -v "$PWD/sdk/guest-ts:/source:ro" \
-            docker.io/library/rust@sha256:7c4ae649a84014c467d79319bbf17ce2632ae8b8be123ac2fb2ea5be46823f31 \
-            bash /source/engine/rebuild.sh
-
-      - name: Verify TypeScript, Go and Rust SDKs
-        run: bash scripts/verify.sh --only-sdks
-
-      - name: Save Cargo
-        if: steps.cargo.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            sdk/rust/target/
-            sdk/guest-rust/target/
-          key: ${{ steps.cargo.outputs.cache-primary-key }}
-
-  guest-conformance:
-    if: inputs.verify_only
-    needs: e2e
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        guest: [go, ts, rust, python, swift, c, cpp, zig, kotlin, dart]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - uses: ./.github/actions/compile-cache
-        with: {packages: e2e, compile: e2e}
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with: {name: guest-server, path: server}
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        with: {bun-version: '1.4.5'}
-      - if: matrix.guest == 'go'
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
-        with: {go-version: '1.26', cache-dependency-path: sdk/guest-go/go.mod}
-      - if: matrix.guest == 'rust'
-        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
-        with: {toolchain: '1.99.1', targets: wasm32-wasip1}
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: |
-            ~/.cache/tsx/toolchains
-            ~/.cache/terrascale
-            ~/.cargo/registry
-            sdk/guest-rust/examples/conformance/target
-          key: guests-${{ matrix.guest }}-${{ hashFiles('sdk/guest-*/toolchain.sh', 'sdk/guest-*/build.sh', 'sdk/guest-dart/scripts/run.sh', 'sdk/guest-rust/examples/conformance/Cargo.lock') }}
-      - name: Build and run against the local server
-        working-directory: sdk
+              path: ${{ steps.keys.outputs.packages-path }}
+              key: ${{ steps.keys.outputs.packages-key }}
+              restore-keys: ${{ steps.keys.outputs.packages-prefix }}
+          - name: Restore compiled projects
+            id: compiled
+            uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+            with:
+              path: ${{ runner.temp }}/compile
+              key: ${{ steps.keys.outputs.compile-key }}
+              restore-keys: ${{ steps.keys.outputs.compile-prefix }}
+      - name: Verify policies, Release build with analyzers
         env:
-          GUEST: ${{ matrix.guest }}
-        run: |
-          set -euo pipefail
-          chmod +x ../server/TerraScale.Server
-          python3 -m venv "$RUNNER_TEMP/guest-env"
-          export PATH="$RUNNER_TEMP/guest-env/bin:$PATH"
-          python3 -m pip install jsonschema==4.25.1
-          out="$RUNNER_TEMP/app.wasm"
-          exports=(before_upload on_start on_stop handle_tool payment_quote payment_confirm on_queue_message on_job on_cron describe_manifest)
-          case "$GUEST" in
-            go) (cd guest-go && GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared -o "$out" ./examples/conformance) ;;
-            ts) (cd guest-ts && bun scripts/ts-app-build.ts --entry examples/conformance/index.ts --out "$out" --all-hosts --exposes handle_tool) ;;
-            rust) (cd guest-rust/examples/conformance && cargo build --locked --target wasm32-wasip1 --release && cp target/wasm32-wasip1/release/guest_conformance.wasm "$out") ;;
-            python) (cd guest-python/examples/conformance && PYTHONPATH=../.. python3 -B -m terrascale_guest --vendor fixtures --output "$out") ;;
-            swift) sudo apt-get update && sudo apt-get install -y lld; bash guest-swift/conformance/build.sh "$out" ;;
-            c|cpp) bash guest-c/build.sh "guest-c/conformance.$GUEST" "$out" ;;
-            zig) bash guest-zig/build.sh guest-zig/conformance.zig "$out" ;;
-            kotlin) export PATH="$JAVA_HOME_21_X64/bin:$PATH"; bash guest-kotlin/build.sh guest-kotlin/conformance/Main.kt "$out" "${exports[@]}" ;;
-            dart) bash guest-dart/build.sh guest-dart/conformance/main.dart "$out" "${exports[@]}" ;;
-          esac
-          python3 -B guest-spec/conformance/run.py --server ../server/TerraScale.Server --full "$GUEST=$out"
+          DOTNET_TieredPGO: '0'
+          DOTNET_TC_CallCountingDelayMs: '0'
+        run: bash scripts/verify.sh --skip-sdks --skip-packages
 
-  image:
-    name: image (${{ matrix.arch }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: arm64
-            runner: ubuntu-24.04-arm
-          - arch: amd64
-            runner: ubuntu-24.04
-    runs-on: ${{ matrix.runner }}
+  e2e-apps:
+    name: e2e (apps)
+    needs: e2e-replication
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
     env:
       TS_SINGLE_FILE_ANALYSIS: 'false'
-    timeout-minutes: 12
-    concurrency:
-      group: terrascale-image-${{ matrix.arch }}-${{ github.ref }}-${{ inputs.verify_only || false }}
-      cancel-in-progress: true
-    permissions:
-      contents: read
-      id-token: write
-    outputs:
-      arm64: ${{ steps.stage.outputs.arm64 }}
-      amd64: ${{ steps.stage.outputs.amd64 }}
+    timeout-minutes: 18
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Select the SDK and name the caches
+        id: keys
+        uses: ./.github/actions/compile-cache
+        with:
+          packages: e2e
+          compile: e2e
+      - parallel:
+          - name: Set up Bun
+            uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+            with:
+              bun-version: '1.5.0'
+              no-cache: true
+          - name: Restore packages
+            id: packages
+            uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+            with:
+              path: ${{ steps.keys.outputs.packages-path }}
+              key: ${{ steps.keys.outputs.packages-key }}
+              restore-keys: ${{ steps.keys.outputs.packages-prefix }}
+          - name: Restore compiled projects
+            id: compiled
+            uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+            with:
+              path: ${{ runner.temp }}/compile
+              key: ${{ steps.keys.outputs.compile-key }}
+              restore-keys: ${{ steps.keys.outputs.compile-prefix }}
+      - name: Install the independent checker of XML signatures
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends xmlsec1
+      - name: Set up Rust for the WebAssembly apps
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: 1.99.1
+          targets: wasm32-wasip1
+      - name: Build what this part runs
+        env:
+          DOTNET_TieredPGO: '0'
+          DOTNET_TC_CallCountingDelayMs: '0'
+          PART: apps
+          RESTORED: ${{ steps.packages.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          options=(-m:1)
+          (cd sdk/ts && bun install --frozen-lockfile && bun run build) &
+          sdk_pid=$!
+          (cd e2e && bun install --frozen-lockfile) &
+          e2e_pid=$!
+          runner=src/TerraScale.Functions.Runner/TerraScale.Functions.Runner.csproj
+          projects=(src/TerraScale.Server/TerraScale.Server.csproj)
+          [[ $PART != apps ]] || projects+=(tools/TerraScale.Cli/TerraScale.Cli.csproj)
+          [[ $PART != functions ]] || projects+=("$runner")
+          for project in "${projects[@]}"; do
+            [[ -f ${project%/*}/obj/project.assets.json ]] || RESTORED=false
+          done
+          [[ $RESTORED != true ]] || options+=(--no-restore)
+          [[ $PART != apps || $RESTORED == true ]] || dotnet restore "$runner"
+          jq -n '{solution: {path: "TerraScale.slnx", projects: $ARGS.positional}}' --args "${projects[@]}" > e2e.slnf
+          dotnet build e2e.slnf -c Release -warnaserror "${options[@]}" -p:RunAnalyzers=false -p:CustomAfterMicrosoftCommonTargets="$PWD/.github/scripts/CompileCache.targets"
+          wait "$sdk_pid"
+          wait "$e2e_pid"
+      - name: Run critical E2E
+        working-directory: e2e
+        env:
+          PART: apps
+          APPS: apps,app_payments,wasm_apps,wasm_apps_realtime,wasm_verticals
+          REPLICATION: replication,retirement,tiering_backups,resting_backups,kept_changes,quiet_databases,restored_deletions
+          ALERTS: usage_alerts,response_sizes,slow_uploads
+          QUEUES: queue_replication,queue_catch_up,queue_stop,queue_follow,queue_features,queue_owner,strong_consistency,regional_consistency,queues_realtime
+          CONSISTENCY: consistency_changes,consistency_model,user_pools
+          FUNCTIONS: functions_runtime,functions_runtime_calls,functions_api,functions_javascript,functions_regions,functions_capacity
+          UPGRADE: beside_live
+          LIVE_SERVER: ''
+        run: |
+          if [[ $UPGRADE != beside_live ]]; then
+            echo "::error title=Wrong test group::Only beside_live may be in UPGRADE. The deploy repeats those steps and then goes on even when the job e2e (upgrade) failed, so the failure of any other phase there would be lost."
+            exit 1
+          fi
+          [[ -z $LIVE_SERVER ]] || export TS_PREVIOUS_SERVER_BIN=$LIVE_SERVER
+          case "$PART" in
+            main) bun run e2e --except "$APPS,$REPLICATION,$ALERTS,$QUEUES,$CONSISTENCY,$FUNCTIONS,$UPGRADE" ;;
+            functions) bun run e2e --filter "$FUNCTIONS" ;;
+            apps) bun run e2e --filter "$APPS" ;;
+            replication) bun run e2e --filter "$REPLICATION" ;;
+            alerts) bun run e2e --filter "$ALERTS" ;;
+            queues) bun run e2e --filter "$QUEUES" ;;
+            consistency) bun run e2e --filter "$CONSISTENCY" ;;
+            upgrade) bun run e2e --filter "$UPGRADE" ;;
+            *) exit 2 ;;
+          esac
 
+  e2e-alerts:
+    name: e2e (alerts)
+    needs: single-file
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    env:
+      TS_SINGLE_FILE_ANALYSIS: 'false'
+    timeout-minutes: 18
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Select the SDK and name the caches
+        id: keys
+        uses: ./.github/actions/compile-cache
+        with:
+          packages: e2e
+          compile: e2e
+      - parallel:
+          - name: Set up Bun
+            uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+            with:
+              bun-version: '1.4.5'
+              no-cache: true
+          - name: Restore packages
+            id: packages
+            uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+            with:
+              path: ${{ steps.keys.outputs.packages-path }}
+              key: ${{ steps.keys.outputs.packages-key }}
+              restore-keys: ${{ steps.keys.outputs.packages-prefix }}
+          - name: Restore compiled projects
+            id: compiled
+            uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+            with:
+              path: ${{ runner.temp }}/compile
+              key: ${{ steps.keys.outputs.compile-key }}
+              restore-keys: ${{ steps.keys.outputs.compile-prefix }}
+      - name: Build what this part runs
+        env:
+          DOTNET_TieredPGO: '0'
+          DOTNET_TC_CallCountingDelayMs: '0'
+          PART: alerts
+          RESTORED: ${{ steps.packages.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          options=(-m:1)
+          (cd sdk/ts && bun install --frozen-lockfile && bun run build) &
+          sdk_pid=$!
+          (cd e2e && bun install --frozen-lockfile) &
+          e2e_pid=$!
+          runner=src/TerraScale.Functions.Runner/TerraScale.Functions.Runner.csproj
+          projects=(src/TerraScale.Server/TerraScale.Server.csproj)
+          [[ $PART != apps ]] || projects+=(tools/TerraScale.Cli/TerraScale.Cli.csproj)
+          [[ $PART != functions ]] || projects+=("$runner")
+          for project in "${projects[@]}"; do
+            [[ -f ${project%/*}/obj/project.assets.json ]] || RESTORED=false
+          done
+          [[ $RESTORED != true ]] || options+=(--no-restore)
+          [[ $PART != apps || $RESTORED == true ]] || dotnet restore "$runner"
+          jq -n '{solution: {path: "TerraScale.slnx", projects: $ARGS.positional}}' --args "${projects[@]}" > e2e.slnf
+          dotnet build e2e.slnf -c Release -warnaserror "${options[@]}" -p:RunAnalyzers=false -p:CustomAfterMicrosoftCommonTargets="$PWD/.github/scripts/CompileCache.targets"
+          wait "$sdk_pid"
+          wait "$e2e_pid"
+      - name: Run critical E2E
+        working-directory: e2e
+        env:
+          PART: alerts
+          APPS: apps,app_payments,wasm_apps,wasm_apps_realtime,wasm_verticals
+          REPLICATION: replication,retirement,tiering_backups,resting_backups,kept_changes,quiet_databases,restored_deletions
+          ALERTS: usage_alerts,response_sizes,slow_uploads
+          QUEUES: queue_replication,queue_catch_up,queue_stop,queue_follow,queue_features,queue_owner,strong_consistency,regional_consistency,queues_realtime
+          CONSISTENCY: consistency_changes,consistency_model,user_pools
+          FUNCTIONS: functions_runtime,functions_runtime_calls,functions_api,functions_javascript,functions_regions,functions_capacity
+          UPGRADE: beside_live
+          LIVE_SERVER: ''
+        run: |
+          if [[ $UPGRADE != beside_live ]]; then
+            echo "::error title=Wrong test group::Only beside_live may be in UPGRADE. The deploy repeats those steps and then goes on even when the job e2e (upgrade) failed, so the failure of any other phase there would be lost."
+            exit 1
+          fi
+          [[ -z $LIVE_SERVER ]] || export TS_PREVIOUS_SERVER_BIN=$LIVE_SERVER
+          case "$PART" in
+            main) bun run e2e --except "$APPS,$REPLICATION,$ALERTS,$QUEUES,$CONSISTENCY,$FUNCTIONS,$UPGRADE" ;;
+            functions) bun run e2e --filter "$FUNCTIONS" ;;
+            apps) bun run e2e --filter "$APPS" ;;
+            replication) bun run e2e --filter "$REPLICATION" ;;
+            alerts) bun run e2e --filter "$ALERTS" ;;
+            queues) bun run e2e --filter "$QUEUES" ;;
+            consistency) bun run e2e --filter "$CONSISTENCY" ;;
+            upgrade) bun run e2e --filter "$UPGRADE" ;;
+            *) exit 2 ;;
+          esac
+
+  image-arm64:
+    name: image (arm64)
+    needs: e2e-main
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04-arm
+    env:
+      TS_SINGLE_FILE_ANALYSIS: 'false'
+    timeout-minutes: 12
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: Prepare Podman and pull the base image
         id: podman
         background: true
-        run: bash .github/scripts/prepare-podman.sh "${{ matrix.arch }}"
-
+        run: bash .github/scripts/prepare-podman.sh "arm64"
       - name: Select the SDK and name the caches
         id: keys
         uses: ./.github/actions/compile-cache
         with:
           packages: image
           compile: image
-
       - parallel:
           - name: Restore packages
             id: packages
@@ -523,8 +729,7 @@ jobs:
             with:
               path: ${{ runner.temp }}/publish
               key: ${{ steps.keys.outputs.publish-key }}
-
-      - name: Publish the server for linux/${{ matrix.arch }}
+      - name: Publish the server for linux/arm64
         if: steps.published.outputs.cache-hit != 'true'
         env:
           DOTNET_TieredPGO: '0'
@@ -535,266 +740,367 @@ jobs:
           [[ $RESTORED != true ]] || options+=(--no-restore)
           bash .github/scripts/publish-native.sh "${options[@]}"
           bash .github/scripts/write-openapi.sh "$RUNNER_TEMP/publish"
-
-      - name: Drop the package archives that a restore never reads
-        if: steps.packages.outputs.cache-hit != 'true' && steps.published.outputs.cache-hit != 'true'
-        run: find ~/.nuget/packages -name '*.nupkg' -delete
-      - name: Save packages
-        if: steps.packages.outputs.cache-hit != 'true' && steps.published.outputs.cache-hit != 'true'
-        background: true
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: ${{ steps.keys.outputs.packages-path }}
-          key: ${{ steps.keys.outputs.packages-key }}
-      - name: Save compiled projects
-        if: steps.compiled.outputs.cache-hit != 'true' && steps.published.outputs.cache-hit != 'true'
-        background: true
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: ${{ runner.temp }}/compile
-          key: ${{ steps.keys.outputs.compile-key }}
-      - name: Save the published server
-        if: steps.published.outputs.cache-hit != 'true'
-        background: true
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: ${{ runner.temp }}/publish
-          key: ${{ steps.keys.outputs.publish-key }}
-
       - name: Wait for the base image
         wait: podman
-
-      - name: Build linux/${{ matrix.arch }} image once
+      - name: Build linux/arm64 image once
         id: build
         env:
           CACHE_HIT: ${{ steps.published.outputs.cache-hit }}
-        run: bash .github/scripts/build-image.sh "${{ matrix.arch }}"
-
-      - name: Set up ORAS
-        id: oras
-        if: github.ref == 'refs/heads/main' && !inputs.verify_only
-        background: true
-        uses: oras-project/setup-oras@6c7c53b4590464855840e6196435c3af71140f64
-        with:
-          version: 1.3.6
-
-      - name: Authenticate to OCIR with GitHub OIDC
-        id: login
-        if: github.ref == 'refs/heads/main' && !inputs.verify_only
-        background: true
-        uses: ./.github/actions/ocir-login
-        with:
-          regions: sa-saopaulo-1 eu-frankfurt-1 us-sanjose-1
-          domain-url: ${{ vars.OCI_IDENTITY_DOMAIN_URL }}
-          client-id: ${{ vars.OCI_TOKEN_EXCHANGE_CLIENT_ID }}
-          client-secret: ${{ secrets.OCI_TOKEN_EXCHANGE_CLIENT_SECRET }}
-
+        run: bash .github/scripts/build-image.sh "arm64"
       - name: Prove the image with data (register, project, database, write, read, SIGTERM, restart, read)
         id: prove
         env:
           IMAGE: ${{ steps.build.outputs.image }}
           DIGEST: ${{ steps.build.outputs.digest }}
-          ARCH: ${{ matrix.arch }}
+          ARCH: arm64
         run: |
           set -euo pipefail
           bash .github/scripts/prove-image.sh "$IMAGE"
           echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
           echo "proven linux/${ARCH} image ${DIGEST} (revision ${GITHUB_SHA})" | tee -a "$GITHUB_STEP_SUMMARY"
-
       - name: Prove that a function runs in the image, as on the arm64 servers
-        if: matrix.arch == 'arm64'
         timeout-minutes: 4
         env:
           IMAGE: ${{ steps.build.outputs.image }}
         run: bash .github/scripts/prove-functions.sh "$IMAGE"
-
       - name: Prove that a WebAssembly app runs in the image, as on the arm64 servers
-        if: matrix.arch == 'arm64'
         timeout-minutes: 3
         env:
           IMAGE: ${{ steps.build.outputs.image }}
         run: bash .github/scripts/prove-apps.sh "$IMAGE"
 
-      - name: Wait for ORAS and the registry login
-        wait: [oras, login]
-
-      - name: Stage only the proven revision in the regional registries
-        id: stage
-        if: github.ref == 'refs/heads/main' && !inputs.verify_only
-        env:
-          OCIR_NAMESPACE: ${{ vars.OCIR_NAMESPACE }}
-          ARCH: ${{ matrix.arch }}
-          PROVEN: ${{ steps.prove.outputs.digest }}
-        run: bash .github/scripts/publish-ocir.sh stage "$ARCH" "$PROVEN" "$RUNNER_TEMP/terrascale-oci"
-
-      - name: Write the index when the other image is there too
-        if: github.ref == 'refs/heads/main' && !inputs.verify_only
-        continue-on-error: true
-        env:
-          OCIR_NAMESPACE: ${{ vars.OCIR_NAMESPACE }}
-          ARCH: ${{ matrix.arch }}
-          PROVEN: ${{ steps.prove.outputs.digest }}
-        run: bash .github/scripts/publish-ocir.sh index-early "$ARCH" "$PROVEN"
-
-  deploy-server:
-    needs: [verify, packages, single-file, e2e, e2e-upgrade, sdks, image]
-    if: >-
-      !cancelled() && github.ref == 'refs/heads/main' && !inputs.verify_only &&
-      needs.verify.result == 'success' && needs.packages.result == 'success' && needs.single-file.result == 'success' &&
-      needs.e2e.result == 'success' && (needs.e2e-upgrade.result == 'success' || needs.e2e-upgrade.result == 'failure' && !inputs.publish_only) &&
-      needs.sdks.result == 'success' && needs.image.result == 'success' &&
-      needs.image.outputs.arm64 != '' && needs.image.outputs.amd64 != ''
+  e2e-functions:
+    name: e2e (functions)
+    needs: packages
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    concurrency:
-      group: terrascale-cd-server
-      cancel-in-progress: false
-    permissions:
-      contents: read
-      id-token: write
-    outputs:
-      digest: ${{ steps.index.outputs.digest }}
-      newest: ${{ steps.deploy.outputs.newest || steps.newest.outputs.newest }}
-      rollback: ${{ steps.deploy.outputs.previous }}
+    env:
+      TS_SINGLE_FILE_ANALYSIS: 'false'
+    timeout-minutes: 18
     steps:
-      - name: Require OCIR deploy configuration
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Select the SDK and name the caches
+        id: keys
+        uses: ./.github/actions/compile-cache
+        with:
+          packages: e2e
+          compile: e2e
+      - parallel:
+          - name: Set up Bun
+            uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+            with:
+              bun-version: '1.4.5'
+              no-cache: true
+          - name: Restore packages
+            id: packages
+            uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+            with:
+              path: ${{ steps.keys.outputs.packages-path }}
+              key: ${{ steps.keys.outputs.packages-key }}
+              restore-keys: ${{ steps.keys.outputs.packages-prefix }}
+          - name: Restore compiled projects
+            id: compiled
+            uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+            with:
+              path: ${{ runner.temp }}/compile
+              key: ${{ steps.keys.outputs.compile-key }}
+              restore-keys: ${{ steps.keys.outputs.compile-prefix }}
+      - name: Build what this part runs
         env:
-          OCIR_NAMESPACE: ${{ vars.OCIR_NAMESPACE }}
-          OCI_IDENTITY_DOMAIN_URL: ${{ vars.OCI_IDENTITY_DOMAIN_URL }}
-          OCI_TOKEN_EXCHANGE_CLIENT_ID: ${{ vars.OCI_TOKEN_EXCHANGE_CLIENT_ID }}
-          OCI_TOKEN_EXCHANGE_CLIENT_SECRET: ${{ secrets.OCI_TOKEN_EXCHANGE_CLIENT_SECRET }}
+          DOTNET_TieredPGO: '0'
+          DOTNET_TC_CallCountingDelayMs: '0'
+          PART: functions
+          RESTORED: ${{ steps.packages.outputs.cache-hit }}
         run: |
           set -euo pipefail
-          missing=()
-          [[ -n "${OCIR_NAMESPACE:-}" ]] || missing+=(vars.OCIR_NAMESPACE)
-          [[ -n "${OCI_IDENTITY_DOMAIN_URL:-}" ]] || missing+=(vars.OCI_IDENTITY_DOMAIN_URL)
-          [[ -n "${OCI_TOKEN_EXCHANGE_CLIENT_ID:-}" ]] || missing+=(vars.OCI_TOKEN_EXCHANGE_CLIENT_ID)
-          [[ -n "${OCI_TOKEN_EXCHANGE_CLIENT_SECRET:-}" ]] || missing+=(secrets.OCI_TOKEN_EXCHANGE_CLIENT_SECRET)
-          if (( ${#missing[@]} > 0 )); then
-            echo "::error title=Missing OCIR configuration::deploy-server requires: ${missing[*]}"
+          options=(-m:1)
+          (cd sdk/ts && bun install --frozen-lockfile && bun run build) &
+          sdk_pid=$!
+          (cd e2e && bun install --frozen-lockfile) &
+          e2e_pid=$!
+          runner=src/TerraScale.Functions.Runner/TerraScale.Functions.Runner.csproj
+          projects=(src/TerraScale.Server/TerraScale.Server.csproj)
+          [[ $PART != apps ]] || projects+=(tools/TerraScale.Cli/TerraScale.Cli.csproj)
+          [[ $PART != functions ]] || projects+=("$runner")
+          for project in "${projects[@]}"; do
+            [[ -f ${project%/*}/obj/project.assets.json ]] || RESTORED=false
+          done
+          [[ $RESTORED != true ]] || options+=(--no-restore)
+          [[ $PART != apps || $RESTORED == true ]] || dotnet restore "$runner"
+          jq -n '{solution: {path: "TerraScale.slnx", projects: $ARGS.positional}}' --args "${projects[@]}" > e2e.slnf
+          dotnet build e2e.slnf -c Release -warnaserror "${options[@]}" -p:RunAnalyzers=false -p:CustomAfterMicrosoftCommonTargets="$PWD/.github/scripts/CompileCache.targets"
+          wait "$sdk_pid"
+          wait "$e2e_pid"
+      - name: Run critical E2E
+        working-directory: e2e
+        env:
+          PART: functions
+          APPS: apps,app_payments,wasm_apps,wasm_apps_realtime,wasm_verticals
+          REPLICATION: replication,retirement,tiering_backups,resting_backups,kept_changes,quiet_databases,restored_deletions
+          ALERTS: usage_alerts,response_sizes,slow_uploads
+          QUEUES: queue_replication,queue_catch_up,queue_stop,queue_follow,queue_features,queue_owner,strong_consistency,regional_consistency,queues_realtime
+          CONSISTENCY: consistency_changes,consistency_model,user_pools
+          FUNCTIONS: functions_runtime,functions_runtime_calls,functions_api,functions_javascript,functions_regions,functions_capacity
+          UPGRADE: beside_live
+          LIVE_SERVER: ''
+        run: |
+          if [[ $UPGRADE != beside_live ]]; then
+            echo "::error title=Wrong test group::Only beside_live may be in UPGRADE. The deploy repeats those steps and then goes on even when the job e2e (upgrade) failed, so the failure of any other phase there would be lost."
             exit 1
           fi
+          [[ -z $LIVE_SERVER ]] || export TS_PREVIOUS_SERVER_BIN=$LIVE_SERVER
+          case "$PART" in
+            main) bun run e2e --except "$APPS,$REPLICATION,$ALERTS,$QUEUES,$CONSISTENCY,$FUNCTIONS,$UPGRADE" ;;
+            functions) bun run e2e --filter "$FUNCTIONS" ;;
+            apps) bun run e2e --filter "$APPS" ;;
+            replication) bun run e2e --filter "$REPLICATION" ;;
+            alerts) bun run e2e --filter "$ALERTS" ;;
+            queues) bun run e2e --filter "$QUEUES" ;;
+            consistency) bun run e2e --filter "$CONSISTENCY" ;;
+            upgrade) bun run e2e --filter "$UPGRADE" ;;
+            *) exit 2 ;;
+          esac
 
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-
-      - name: Set up Bun, in case the upgrade steps have to run again
-        id: bun
-        background: true
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        with:
-          bun-version: '1.4.5'
-      - parallel:
-          - name: Set up ORAS
-            uses: oras-project/setup-oras@6c7c53b4590464855840e6196435c3af71140f64
-            with:
-              version: 1.3.6
-          - name: Authenticate to OCIR with GitHub OIDC
-            uses: ./.github/actions/ocir-login
-            with:
-              regions: sa-saopaulo-1 eu-frankfurt-1 us-sanjose-1
-              domain-url: ${{ vars.OCI_IDENTITY_DOMAIN_URL }}
-              client-id: ${{ vars.OCI_TOKEN_EXCHANGE_CLIENT_ID }}
-              client-secret: ${{ secrets.OCI_TOKEN_EXCHANGE_CLIENT_SECRET }}
-
-      - name: Index the proven manifests in every region
-        id: index
-        env:
-          OCIR_NAMESPACE: ${{ vars.OCIR_NAMESPACE }}
-          ARM64: ${{ needs.image.outputs.arm64 }}
-          AMD64: ${{ needs.image.outputs.amd64 }}
-        run: bash .github/scripts/publish-ocir.sh index "$ARM64" "$AMD64"
-
-      - name: Check that this is still the newest commit of main
-        id: newest
-        env:
-          ON_PURPOSE: ${{ inputs.deploy_older || false }}
-        run: bash .github/scripts/newest-on-main.sh deploy
-
-      - name: Wait for Bun
-        wait: bun
-
-      - name: Deploy through ts-orch
-        id: deploy
-        if: ${{ steps.newest.outputs.newest == 'true' && (github.event_name != 'workflow_dispatch' || !inputs.publish_only) }}
-        env:
-          OCIR_NAMESPACE: ${{ vars.OCIR_NAMESPACE }}
-          INDEX: ${{ steps.index.outputs.digest }}
-          ON_PURPOSE: ${{ inputs.deploy_older || false }}
-          UPGRADE_RESULT: ${{ needs.e2e-upgrade.result }}
-          UPGRADE_BESIDE: ${{ needs.e2e-upgrade.outputs.beside }}
-        run: bash .github/scripts/deploy-ts-orch.sh terrascale "sa-saopaulo-1.ocir.io/${OCIR_NAMESPACE}/terrascale/terrascale@${INDEX}"
-
-  prune-ocir:
-    needs: deploy-server
-    if: github.ref == 'refs/heads/main' && needs.deploy-server.result == 'success' && needs.deploy-server.outputs.newest == 'true'
+  sdks:
+    needs: image-arm64
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    concurrency:
-      group: terrascale-prune-ocir
-      cancel-in-progress: false
-    permissions:
-      contents: read
-      id-token: write
+    env:
+      CARGO_INCREMENTAL: "0"
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-
-      - parallel:
-          - name: Set up ORAS
-            uses: oras-project/setup-oras@6c7c53b4590464855840e6196435c3af71140f64
-            with:
-              version: 1.3.6
-          - name: Authenticate to OCIR with GitHub OIDC
-            uses: ./.github/actions/ocir-login
-            with:
-              regions: sa-saopaulo-1 eu-frankfurt-1 us-sanjose-1
-              domain-url: ${{ vars.OCI_IDENTITY_DOMAIN_URL }}
-              client-id: ${{ vars.OCI_TOKEN_EXCHANGE_CLIENT_ID }}
-              client-secret: ${{ secrets.OCI_TOKEN_EXCHANGE_CLIENT_SECRET }}
-              api-session-dir: ${{ runner.temp }}/oci-api
-
-      - name: Check that this is still the newest commit of main
-        id: newest
-        env:
-          ON_PURPOSE: ${{ inputs.deploy_older || false }}
-        run: bash .github/scripts/newest-on-main.sh 'move the main tag or prune images'
-
-      - name: Point the main tag at the live revision
-        id: tag
-        if: steps.newest.outputs.newest == 'true'
-        env:
-          OCIR_NAMESPACE: ${{ vars.OCIR_NAMESPACE }}
-          LIVE: ${{ needs.deploy-server.outputs.digest }}
-        run: bash .github/scripts/publish-ocir.sh tag "$LIVE"
-
-      - name: Keep the newest revisions, the live digest and its rollback targets
-        if: steps.newest.outputs.newest == 'true'
-        env:
-          OCI_API_SESSION: ${{ runner.temp }}/oci-api
-          OCIR_COMPARTMENTS: ${{ vars.OCIR_COMPARTMENTS }}
-          OCIR_NAMESPACE: ${{ vars.OCIR_NAMESPACE }}
-          LIVE: ${{ needs.deploy-server.outputs.digest }}
-          REPLACED: ${{ steps.tag.outputs.previous }}
-          ROLLBACK: ${{ needs.deploy-server.outputs.rollback }}
-        run: bash .github/scripts/prune-ocir.sh "$LIVE" "$REPLACED" "$ROLLBACK"
-
-      - name: Take the server that is live now out of its image
-        id: server
-        if: steps.newest.outputs.newest == 'true' && !inputs.publish_only
-        continue-on-error: true
-        env:
-          OCIR_NAMESPACE: ${{ vars.OCIR_NAMESPACE }}
-          LIVE: ${{ needs.deploy-server.outputs.digest }}
-        run: bash .github/scripts/fetch-server.sh "$LIVE" "$RUNNER_TEMP/live-server"
-
-      - name: Save it for the next run and for checks of branches
-        if: steps.server.outcome == 'success'
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
-          path: ${{ runner.temp }}/live-server
-          key: live-server-linux-x64-${{ needs.deploy-server.outputs.digest }}
+          node-version: 24
+          package-manager-cache: false
+      - parallel:
+          - name: Set up Bun
+            uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+            with:
+              bun-version: '1.4.5'
+              no-cache: true
+          - name: Set up Go
+            uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+            with:
+              go-version: '1.26'
+              cache: false
+          - name: Set up Rust
+            uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+            with:
+              toolchain: 1.99.1
+              targets: wasm32-wasip1
+              components: clippy
+          - name: Restore Cargo
+            id: cargo
+            uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+            with:
+              path: |
+                ~/.cargo/registry/index/
+                ~/.cargo/registry/cache/
+                ~/.cargo/git/db/
+                sdk/rust/target/
+                sdk/guest-rust/target/
+              key: cargo-${{ runner.os }}-${{ runner.arch }}-1.99.1-${{ hashFiles('sdk/rust/Cargo.toml', 'sdk/rust/Cargo.lock', 'sdk/rust/.cargo/config.toml', 'sdk/guest-rust/Cargo.toml', 'sdk/guest-rust/Cargo.lock') }}
+              restore-keys: |
+                cargo-${{ runner.os }}-${{ runner.arch }}-1.99.1-
+      - name: Rebuild the bundled QuickJS engine and verify its digest
+        run: |
+          docker run --rm -v "$PWD/sdk/guest-ts:/source:ro" \
+            docker.io/library/rust@sha256:7c4ae649a84014c467d79319bbf17ce2632ae8b8be123ac2fb2ea5be46823f31 \
+            bash /source/engine/rebuild.sh
+      - name: Verify TypeScript, Go and Rust SDKs
+        run: bash scripts/verify.sh --only-sdks
+
+  e2e-queues:
+    name: e2e (queues)
+    needs: e2e-alerts
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    env:
+      TS_SINGLE_FILE_ANALYSIS: 'false'
+    timeout-minutes: 18
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Select the SDK and name the caches
+        id: keys
+        uses: ./.github/actions/compile-cache
+        with:
+          packages: e2e
+          compile: e2e
+      - parallel:
+          - name: Set up Bun
+            uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+            with:
+              bun-version: '1.4.5'
+              no-cache: true
+          - name: Restore packages
+            id: packages
+            uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+            with:
+              path: ${{ steps.keys.outputs.packages-path }}
+              key: ${{ steps.keys.outputs.packages-key }}
+              restore-keys: ${{ steps.keys.outputs.packages-prefix }}
+          - name: Restore compiled projects
+            id: compiled
+            uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+            with:
+              path: ${{ runner.temp }}/compile
+              key: ${{ steps.keys.outputs.compile-key }}
+              restore-keys: ${{ steps.keys.outputs.compile-prefix }}
+      - name: Build what this part runs
+        env:
+          DOTNET_TieredPGO: '0'
+          DOTNET_TC_CallCountingDelayMs: '0'
+          PART: queues
+          RESTORED: ${{ steps.packages.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          options=(-m:1)
+          (cd sdk/ts && bun install --frozen-lockfile && bun run build) &
+          sdk_pid=$!
+          (cd e2e && bun install --frozen-lockfile) &
+          e2e_pid=$!
+          runner=src/TerraScale.Functions.Runner/TerraScale.Functions.Runner.csproj
+          projects=(src/TerraScale.Server/TerraScale.Server.csproj)
+          [[ $PART != apps ]] || projects+=(tools/TerraScale.Cli/TerraScale.Cli.csproj)
+          [[ $PART != functions ]] || projects+=("$runner")
+          for project in "${projects[@]}"; do
+            [[ -f ${project%/*}/obj/project.assets.json ]] || RESTORED=false
+          done
+          [[ $RESTORED != true ]] || options+=(--no-restore)
+          [[ $PART != apps || $RESTORED == true ]] || dotnet restore "$runner"
+          jq -n '{solution: {path: "TerraScale.slnx", projects: $ARGS.positional}}' --args "${projects[@]}" > e2e.slnf
+          dotnet build e2e.slnf -c Release -warnaserror "${options[@]}" -p:RunAnalyzers=false -p:CustomAfterMicrosoftCommonTargets="$PWD/.github/scripts/CompileCache.targets"
+          wait "$sdk_pid"
+          wait "$e2e_pid"
+      - name: Install the NATS version of production
+        run: bash .github/scripts/install-nats.sh
+      - name: Run critical E2E
+        working-directory: e2e
+        env:
+          PART: queues
+          APPS: apps,app_payments,wasm_apps,wasm_apps_realtime,wasm_verticals
+          REPLICATION: replication,retirement,tiering_backups,resting_backups,kept_changes,quiet_databases,restored_deletions
+          ALERTS: usage_alerts,response_sizes,slow_uploads
+          QUEUES: queue_replication,queue_catch_up,queue_stop,queue_follow,queue_features,queue_owner,strong_consistency,regional_consistency,queues_realtime
+          CONSISTENCY: consistency_changes,consistency_model,user_pools
+          FUNCTIONS: functions_runtime,functions_runtime_calls,functions_api,functions_javascript,functions_regions,functions_capacity
+          UPGRADE: beside_live
+          LIVE_SERVER: ''
+        run: |
+          if [[ $UPGRADE != beside_live ]]; then
+            echo "::error title=Wrong test group::Only beside_live may be in UPGRADE. The deploy repeats those steps and then goes on even when the job e2e (upgrade) failed, so the failure of any other phase there would be lost."
+            exit 1
+          fi
+          [[ -z $LIVE_SERVER ]] || export TS_PREVIOUS_SERVER_BIN=$LIVE_SERVER
+          case "$PART" in
+            main) bun run e2e --except "$APPS,$REPLICATION,$ALERTS,$QUEUES,$CONSISTENCY,$FUNCTIONS,$UPGRADE" ;;
+            functions) bun run e2e --filter "$FUNCTIONS" ;;
+            apps) bun run e2e --filter "$APPS" ;;
+            replication) bun run e2e --filter "$REPLICATION" ;;
+            alerts) bun run e2e --filter "$ALERTS" ;;
+            queues) bun run e2e --filter "$QUEUES" ;;
+            consistency) bun run e2e --filter "$CONSISTENCY" ;;
+            upgrade) bun run e2e --filter "$UPGRADE" ;;
+            *) exit 2 ;;
+          esac
+
+  e2e-consistency:
+    name: e2e (consistency)
+    needs: verify
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    env:
+      TS_SINGLE_FILE_ANALYSIS: 'false'
+    timeout-minutes: 18
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Select the SDK and name the caches
+        id: keys
+        uses: ./.github/actions/compile-cache
+        with:
+          packages: e2e
+          compile: e2e
+      - parallel:
+          - name: Set up Bun
+            uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+            with:
+              bun-version: '1.4.5'
+              no-cache: true
+          - name: Restore packages
+            id: packages
+            uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+            with:
+              path: ${{ steps.keys.outputs.packages-path }}
+              key: ${{ steps.keys.outputs.packages-key }}
+              restore-keys: ${{ steps.keys.outputs.packages-prefix }}
+          - name: Restore compiled projects
+            id: compiled
+            uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+            with:
+              path: ${{ runner.temp }}/compile
+              key: ${{ steps.keys.outputs.compile-key }}
+              restore-keys: ${{ steps.keys.outputs.compile-prefix }}
+      - name: Build what this part runs
+        env:
+          DOTNET_TieredPGO: '0'
+          DOTNET_TC_CallCountingDelayMs: '0'
+          PART: consistency
+          RESTORED: ${{ steps.packages.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          options=(-m:1)
+          (cd sdk/ts && bun install --frozen-lockfile && bun run build) &
+          sdk_pid=$!
+          (cd e2e && bun install --frozen-lockfile) &
+          e2e_pid=$!
+          runner=src/TerraScale.Functions.Runner/TerraScale.Functions.Runner.csproj
+          projects=(src/TerraScale.Server/TerraScale.Server.csproj)
+          [[ $PART != apps ]] || projects+=(tools/TerraScale.Cli/TerraScale.Cli.csproj)
+          [[ $PART != functions ]] || projects+=("$runner")
+          for project in "${projects[@]}"; do
+            [[ -f ${project%/*}/obj/project.assets.json ]] || RESTORED=false
+          done
+          [[ $RESTORED != true ]] || options+=(--no-restore)
+          [[ $PART != apps || $RESTORED == true ]] || dotnet restore "$runner"
+          jq -n '{solution: {path: "TerraScale.slnx", projects: $ARGS.positional}}' --args "${projects[@]}" > e2e.slnf
+          dotnet build e2e.slnf -c Release -warnaserror "${options[@]}" -p:RunAnalyzers=false -p:CustomAfterMicrosoftCommonTargets="$PWD/.github/scripts/CompileCache.targets"
+          wait "$sdk_pid"
+          wait "$e2e_pid"
+      - name: Install the NATS version of production
+        run: bash .github/scripts/install-nats.sh
+      - name: Run critical E2E
+        working-directory: e2e
+        env:
+          PART: consistency
+          APPS: apps,app_payments,wasm_apps,wasm_apps_realtime,wasm_verticals
+          REPLICATION: replication,retirement,tiering_backups,resting_backups,kept_changes,quiet_databases,restored_deletions
+          ALERTS: usage_alerts,response_sizes,slow_uploads
+          QUEUES: queue_replication,queue_catch_up,queue_stop,queue_follow,queue_features,queue_owner,strong_consistency,regional_consistency,queues_realtime
+          CONSISTENCY: consistency_changes,consistency_model,user_pools
+          FUNCTIONS: functions_runtime,functions_runtime_calls,functions_api,functions_javascript,functions_regions,functions_capacity
+          UPGRADE: beside_live
+          LIVE_SERVER: ''
+        run: |
+          if [[ $UPGRADE != beside_live ]]; then
+            echo "::error title=Wrong test group::Only beside_live may be in UPGRADE. The deploy repeats those steps and then goes on even when the job e2e (upgrade) failed, so the failure of any other phase there would be lost."
+            exit 1
+          fi
+          [[ -z $LIVE_SERVER ]] || export TS_PREVIOUS_SERVER_BIN=$LIVE_SERVER
+          case "$PART" in
+            main) bun run e2e --except "$APPS,$REPLICATION,$ALERTS,$QUEUES,$CONSISTENCY,$FUNCTIONS,$UPGRADE" ;;
+            functions) bun run e2e --filter "$FUNCTIONS" ;;
+            apps) bun run e2e --filter "$APPS" ;;
+            replication) bun run e2e --filter "$REPLICATION" ;;
+            alerts) bun run e2e --filter "$ALERTS" ;;
+            queues) bun run e2e --filter "$QUEUES" ;;
+            consistency) bun run e2e --filter "$CONSISTENCY" ;;
+            upgrade) bun run e2e --filter "$UPGRADE" ;;
+            *) exit 2 ;;
+          esac

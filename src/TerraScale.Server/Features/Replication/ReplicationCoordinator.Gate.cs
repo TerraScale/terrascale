@@ -21,6 +21,8 @@ public sealed partial class ReplicationCoordinator
 
     public static readonly TimeSpan CatchUpRetryDelay = TimeSpan.FromSeconds(10);
 
+    public static readonly TimeSpan MissingCopyRetryDelay = TimeSpan.FromSeconds(1);
+
     public static readonly TimeSpan SmallFetchWaitLimit = TimeSpan.FromSeconds(10);
 
     public const int MaxConcurrentCatchUps = 8;
@@ -336,7 +338,8 @@ public sealed partial class ReplicationCoordinator
         }
 
         var now = _timeProvider.GetTimestamp();
-        var retry = now + (long)(CatchUpRetryDelay.TotalSeconds * _timeProvider.TimestampFrequency);
+        var delay = HoldsCopy(databaseKey) ? CatchUpRetryDelay : MissingCopyRetryDelay;
+        var retry = now + (long)(delay.TotalSeconds * _timeProvider.TimestampFrequency);
         var behind = 0;
         var firstFailure = false;
         var stalled = false;

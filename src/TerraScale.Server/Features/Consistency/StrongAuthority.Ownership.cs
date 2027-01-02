@@ -273,7 +273,7 @@ public sealed partial class StrongAuthority
             var log = LogOf(state);
             var isOwner = string.Equals(current.Owner, _config.Node, StringComparison.Ordinal);
             var isFormer = string.Equals(current.Former, _config.Node, StringComparison.Ordinal);
-            if (log.Entry != current && log.Next != current && !IsUnfinishedJoin(log.Entry, current) && !IsJoinFromFormer(log.Entry, current)
+            if (log.Entry != current && log.Next != current && !IsUnfinishedJoin(log.Entry, current) && !IsJoinFromFormer(log.Entry, current) && !IsOwnUnconfirmed(log, current)
                 && !(isFormer && log.Entry?.Term == current.FormerTerm && await HoldsAsync(state, log, current.FormerNeeds).ConfigureAwait(false)))
             {
                 LogTakeOverFailed(_logger, state.EngineKey, state.Mode, $"this server's copy belongs to term {log.Entry?.Term ?? 0}, not {current.Term}");
@@ -336,6 +336,14 @@ public sealed partial class StrongAuthority
         && string.Equals(held.Owner, former, StringComparison.Ordinal)
         && string.Equals(held.Backup, _config.Node, StringComparison.Ordinal);
 
+    private bool IsOwnUnconfirmed(StrongLog log, StrongOwner entry) =>
+        entry is { Backup: null, Former: null }
+        && log is { Entry: { } confirmed, Next: { } proposed }
+        && confirmed.Term < entry.Term
+        && proposed.Term > entry.Term
+        && Array.TrueForAll([confirmed, proposed, entry], each =>
+            string.Equals(each.Owner, _config.Node, StringComparison.Ordinal) && string.Equals(each.Incarnation, entry.Incarnation, StringComparison.Ordinal));
+
     private static bool CannotResume(StrongDatabase state, StrongOwner current) =>
         !state.Serving && (state.Served == current || state.Adoption == current) && state.Log is { Faulted: true };
 
@@ -351,7 +359,7 @@ public sealed partial class StrongAuthority
         try
         {
             var log = LogOf(state);
-            if (log.Entry != entry && log.Next != entry && !IsJoinFromFormer(log.Entry, entry))
+            if (log.Entry != entry && log.Next != entry && !IsJoinFromFormer(log.Entry, entry) && !IsOwnUnconfirmed(log, entry))
             {
                 LogTakeOverFailed(_logger, state.EngineKey, state.Mode, "this server has no copy for the current term");
                 return false;

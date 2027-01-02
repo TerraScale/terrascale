@@ -62,6 +62,7 @@ public sealed partial class StrongAuthority
                 var written = await _owners.SwapAsync(state.Key, next, state.Revision, CancellationToken.None).ConfigureAwait(false);
                 if (written.Seen is not { } found)
                 {
+                    StepDown(state, "the ownership store did not say whether this server continues alone");
                     return false;
                 }
 

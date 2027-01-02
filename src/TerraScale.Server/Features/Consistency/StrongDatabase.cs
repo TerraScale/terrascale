@@ -40,6 +40,8 @@ internal sealed class StrongDatabase(string key, string engineKey, string projec
     public long LastOwnSeq;
     public long BehindSince;
     public long StuckSince;
+    public long OwnerFailsSince;
+    public bool OwnerFails;
     public long PendingOwnSeq;
     public long BackupDownSince;
     public long LastRebalanceAt = startedAt;

@@ -241,7 +241,7 @@ public sealed partial class ReplicationCoordinator
         var pending = 0;
         foreach (var databaseKey in _index.BehindKeys)
         {
-            if (!_failing.ContainsKey(databaseKey) && !_outdatedCopies.ContainsKey(databaseKey))
+            if (!_outdatedCopies.ContainsKey(databaseKey) && !IsForgiven(databaseKey))
             {
                 pending++;
             }
@@ -249,6 +249,10 @@ public sealed partial class ReplicationCoordinator
 
         return pending;
     }
+
+    private bool IsForgiven(string databaseKey) =>
+        _failing.TryGetValue(databaseKey, out var failing)
+        && (HoldsCopy(databaseKey) || _timeProvider.GetElapsedTime(failing.FirstFailure) >= CatchUpBound);
 
     private List<PeerDescriptor> CollectSyncTargets(bool probeDeparted)
     {

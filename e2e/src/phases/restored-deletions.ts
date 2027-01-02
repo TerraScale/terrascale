@@ -24,7 +24,7 @@ const about = (request: http.IncomingMessage, body: Buffer): string => {
 
 const copiesSent: string[] = [];
 
-async function openGate(target: number, closedFor: (text: string) => boolean): Promise<Link> {
+async function openGate(target: number, closedFor: (text: string) => boolean, cutFor: (from: string, text: string) => boolean): Promise<Link> {
   const server = http.createServer((request, response) => {
     const chunks: Buffer[] = [];
     request.on("data", (chunk: Buffer) => chunks.push(chunk));
@@ -33,6 +33,10 @@ async function openGate(target: number, closedFor: (text: string) => boolean): P
       const replication = (request.url ?? "").startsWith("/internal/replication/");
       if (replication && request.headers["content-encoding"] === "zstd") {
         response.writeHead(415).end();
+        return;
+      }
+      if (cutFor(String(request.headers["x-terrascale-peer-node"]), about(request, body))) {
+        request.socket.destroy();
         return;
       }
       if (replication && closedFor(about(request, body))) {
@@ -58,6 +62,8 @@ type Cluster = {
   readonly token: string;
   readonly base: string;
   hold(on: boolean): void;
+  withhold(name: string | undefined): void;
+  cutAtFirstCopy(from: string, ms: number): () => number;
 };
 
 const names = ["gru-1", "gru-2", "gru-3"] as const;
@@ -68,6 +74,8 @@ async function withCluster(work: (cluster: Cluster) => Promise<void>): Promise<v
   const nodes: ClusterNode[] = [];
   const links: Link[] = [];
   let held = false;
+  let withheld: RegExp | undefined;
+  let cut: { readonly from: string; readonly ms: number; since: number; refused: number } | undefined;
   const reservation = await reservePorts(names.length * 2);
   const ports = reservation.ports;
   try {
@@ -76,8 +84,15 @@ async function withCluster(work: (cluster: Cluster) => Promise<void>): Promise<v
       ok(found !== undefined, `reserved port ${index}`);
       return found;
     };
-    const closed = (text: string): boolean => held && /[=/"]_system["&/ ]/.test(text);
-    for (let i = 0; i < names.length; i++) links.push(await openGate(port(i * 2 + 1), closed));
+    const closed = (text: string): boolean => (held && /[=/"]_system["&/ ]/.test(text)) || withheld?.test(text) === true;
+    const isCut = (from: string, text: string): boolean => {
+      if (cut?.from !== from) return false;
+      if (cut.since === 0 && /[=/"]p_[0-9A-Z]{26}_/.test(text)) cut.since = Date.now();
+      if (cut.since === 0 || Date.now() - cut.since >= cut.ms) return false;
+      cut.refused++;
+      return true;
+    };
+    for (let i = 0; i < names.length; i++) links.push(await openGate(port(i * 2 + 1), closed, isCut));
     const shared = {
       TS_MASTER_KEY: randomBytes(24).toString("hex"),
       TS_PEER_SECRET: randomBytes(24).toString("hex"),
@@ -104,7 +119,14 @@ async function withCluster(work: (cluster: Cluster) => Promise<void>): Promise<v
     const token = str(registered["token"], "token");
     await upgradeToPro(clients[0]!, str(obj(registered["user"], "user")["id"], "user id"));
     const project = str(expectJson(await clients[0]!.post("/projects", { name: "restored" }, { token }), 201, "project")["id"], "project id");
-    await work({ nodes, clients, token, base: `/projects/${project}/databases`, hold: (on) => { held = on; } });
+    await work({ nodes, clients, token, base: `/projects/${project}/databases`, hold: (on) => { held = on; }, withhold: (name) => { withheld = name === undefined ? undefined : new RegExp(`_${name}(["&/? ]|$)`); }, cutAtFirstCopy: (from, ms) => {
+      const begun = { from, ms, since: 0, refused: 0 };
+      cut = begun;
+      return () => begun.refused;
+    } });
+  } catch (error) {
+    for (const node of nodes) console.log(`  --- log of ${node.spec.name} ---\n${node.logs.dump()}`);
+    throw error;
   } finally {
     await Promise.all(nodes.map((node) => node.stop()));
     for (const link of links) link.close();
@@ -159,6 +181,11 @@ async function everywhere(c: Cluster, name: string, expected: readonly string[] 
   if (same < 4) equal(last.map((each) => each.slice(0, 300)), servers.map(() => wanted.slice(0, 300)), `${name} on all servers`);
 }
 
+async function emptied(node: ClusterNode): Promise<void> {
+  await node.stop();
+  for (const file of fs.readdirSync(node.spec.dataDir)) fs.rmSync(path.join(node.spec.dataDir, file), { recursive: true, force: true });
+}
+
 async function restartAll(c: Cluster): Promise<void> {
   await Promise.all(c.nodes.map((node) => node.stop()));
   for (const node of c.nodes) node.start();
@@ -200,6 +227,42 @@ export async function restoredDeletionsPhase(_ctx: Context, step: Step): Promise
         await everywhere(c, name, ["new1", "new2", "new3"]);
       }
       await everywhere(c, "late", ["late1", "new1"]);
+    });
+
+    await step("a server with empty folders is ready although nobody can deliver one database, and serves the others", async () => {
+      const third = c.nodes[2]!;
+      await emptied(third);
+      c.withhold("late");
+      const began = Date.now();
+      third.start();
+      await third.waitReady(startLimitMs + 60_000);
+      console.log(`      ready after ${Date.now() - began} ms without one database`);
+      equal(await shown(c, 2, "late"), "503", "the database that nobody can deliver");
+      await everywhere(c, "quiet1", ["new1", "new2", "new3"]);
+      await patient(() => insert(c, 2, "quiet1", "new4"), 201, "a write at gru-3");
+      await everywhere(c, "quiet1", ["new1", "new2", "new3", "new4"]);
+      equal(await shown(c, 2, "late"), "503", "the database that still nobody can deliver");
+      c.withhold(undefined);
+      await everywhere(c, "late", ["late1", "new1"]);
+    });
+
+    await step("a server with empty folders that loses its connection for a moment while it copies is ready only when it has every database", async () => {
+      const third = c.nodes[2]!;
+      const copied = Array.from({ length: 12 }, (_, n) => `copied${n}`);
+      for (const name of copied) await make(c, name, ["new1"]);
+      for (const name of copied) await everywhere(c, name, ["new1"]);
+      for (const ms of [1_000, 4_000]) {
+        await emptied(third);
+        const refused = c.cutAtFirstCopy("gru-3", ms);
+        const began = Date.now();
+        third.start();
+        await third.waitReady(startLimitMs);
+        const ready = Date.now() - began;
+        const found = await Promise.all(copied.map((name) => shown(c, 2, name)));
+        console.log(`      ready after ${ready} ms with the connection cut for ${ms} ms, ${refused()} requests lost`);
+        ok(refused() > 0, "the connection was cut while the server copied");
+        equal(found, copied.map(() => "new1"), "every database at the moment the server is ready");
+      }
     });
 
     await step("a restore that is started after the deletion wins, also against an older copy that was restored more often", async () => {

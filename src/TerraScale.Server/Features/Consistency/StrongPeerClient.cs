@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
 using TerraScale.Server.Features.Replication;
@@ -74,6 +75,29 @@ internal sealed class StrongPeerClient(ReplicationConfig config, TimeProvider ti
     {
         using var message = Message(HttpMethod.Get, peer, "ping", null);
         return await SendAsync<StrongPing>(message, ProbeTimeout, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async ValueTask<StrongProbeOutcome> ProbeAsync(PeerDescriptor peer, CancellationToken cancellationToken)
+    {
+        using var message = Message(HttpMethod.Get, peer, "ping", null);
+        using var timer = new CancellationTokenSource(ProbeTimeout, time);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timer.Token);
+        try
+        {
+            using var response = await _http.SendAsync(message, linked.Token).ConfigureAwait(false);
+            if (response.StatusCode == HttpStatusCode.Forbidden)
+            {
+                return await response.Content.ReadFromJsonAsync<ReplicationError>(ServerJson.Options, linked.Token).ConfigureAwait(false) is { Code: PeerAuth.NotAPeerCode }
+                    ? new StrongPingRefused()
+                    : new StrongPingSilent();
+            }
+
+            return await ReadAsync<StrongPing>(response, linked.Token).ConfigureAwait(false) is { } answer ? answer : new StrongPingSilent();
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested && ex is HttpRequestException or OperationCanceledException or IOException or JsonException)
+        {
+            return new StrongPingSilent();
+        }
     }
 
     public async ValueTask<StrongKnown?> KnownAsync(PeerDescriptor peer, string key, CancellationToken cancellationToken)

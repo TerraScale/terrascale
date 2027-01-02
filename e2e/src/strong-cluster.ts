@@ -19,6 +19,7 @@ export type StrongCluster = {
   readonly move: (database: string, toNode: string) => Promise<number>;
   readonly ownerOf: (database: string, region?: string) => Promise<string>;
   readonly loseBrokerReply: (substring: string) => void;
+  readonly muteBroker: (node: number, muted: boolean) => void;
   readonly losePushes: (share: number) => void;
   readonly stop: () => Promise<void>;
 };
@@ -159,7 +160,7 @@ export async function startStrongCluster(regions: readonly string[], linkDelay?:
       }
       throw new Error("no server serves it");
     });
-    return { nodes, clients, tenant, move, ownerOf, losePushes: (share) => { lostPushes = share; }, loseBrokerReply: (substring) => { for (const f of forwarders) f.armDropReplyOnce(substring, () => { for (const o of forwarders) o.clearDrop(); }); }, stop };
+    return { nodes, clients, tenant, move, ownerOf, losePushes: (share) => { lostPushes = share; }, muteBroker: (node, muted) => forwarders[node]!.setMuted(muted), loseBrokerReply: (substring) => { for (const f of forwarders) f.armDropReplyOnce(substring, () => { for (const o of forwarders) o.clearDrop(); }); }, stop };
   } catch (error) {
     const dump = nodes.map((n) => n.logs.dump()).join("\n").slice(-6000);
     await stop();

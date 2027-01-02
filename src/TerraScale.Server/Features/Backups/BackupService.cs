@@ -249,7 +249,7 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
         CancellationToken cancellationToken)
     {
         var exported = await _engine.ExportCustomerBackupAsync(databaseKey, rawPath, pace is null ? null : pace.WroteAsync, cancellationToken);
-        if (exported is not SnapshotExported snapshot)
+        if (exported is not SnapshotExported snapshot || _config.HasPeers)
         {
             return exported;
         }

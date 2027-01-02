@@ -224,7 +224,7 @@ public sealed partial class OpLogCompactionWorker(
         var maxBatches = standalone ? Math.Max(config.MaxBatches, 200) : config.MaxBatches;
         var plan = new OpLogCompactionPlan(scan.RestoreEpoch, resolution.Holds, now - config.Retention, now - config.DeletedRetention, scanned, config.BatchSize, maxBatches, config.BatchPause)
         {
-            SettledHorizon = ResolveSettledHorizon(replicaPeers, peers.Count, resolution),
+            SettledHorizon = _isConfiguredStandalone ? ResolveSettledHorizon(replicaPeers, peers.Count, resolution) : 0,
             CompactLiveWrites = standalone,
             Standalone = standalone,
         };

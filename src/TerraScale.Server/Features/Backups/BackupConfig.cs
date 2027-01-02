@@ -32,6 +32,8 @@ public sealed record BackupConfig(string Directory, long MaxBytes)
 
     public int MaxPerDatabase { get; init; } = DefaultMaxPerDatabase;
 
+    public bool HasPeers { get; init; }
+
     public bool IncrementalEnabled { get; init; } = DefaultIncrementalEnabled;
 
     public int MaxIncrementalChainDepth { get; init; } = DefaultMaxIncrementalChainDepth;
@@ -90,6 +92,9 @@ public sealed record BackupConfig(string Directory, long MaxBytes)
         return new BackupConfig(directory, maxBytes)
         {
             MaxPerDatabase = ReadInt("TS_BACKUPS_MAX_PER_DB", DefaultMaxPerDatabase, 1, 1000),
+            HasPeers = serverConfig.PeersFile is not null
+                || serverConfig.Regions.Count > 1
+                || !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("TS_PEERS")),
             IncrementalEnabled = ReadBool("TS_BACKUPS_INCREMENTAL_ENABLED", DefaultIncrementalEnabled),
             MaxIncrementalChainDepth = ReadInt("TS_BACKUPS_MAX_CHAIN_DEPTH", DefaultMaxIncrementalChainDepth, 1, 32),
             MaxIncrementalDeltaRatio = ReadDouble("TS_BACKUPS_MAX_DELTA_RATIO", DefaultMaxIncrementalDeltaRatio, 0.10, 0.95),

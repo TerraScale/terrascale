@@ -100,6 +100,10 @@ export async function consistencyChangesPhase(_ctx: Context, step: Step): Promis
     const res = await message(i);
     if (res === undefined || res.status >= 300) throw new Error(`${res?.status} ${res?.text}`);
   });
+  const queueOwner = (): Promise<number> => waitFor("the queue owner", 20_000, async () => {
+    for (const i of [0, 1]) if (nodes[i]!.pid !== undefined && (await clients[i]!.get(jobs, { token, headers: { "x-terrascale-queue-hop": "1" } })).status === 200) return i;
+    throw new Error("none");
+  });
   const read = (i: number, sql: string): string => sqliteQuery(`file:${findDatabaseFile(nodes[i]!.spec.dataDir, "_jobs.db")}?mode=ro`, sql);
   try {
     await step("changes: a database moves between all three modes while customers write, and keeps every saved document", async () => {
@@ -224,6 +228,23 @@ export async function consistencyChangesPhase(_ctx: Context, step: Step): Promis
       console.log(`      ${outcomes.join("; ")}`);
     });
 
+    await step("changes: a server that stops leaves its queue to a server that was killed just before", async () => {
+      const owner = await queueOwner();
+      const other = 1 - owner;
+      await nodes[other]!.kill();
+      const killed = performance.now();
+      nodes[other]!.start();
+      await nodes[other]!.waitReady(startLimitMs);
+      await delay(Math.max(0, 11_000 - (performance.now() - killed)));
+      process.kill(nodes[owner]!.pid!, "SIGTERM");
+      equal((await nodes[owner]!.waitExit(30_000))?.code, 0, "the owner stops by itself");
+      await enqueue(other);
+      console.log(`      messages again ${(performance.now() - killed).toFixed(0)} ms after the kill`);
+      equal(await queueOwner(), other, "the server that is up has the queue");
+      nodes[owner]!.start();
+      await nodes[owner]!.waitReady(startLimitMs);
+    });
+
     await step("changes: a database with old and new queue messages of both servers gets its second copy at once", async () => {
       await waitFor("the first queue changes left the log", 120_000, async () => {
         await enqueue(0);
@@ -232,10 +253,7 @@ export async function consistencyChangesPhase(_ctx: Context, step: Step): Promis
         if (kept.length > 0) throw new Error(`still kept on ${kept.join(",")}`);
       });
       await enqueue(0);
-      const owner = await waitFor("the queue owner", 20_000, async () => {
-        for (const i of [0, 1]) if ((await clients[i]!.get(jobs, { token, headers: { "x-terrascale-queue-hop": "1" } })).status === 200) return i;
-        throw new Error("none");
-      });
+      const owner = await queueOwner();
       const other = 1 - owner;
       await nodes[owner]!.stop();
       await enqueue(other);
@@ -278,6 +296,41 @@ export async function consistencyChangesPhase(_ctx: Context, step: Step): Promis
       saved.add("open-again");
       await everythingIsEverywhere("opened again");
       await oneWinner([0, 1, 2], 3);
+    });
+
+    await step("changes: a strong database opens again when its second server was lost and the answers of the ownership store did not arrive", async () => {
+      const names = Array.from({ length: 6 }, (_, n) => `quiet${n}`);
+      const put = async (by: number, name: string, id: string): Promise<number | undefined> =>
+        (await clients[by]!.send("PUT", `/databases/${name}/collections/c/documents/${id}`, { token, json: { id }, timeoutMs: 15_000 }).catch(() => undefined))?.status;
+      const written = (label: string, by: number, name: string, id: string): Promise<void> => waitFor(label, 40_000, async () => {
+        const status = await put(by, name, id);
+        if (status === undefined || status >= 300) throw new Error(`${name}: ${status}`);
+      });
+      await Promise.all(names.map(async (name) => {
+        for (const [route, json] of [["/databases", { name, regions: ["gru", "sjc"], consistency: "strong" }], [`/databases/${name}/collections`, { name: "c", mode: "Schemaless" }]] as const) await waitFor(`${name} ${route}`, 60_000, async () => {
+          const res = await clients[0]!.send("POST", route, { token, json, timeoutMs: 20_000 });
+          if (res.status !== 201 && res.status !== 409) throw new Error(`${res.status} ${res.text}`);
+        });
+        await written("the first write", 0, name, "first");
+        await waitFor(`gru-2 decides for ${name} and gru-1 is the second server`, 60_000, async () => {
+          const last = nodes[1]!.logs.dump().split("\n").filter((line) => line.includes(`_${name} (strong) is served here`)).at(-1);
+          if (last?.includes("with backup gru-1") !== true) throw new Error(`${await cluster.move(name, "gru-2")} ${last}`);
+        });
+        await written("a write with both", 1, name, "both");
+      }));
+      await nodes[0]!.kill();
+      cluster.muteBroker(1, true);
+      try {
+        await Promise.all(names.map((name) => put(1, name, "unanswered")));
+        await delay(9_000);
+      } finally {
+        cluster.muteBroker(1, false);
+      }
+      await delay(9_000);
+      nodes[0]!.start();
+      await nodes[0]!.waitReady(startLimitMs);
+      for (const name of names) await written(`${name} takes writes again`, 1, name, "after");
+      for (const name of names) for (const [i, client] of clients.entries()) for (const id of ["first", "both", "after"]) await waitFor(`${id} of ${name} on server ${i}`, 40_000, async () => expectJson(await client.get(`/databases/${name}/collections/c/documents/${id}`, { token }), 200, id));
     });
   } catch (error) {
     if (process.env["TS_STRONG_LOGS"] !== undefined) fs.writeFileSync(process.env["TS_STRONG_LOGS"], nodes.map((n) => n.logs.dump()).join("\n"));
